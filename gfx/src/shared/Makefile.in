@@ -63,6 +63,8 @@ REQUIRES= \
 		  content \
 		  layout \
 		  necko \
+		  appshell \
+		  docshell \
 		  dom \
 		  locale \
                   unicharutil \

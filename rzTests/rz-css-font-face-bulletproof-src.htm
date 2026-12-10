@@ -83,26 +83,48 @@
     assert(false, "eot-format-skipped", "missing @font-face rules");
   }
 
-  var bpW = document.getElementById("s-bp-woff").offsetWidth;
-  var casW = document.getElementById("s-cas-ttf").offsetWidth;
-  var eotW = document.getElementById("s-eot-skip").offsetWidth;
-  var ctlW = document.getElementById("s-ctl").offsetWidth;
+  // Web fonts register asynchronously now, so poll with freshly created
+  // probe spans until the faces apply (frames laid out before registration
+  // keep fallback metrics; elements resolved afterwards use the web font).
+  var PROBE = "WMilwMWilx 0123456789";
+  function freshWidth(cls) {
+    var probe = document.getElementById("probe");
+    var s = document.createElement("span");
+    s.className = cls;
+    s.appendChild(document.createTextNode(PROBE));
+    probe.appendChild(s);
+    var w = s.offsetWidth;
+    probe.removeChild(s);
+    return w;
+  }
+  var tries = 0;
+  function poll() {
+    var bpW = freshWidth("bp-woff");
+    var casW = freshWidth("cas-ttf");
+    var eotW = freshWidth("eot-skip");
+    var ctlW = freshWidth("ctl");
+    if ((bpW !== ctlW && casW !== ctlW) || tries > 50) {
+      assert(bpW > 0 && casW > 0 && eotW > 0 && ctlW > 0, "layout-nonzero",
+             "probe spans laid out (bp=" + bpW + " cas=" + casW + " eot=" + eotW + " ctl=" + ctlW + ")");
+      assert(bpW !== ctlW && bpW >= 150 && bpW <= 260, "bulletproof-woff-renders",
+             "bulletproof double-src WOFF font renders (width=" + bpW + ", ctl=" + ctlW + ")");
+      assert(casW !== ctlW && casW === eotW && casW !== bpW && casW >= 150 && casW <= 260,
+             "cascade-ttf-renders",
+             "cascaded second src TTF font renders with TTF metrics (cas=" + casW + ", eot=" + eotW + ", bp=" + bpW + ")");
+      assert(eotW !== ctlW && eotW >= 150 && eotW <= 260, "eot-skip-ttf-renders",
+             "embedded-opentype-skipped TTF font renders (width=" + eotW + ", ctl=" + ctlW + ")");
 
-  assert(bpW > 0 && casW > 0 && eotW > 0 && ctlW > 0, "layout-nonzero",
-         "probe spans laid out (bp=" + bpW + " cas=" + casW + " eot=" + eotW + " ctl=" + ctlW + ")");
-  assert(bpW !== ctlW && bpW >= 150 && bpW <= 260, "bulletproof-woff-renders",
-         "bulletproof double-src WOFF font renders (width=" + bpW + ", ctl=" + ctlW + ")");
-  assert(casW !== ctlW && casW === eotW && casW !== bpW && casW >= 150 && casW <= 260,
-         "cascade-ttf-renders",
-         "cascaded second src TTF font renders with TTF metrics (cas=" + casW + ", eot=" + eotW + ", bp=" + bpW + ")");
-  assert(eotW !== ctlW && eotW >= 150 && eotW <= 260, "eot-skip-ttf-renders",
-         "embedded-opentype-skipped TTF font renders (width=" + eotW + ", ctl=" + ctlW + ")");
+      assert(getComputedStyle(document.getElementById("after-rule"), null).color === "rgb(0, 128, 0)",
+             "post-fontface-rule",
+             "style rule after @font-face blocks still applies");
 
-  assert(getComputedStyle(document.getElementById("after-rule"), null).color === "rgb(0, 128, 0)",
-         "post-fontface-rule",
-         "style rule after @font-face blocks still applies");
-
-  document.getElementById("out").textContent = out.join("\n");
+      document.getElementById("out").textContent = out.join("\n");
+      return;
+    }
+    tries++;
+    window.setTimeout(poll, 100);
+  }
+  window.setTimeout(poll, 100);
 })();
 </script>
 </body>

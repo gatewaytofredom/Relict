@@ -282,6 +282,7 @@ nsresult NS_NewStreamConv(nsStreamConverterService **aStreamConv);
 #define COMPRESS_TO_UNCOMPRESSED     "?from=compress&to=uncompressed"
 #define XCOMPRESS_TO_UNCOMPRESSED    "?from=x-compress&to=uncompressed"
 #define DEFLATE_TO_UNCOMPRESSED      "?from=deflate&to=uncompressed"
+#define BR_TO_UNCOMPRESSED           "?from=br&to=uncompressed"
 #define PLAIN_TO_HTML                "?from=text/plain&to=text/html"
 
 #ifdef BUILD_BINHEX_DECODER
@@ -302,6 +303,7 @@ static const char *const g_StreamConverterArray[] = {
         COMPRESS_TO_UNCOMPRESSED,
         XCOMPRESS_TO_UNCOMPRESSED,
         DEFLATE_TO_UNCOMPRESSED,
+        BR_TO_UNCOMPRESSED,
 #ifdef BUILD_BINHEX_DECODER
         BINHEX_TO_WILD,
 #endif
@@ -888,6 +890,11 @@ static const nsModuleComponentInfo gNetModuleInfo[] = {
     { "HttpCompressConverter", 
       NS_HTTPCOMPRESSCONVERTER_CID,
       NS_ISTREAMCONVERTER_KEY DEFLATE_TO_UNCOMPRESSED,
+      CreateNewHTTPCompressConvFactory
+    },
+    { "HttpCompressConverter",
+      NS_HTTPCOMPRESSCONVERTER_CID,
+      NS_ISTREAMCONVERTER_KEY BR_TO_UNCOMPRESSED,
       CreateNewHTTPCompressConvFactory
     },
     { "NSTXTToHTMLConverter",

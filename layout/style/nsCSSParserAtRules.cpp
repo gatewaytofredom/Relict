@@ -1298,6 +1298,23 @@ PRBool CSSParserImpl::ParseLayerRule(nsresult& aErrorCode,
   return ok;
 }
 
+/* WOFF2 containers are decoded with the vendored Brotli decoder
+   (modules/brotli); the pref allows turning the support off (used by the
+   negative-control proof run). */
+static PRBool RZWoff2Enabled()
+{
+  nsCOMPtr<nsIPrefBranch> prefs =
+    do_GetService("@mozilla.org/preferences-service;1");
+  PRBool val = PR_TRUE;
+  if (!prefs) {
+    return PR_TRUE;
+  }
+  if (NS_FAILED(prefs->GetBoolPref("retrozilla.font-face.woff2", &val))) {
+    return PR_TRUE;
+  }
+  return val;
+}
+
 static PRBool RZIsFontFormatSupported(const nsAString& aFormat)
 {
   if (aFormat.LowerCaseEqualsLiteral("woff") ||
@@ -1305,6 +1322,9 @@ static PRBool RZIsFontFormatSupported(const nsAString& aFormat)
       aFormat.LowerCaseEqualsLiteral("opentype") ||
       aFormat.LowerCaseEqualsLiteral("truetype-aat")) {
     return PR_TRUE;
+  }
+  if (aFormat.LowerCaseEqualsLiteral("woff2")) {
+    return RZWoff2Enabled();
   }
   return PR_FALSE;
 }
@@ -1317,7 +1337,7 @@ static PRBool RZIsFontURLSupported(const nsAString& aURL)
   if (StringBeginsWith(lower, NS_LITERAL_STRING("data:"))) {
     if (lower.Find("font/eot") != kNotFound ||
         lower.Find("vnd.ms-fontobject") != kNotFound ||
-        lower.Find("font/woff2") != kNotFound ||
+        (RZWoff2Enabled() ? PR_FALSE : lower.Find("font/woff2") != kNotFound) ||
         lower.Find("image/svg+xml") != kNotFound) {
       return PR_FALSE;
     }
@@ -1336,7 +1356,7 @@ static PRBool RZIsFontURLSupported(const nsAString& aURL)
 
   nsAutoString path(Substring(lower, 0, endIdx));
   if (StringEndsWith(path, NS_LITERAL_STRING(".eot")) ||
-      StringEndsWith(path, NS_LITERAL_STRING(".woff2")) ||
+      (!RZWoff2Enabled() && StringEndsWith(path, NS_LITERAL_STRING(".woff2"))) ||
       StringEndsWith(path, NS_LITERAL_STRING(".svg")) ||
       StringEndsWith(path, NS_LITERAL_STRING(".svgz"))) {
     return PR_FALSE;
@@ -1396,7 +1416,8 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
       /* src: [ url(...) [format("...")]? | local(...) ] [, ...]
          Per CSS Fonts cascade, a later valid src: overrides an earlier one.
          Within a single src:, skip unsupported formats (embedded-opentype,
-         woff2, svg) and .eot URLs in favor of woff / truetype / opentype. */
+         svg, and woff2 when disabled by pref) and .eot URLs in favor of
+         woff2 / woff / truetype / opentype. */
       nsAutoString declSrcURL;
       PRBool declHaveSrc = PR_FALSE;
       nsAutoString candURL;
@@ -1511,11 +1532,14 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
     if (NS_SUCCEEDED(rv) && rule) {
       (*aAppendFunc)(rule, aData);
     }
-    /* Download + register the font with the platform.  Non-fatal.
-       RZLoadUserFontFace comes from gfx/src/shared/nsRZUserFontSet.h
-       (header-only, exported to dist/include/gfx) so libgklayout.so needs
-       no link-time dependency on gfxshared_s.a. */
-    RZLoadUserFontFace(family, absURL);
+    /* Download + register the font with the platform, asynchronously so the
+       CSS parser never blocks on the network.  The font-family alias and the
+       font-weight/font-style descriptors are applied to the decoded sfnt.
+       Non-fatal.  RZLoadUserFontFace comes from
+       gfx/src/shared/nsRZUserFontSet.h (header-only, exported to
+       dist/include/gfx) so libgklayout.so needs no link-time dependency on
+       gfxshared_s.a. */
+    RZLoadUserFontFace(family, weight, style, absURL);
   }
   return PR_TRUE;
 }

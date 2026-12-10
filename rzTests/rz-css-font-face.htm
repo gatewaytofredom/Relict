@@ -58,21 +58,44 @@
   assert(getComputedStyle(tf, null).fontFamily.indexOf("RZFaceTtf") !== -1,
          "computed font-family of .tf lists RZFaceTtf");
 
-  // 3. actual glyph rendering: WOFF and raw TTF web fonts registered on Linux
-  var ww = wf.offsetWidth;
-  var tw = tf.offsetWidth;
-  var cw = document.getElementById("s-ctl").offsetWidth;
-  assert(ww > 0 && tw > 0 && cw > 0, "probe spans laid out (woff=" + ww + " ttf=" + tw + " ctl=" + cw + ")");
-  assert(ww !== tw, "WOFF font and TTF font render with different metrics (woff=" + ww + " ttf=" + tw + ")");
-  assert(ww !== cw && tw !== cw, "both web fonts differ from monospace fallback (ctl=" + cw + ")");
-  assert(ww >= 150 && ww <= 260, "WOFF web font glyphs rendered (width in webfont range, got " + ww + ")");
-  assert(tw >= 150 && tw <= 260, "raw TTF web font glyphs rendered (width in webfont range, got " + tw + ")");
+  // 3. actual glyph rendering: web fonts now register asynchronously (off
+  //    the parse path), so poll with freshly created probe spans until the
+  //    WOFF and raw TTF faces apply.  Frames laid out before registration
+  //    keep fallback metrics; elements resolved afterwards use the web font.
+  var PROBE = "WMilwMWilx 0123456789";
+  function freshWidth(cls) {
+    var probe = document.getElementById("probe");
+    var s = document.createElement("span");
+    s.className = cls;
+    s.appendChild(document.createTextNode(PROBE));
+    probe.appendChild(s);
+    var w = s.offsetWidth;
+    probe.removeChild(s);
+    return w;
+  }
+  var tries = 0;
+  function poll() {
+    var ww = freshWidth("wf");
+    var tw = freshWidth("tf");
+    var cw = freshWidth("ctl");
+    if ((ww !== cw && tw !== cw) || tries > 50) {
+      assert(ww > 0 && tw > 0 && cw > 0, "probe spans laid out (woff=" + ww + " ttf=" + tw + " ctl=" + cw + ")");
+      assert(ww !== tw, "WOFF font and TTF font render with different metrics (woff=" + ww + " ttf=" + tw + ")");
+      assert(ww !== cw && tw !== cw, "both web fonts differ from monospace fallback (ctl=" + cw + ")");
+      assert(ww >= 150 && ww <= 260, "WOFF web font glyphs rendered (width in webfont range, got " + ww + ")");
+      assert(tw >= 150 && tw <= 260, "raw TTF web font glyphs rendered (width in webfont range, got " + tw + ")");
 
-  // 4. rules following the @font-face blocks still parse and apply
-  assert(getComputedStyle(document.getElementById("after-rule"), null).color === "rgb(0, 128, 0)",
-         "style rule after @font-face blocks still applies");
+      // 4. rules following the @font-face blocks still parse and apply
+      assert(getComputedStyle(document.getElementById("after-rule"), null).color === "rgb(0, 128, 0)",
+             "style rule after @font-face blocks still applies");
 
-  document.getElementById("out").textContent = out.join("\n");
+      document.getElementById("out").textContent = out.join("\n");
+      return;
+    }
+    tries++;
+    window.setTimeout(poll, 100);
+  }
+  window.setTimeout(poll, 100);
 })();
 </script>
 </body>

@@ -60,6 +60,7 @@
 #define	HTTP_X_GZIP_TYPE	    "x-gzip"
 #define	HTTP_COMPRESS_TYPE	    "compress"
 #define	HTTP_X_COMPRESS_TYPE	"x-compress"
+#define	HTTP_BR_TYPE	        "br"
 #define	HTTP_IDENTITY_TYPE	    "identity"
 #define	HTTP_UNCOMPRESSED_TYPE	"uncompressed"
 
@@ -67,6 +68,7 @@ typedef enum    {
         HTTP_COMPRESS_GZIP,
         HTTP_COMPRESS_DEFLATE,
         HTTP_COMPRESS_COMPRESS,
+        HTTP_COMPRESS_BROTLI,
         HTTP_COMPRESS_IDENTITY
     }   CompressMode;
 
@@ -108,7 +110,15 @@ private:
     z_stream d_stream;
     unsigned mLen, hMode, mSkipCount, mFlags;
 
+    /* Brotli (Content-Encoding: br) streaming decoder handle, resolved at
+       runtime from librzbr.so / rzbr.dll (see modules/brotli).  Opaque void*
+       so this header needs no brotli types. */
+    void* mBrotliDec;
+
     PRUint32 check_header (nsIInputStream *iStr, PRUint32 streamLen, nsresult *rv);
+    nsresult decompress_brotli (nsIRequest *request, nsISupports *aContext,
+                                PRUint32 aSourceOffset,
+                                const unsigned char *aData, PRUint32 aLen);
 };
 
 

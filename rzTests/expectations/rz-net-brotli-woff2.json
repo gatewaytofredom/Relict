@@ -1,0 +1,20 @@
+{
+  "file": "rz-net-brotli-woff2.htm",
+  "min_pass": 11,
+  "proof": {
+    "prefs": {
+      "network.http.accept-encoding": "gzip,deflate",
+      "retrozilla.font-face.woff2": false,
+      "retrozilla.font-face.alias": false
+    },
+    "expect_fail": [
+      "http-br-accept-encoding",
+      "woff2-rule-parsed",
+      "font-alias-rule-parsed",
+      "woff2-decoded-registered",
+      "woff2-matches-raw-ttf",
+      "font-alias-matches",
+      "font-alias-weight-style"
+    ]
+  }
+}
