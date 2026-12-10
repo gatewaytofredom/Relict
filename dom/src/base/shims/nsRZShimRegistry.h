@@ -159,6 +159,17 @@ PRBool RZInstallCSSShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 PRBool RZInstallEventShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 PRBool RZInstallEventBuiltins(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZMatchMediaShim.cpp: the lazy
+   window.matchMedia / MediaQueryList builtin (RZInstallMatchMediaShim),
+   gated by the retrozilla.dom.matchmedia.enabled pref. */
+PRBool RZInstallMatchMediaShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZMessageChannelShim.cpp: the lazy
+   window.postMessage / MessageChannel / MessagePort builtins
+   (RZInstallMessagingShim), gated by the retrozilla.dom.messaging.enabled
+   pref. */
+PRBool RZInstallMessagingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 098): defined in content/base/src/nsRZDataset.cpp */
 nsresult RZDefineDatasetFactory(JSContext* aCx, JSObject* aGlobal);
 

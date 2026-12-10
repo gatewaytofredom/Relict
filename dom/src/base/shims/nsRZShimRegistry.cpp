@@ -77,6 +77,12 @@ static const char* const kRZFetchShimGlobals[] = { "fetch", "Headers", "Request"
 static const char* const kRZMutationObserverShimGlobals[] = { "MutationObserver", nsnull };
 static const char* const kRZObserversShimGlobals[] = { "ResizeObserver", "IntersectionObserver", nsnull };
 static const char* const kRZCSSShimGlobals[] = { "CSS", nsnull };
+static const char* const kRZMatchMediaShimGlobals[] = {
+  "matchMedia", "MediaQueryList", nsnull
+};
+static const char* const kRZMessagingShimGlobals[] = {
+  "postMessage", "MessageChannel", "MessagePort", nsnull
+};
 
 static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-console-shim", kRZConsoleShimGlobals,
@@ -99,6 +105,10 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
     NS_ARRAY_LENGTH(kRZObserversShimGlobals) - 1, RZInstallObserversShim },
   { "rz-dom-css-shim", kRZCSSShimGlobals,
     NS_ARRAY_LENGTH(kRZCSSShimGlobals) - 1, RZInstallCSSShim },
+  { "rz-dom-matchmedia-shim", kRZMatchMediaShimGlobals,
+    NS_ARRAY_LENGTH(kRZMatchMediaShimGlobals) - 1, RZInstallMatchMediaShim },
+  { "rz-dom-messaging-shim", kRZMessagingShimGlobals,
+    NS_ARRAY_LENGTH(kRZMessagingShimGlobals) - 1, RZInstallMessagingShim },
   { nsnull, nsnull, 0, nsnull }
 };
 

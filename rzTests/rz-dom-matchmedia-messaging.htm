@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla matchMedia / postMessage / MessageChannel test</title>
+</head>
+<body>
+<h1>RetroZilla matchMedia / postMessage / MessageChannel test</h1>
+<h2 id="matchmedia">window.matchMedia</h2>
+<h2 id="postmessage">window.postMessage</h2>
+<h2 id="messagechannel">MessageChannel / MessagePort</h2>
+<div id="results">running...</div>
+<script type="text/javascript">
+	var failures = 0;
+	function check(id, name, cond) {
+		var div = document.getElementById('results');
+		var line = document.createElement('div');
+		line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+		div.appendChild(line);
+		if (!cond) failures++;
+	}
+	function section(id, name, fn) {
+		try {
+			fn();
+		} catch (ex) {
+			check(id, name + ' (exception: ' + ex + ')', false);
+		}
+	}
+	var vw = window.innerWidth, vh = window.innerHeight;
+
+	/* ---------------- matchmedia ---------------- */
+	section('matchmedia-api', 'matchMedia exists and returns a MediaQueryList', function() {
+		check('matchmedia-api', 'typeof window.matchMedia is function and mql has media/matches',
+			typeof window.matchMedia === 'function' &&
+			typeof window.MediaQueryList === 'function' &&
+			(function(){ var m = window.matchMedia('screen'); return m && m.media === 'screen' && typeof m.matches === 'boolean' && typeof m.addListener === 'function' && typeof m.removeListener === 'function' && typeof m.addEventListener === 'function'; })());
+	});
+	section('matchmedia-width', 'width / min-width / max-width queries evaluate against viewport', function() {
+		check('matchmedia-width', 'exact width, min-width, max-width vs ' + vw + 'x' + vh,
+			window.matchMedia('(width: ' + vw + 'px)').matches === true &&
+			window.matchMedia('(min-width: ' + vw + 'px)').matches === true &&
+			window.matchMedia('(min-width: ' + (vw + 1) + 'px)').matches === false &&
+			window.matchMedia('(max-width: ' + vw + 'px)').matches === true &&
+			window.matchMedia('(max-width: ' + (vw - 1) + 'px)').matches === false &&
+			window.matchMedia('(height: ' + vh + 'px)').matches === true &&
+			window.matchMedia('(min-height: ' + (vh + 1) + 'px)').matches === false);
+	});
+	section('matchmedia-features', 'prefers-color-scheme / hover / pointer / orientation queries', function() {
+		check('matchmedia-features', 'static features match the desktop environment',
+			window.matchMedia('(prefers-color-scheme: light)').matches === true &&
+			window.matchMedia('(prefers-color-scheme: dark)').matches === false &&
+			window.matchMedia('(hover: hover)').matches === true &&
+			window.matchMedia('(pointer: fine)').matches === true &&
+			window.matchMedia('(pointer: coarse)').matches === false &&
+			window.matchMedia('(orientation: landscape)').matches === (vw > vh) &&
+			window.matchMedia('(orientation: portrait)').matches === (vh >= vw));
+	});
+	section('matchmedia-syntax', 'media types, not, comma lists and range syntax', function() {
+		check('matchmedia-syntax', 'screen/print, not, comma list, L4 ranges',
+			window.matchMedia('screen').matches === true &&
+			window.matchMedia('all and (min-width: 1px)').matches === true &&
+			window.matchMedia('print').matches === false &&
+			window.matchMedia('not print').matches === true &&
+			window.matchMedia('(max-width: 1px), (min-width: 1px)').matches === true &&
+			window.matchMedia('(min-width: ' + (vw + 1) + 'px), (max-width: 1px)').matches === false &&
+			window.matchMedia('(width >= ' + vw + 'px)').matches === true &&
+			window.matchMedia('(' + (vw + 100) + 'px > width)').matches === true &&
+			window.matchMedia('(1px < width < ' + (vw + 1) + 'px)').matches === (vw < vw + 1));
+	});
+
+	/* change listeners fire on real resize (window.innerWidth assignment
+	   resizes the window headless and fires a native resize event) */
+	var resizeResults = { fired: 0, lastMatches: null, addEv: 0, onchange: 0 };
+	section('matchmedia-resize', 'change listeners fire on resize', function() {
+		var mql = window.matchMedia('(min-width: ' + (vw + 100) + 'px)');
+		check('matchmedia-resize-before', 'query above viewport width does not match initially', mql.matches === false);
+		mql.addListener(function(ev) {
+			resizeResults.fired++;
+			resizeResults.lastMatches = ev.matches;
+		});
+		mql.addEventListener('change', function(ev) { resizeResults.addEv++; });
+		mql.onchange = function(ev) { resizeResults.onchange++; };
+		try { window.innerWidth = vw + 400; } catch (ex) {}
+	});
+
+	/* ---------------- postmessage ---------------- */
+	var pm = { count: 0, data: null, origin: null, source: null, firstData: null, onmsgCount: 0 };
+	window.addEventListener('message', function(ev) {
+		pm.count++;
+		pm.data = ev.data;
+		pm.origin = ev.origin;
+		pm.source = ev.source;
+		if (pm.count === 1) pm.firstData = ev.data;
+	}, false);
+	window.onmessage = function(ev) { pm.onmsgCount++; };
+	section('postmessage-deliver', 'postMessage delivers an async MessageEvent', function() {
+		window.postMessage({ hello: 'world', n: 42 }, '*');
+		check('postmessage-async', 'listener not called synchronously', pm.count === 0);
+	});
+	section('postmessage-origin', 'postMessage enforces targetOrigin', function() {
+		var ownOrigin = location.protocol + '//' + location.host;
+		var threw = false;
+		try { window.postMessage('blocked', 'http://invalid.example'); } catch (ex) { threw = true; }
+		check('postmessage-targetorigin', 'mismatching targetOrigin throws SyntaxError (' + threw + ')', threw === true);
+		window.postMessage('ok-own', ownOrigin);
+		window.postMessage('ok-slash', '/');
+	});
+
+	/* ---------------- messagechannel ---------------- */
+	var mc = { p2count: 0, p2data: null, p2source: null, p1count: 0, onmsg: 0 };
+	section('messagechannel-api', 'MessageChannel exposes port1/port2 MessagePorts', function() {
+		var ch = new MessageChannel();
+		check('messagechannel-api', 'ports exist with postMessage/addEventListener/start/close',
+			ch && ch.port1 && ch.port2 &&
+			typeof ch.port1.postMessage === 'function' &&
+			typeof ch.port2.addEventListener === 'function' &&
+			typeof ch.port1.start === 'function' &&
+			typeof ch.port2.close === 'function' &&
+			typeof window.MessagePort === 'function');
+	});
+	section('messagechannel-deliver', 'port1 -> port2 message is delivered asynchronously', function() {
+		var ch = new MessageChannel();
+		ch.port2.addEventListener('message', function(ev) {
+			mc.p2count++;
+			mc.p2data = ev.data;
+			mc.p2source = ev.source;
+		});
+		ch.port2.onmessage = function(ev) { mc.onmsg++; };
+		ch.port1.addEventListener('message', function(ev) { mc.p1count++; });
+		ch.port1.postMessage('ping-123');
+		check('messagechannel-async', 'port2 listener not called synchronously', mc.p2count === 0);
+		window.__rzChannel = ch;
+	});
+	section('messagechannel-close', 'close() stops delivery', function() {
+		var ch = new MessageChannel();
+		var got = 0;
+		ch.port2.addEventListener('message', function(ev) { got++; });
+		ch.port2.close();
+		ch.port1.postMessage('after-close');
+		window.__rzClosedChannel = { ch: ch, gotRef: function() { return got; } };
+	});
+
+	/* async verdicts */
+	setTimeout(function() {
+		section('matchmedia-resize-fire', 'resize fired change listeners with flipped matches', function() {
+			var newW = window.innerWidth;
+			check('matchmedia-resize-fire', 'addListener fired=' + resizeResults.fired +
+				' addEventListener=' + resizeResults.addEv + ' onchange=' + resizeResults.onchange +
+				' lastMatches=' + resizeResults.lastMatches + ' width ' + vw + '->' + newW,
+				newW === vw + 400 && resizeResults.fired >= 1 && resizeResults.addEv >= 1 &&
+				resizeResults.onchange >= 1 && resizeResults.lastMatches === true);
+		});
+		section('postmessage-event', 'MessageEvent carried data/origin/source', function() {
+			check('postmessage-event', 'count=' + pm.count + ' firstData=' + JSON.stringify(pm.firstData) +
+				' origin=' + pm.origin + ' sourceIsWindow=' + (pm.source === window) + ' onmsg=' + pm.onmsgCount,
+				pm.count >= 3 && pm.firstData !== null && typeof pm.firstData === 'object' &&
+				pm.firstData.hello === 'world' && pm.firstData.n === 42 &&
+				pm.origin === location.protocol + '//' + location.host &&
+				pm.source === window && pm.onmsgCount >= 1);
+		});
+		section('messagechannel-reply', 'port2 -> port1 reply and close semantics', function() {
+			check('messagechannel-reply', 'port2 got=' + mc.p2count + ' data=' + mc.p2data +
+				' sourceIsPort1=' + (mc.p2source === window.__rzChannel.port1) +
+				' port1 got=' + mc.p1count + ' onmsg=' + mc.onmsg,
+				mc.p2count >= 1 && mc.p2data === 'ping-123' &&
+				mc.p2source === window.__rzChannel.port1 && mc.p1count === 0);
+			check('messagechannel-close', 'closed port received nothing (got=' +
+				window.__rzClosedChannel.gotRef() + ')',
+				window.__rzClosedChannel.gotRef() === 0);
+		});
+		var summary = document.createElement('div');
+		summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+		document.getElementById('results').appendChild(summary);
+	}, 700);
+</script>
+</body>
+</html>

@@ -10,6 +10,8 @@ Strict VC6-safe C++98, 2-space indent. Every embedded JS string literal MUST be 
 - `shims/nsRZWebComponentsShim.cpp`: Custom Elements & Shadow DOM shim.
 - `shims/nsRZDOMMiscShim.cpp` / `shims/nsRZInnerTextShim.cpp`: Modern DOM convenience helpers (incl. the eager ChildNode/ParentNode/ElementTraversal, outerHTML, Node.contains and NodeList-iteration patches in the `rz-dom-tree-shim` descriptor).
 - `shims/nsRZRAFShim.cpp`: Eager `requestAnimationFrame` / `cancelAnimationFrame` window globals (bounded 16 ms timeout per pending frame, cancelled on cancel and on window unload).
+- `shims/nsRZMatchMediaShim.cpp`: Lazy `window.matchMedia` / `MediaQueryList` (matches, media, addListener/removeListener, addEventListener('change'), re-evaluated on window resize), mirroring the layout media query evaluator in `layout/style/nsCSSStyleSheet.cpp`.
+- `shims/nsRZMessageChannelShim.cpp`: Lazy `window.postMessage` (targetOrigin check + async MessageEvent) and `MessageChannel` / `MessagePort`.
 - `shims/nsRZEventShim.cpp`: Eager `addEventListener` options wrapper (`{capture, once, passive}`) plus lazy `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/`UIEvent`/`FocusEvent`/`InputEvent`/`MessageEvent`/`EventTarget` constructors.
 - `nsDOMURL.cpp`: `window.URL` and `URLSearchParams` (`nsDOMURL::InstallBuiltins`).
 - `nsDOMClassInfo.cpp` (~10.2K LOC): XPConnect DOM wrappers, `sClassInfoData[]`, `nsWindowSH::GlobalResolve`, `nsWindowSH::NewResolve`.
