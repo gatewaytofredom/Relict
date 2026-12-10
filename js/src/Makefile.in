@@ -105,6 +105,7 @@ CSRCS		= \
 		jssymbol.c \
 		jsmap.c \
 		jspromise.c \
+		jstypedarray.c \
 		jsstr.c \
 		jsutil.c \
 		jsxdrapi.c \
@@ -162,6 +163,7 @@ EXPORTS		= \
 		jsxdrapi.h \
 		jsxml.h \
 		jspromise.h \
+		jstypedarray.h \
 		$(NULL)
 
 ifeq (,$(filter-out WINNT WINCE,$(OS_ARCH)))

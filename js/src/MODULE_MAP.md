@@ -17,6 +17,7 @@ Strict C89, 4-space indent, `/* ... */` comments, declarations at top of `{ ... 
 - `jsmap.h` / `jsmap.c`: Native `Map`, `Set`, `WeakMap`, `WeakSet` (`js_WeakCollectionsGC` hook called from `jsgc.c`).
 - `jssymbol.h` / `jssymbol.c`: Native `Symbol` registry and well-known symbols (`@@iterator`).
 - `jsjson.h` / `jsjson.c`: Native `JSON.parse` / `JSON.stringify`.
+- `jstypedarray.h` / `jstypedarray.c`: Native `ArrayBuffer`, `DataView` (big/little endian accessors), and the nine `TypedArray` classes with custom indexed-element object ops; backing buffers are malloc'd and freed by the ArrayBuffer finalizer, views GC-mark their buffer (`js_InitTypedArrayClass`, registered in `jsapi.c`).
 
 ## Coupled Files (Must Update Together)
 - **New `.c` file:** Add to BOTH `js/src/Makefile.in` (`CSRCS`) and `js/src/js.mak` (VC6 nmake; checked by `scripts/check_vc6_compat.py`).

@@ -76,6 +76,7 @@
 #include "jssymbol.h"
 #include "jsmap.h"
 #include "jspromise.h"
+#include "jstypedarray.h"
 #include "jsscan.h"
 #include "jsscope.h"
 #include "jsscript.h"
@@ -1298,8 +1299,10 @@ JS_InitStandardClasses(JSContext *cx, JSObject *obj)
            js_InitDateClass(cx, obj) &&
            js_InitJSONClass(cx, obj);
     /* RetroZilla (cards 042/043/089): init Symbol/@@iterator, Map/Set, Promise */
+    /* RetroZilla: also init ArrayBuffer/DataView/TypedArray natives */
     return js_InitSymbolClass(cx, obj) && js_InitMapSetClass(cx, obj) &&
-           js_InitPromiseClass(cx, obj) && okstd; }
+           js_InitPromiseClass(cx, obj) &&
+           js_InitTypedArrayClass(cx, obj) && okstd; }
 }
 
 #define ATOM_OFFSET(name)       offsetof(JSAtomState,name##Atom)
@@ -1513,6 +1516,30 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
                 if (!js_InitMapSetClass(cx, obj))
                     return JS_FALSE;
             }
+            *resolved = JS_TRUE;
+            return JS_TRUE;
+        }
+        if (cstr && (strcmp(cstr, "ArrayBuffer") == 0 ||
+                     strcmp(cstr, "DataView") == 0 ||
+                     strcmp(cstr, "Int8Array") == 0 ||
+                     strcmp(cstr, "Uint8Array") == 0 ||
+                     strcmp(cstr, "Uint8ClampedArray") == 0 ||
+                     strcmp(cstr, "Int16Array") == 0 ||
+                     strcmp(cstr, "Uint16Array") == 0 ||
+                     strcmp(cstr, "Int32Array") == 0 ||
+                     strcmp(cstr, "Uint32Array") == 0 ||
+                     strcmp(cstr, "Float32Array") == 0 ||
+                     strcmp(cstr, "Float64Array") == 0)) {
+            /* Skip if already defined (e.g. xpcshell eagerly ran
+               JS_InitStandardClasses); re-initializing corrupts classes. */
+            jsval existing;
+            if (JS_GetProperty(cx, obj, cstr, &existing) &&
+                !JSVAL_IS_VOID(existing) && !JSVAL_IS_NULL(existing)) {
+                *resolved = JS_TRUE;
+                return JS_TRUE;
+            }
+            if (!js_InitTypedArrayClass(cx, obj))
+                return JS_FALSE;
             *resolved = JS_TRUE;
             return JS_TRUE;
         }
