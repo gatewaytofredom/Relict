@@ -82,6 +82,19 @@
 #include "nsLayoutUtils.h"
 #include "nsBoxLayoutState.h"
 #include "nsCSSAnonBoxes.h"
+#include "nsIRenderingContext.h"
+#include "nsIScrollableView.h"
+#include "nsContentUtils.h"
+#include <math.h>
+
+/* RetroZilla: master pref for the border-radius clip / -webkit-line-clamp
+   layout behavior (used by the rzTests negative control). */
+static PRBool
+RZBlockClipClampEnabled(void)
+{
+  return nsContentUtils::GetBoolPref("layout.css.clip-filter-clamp.enabled",
+                                     PR_TRUE);
+}
 
 #ifdef IBMBIDI
 #include "nsBidiPresUtils.h"
@@ -650,6 +663,174 @@ CalculateContainingBlockSizeForAbsolutes(const nsHTMLReflowState& aReflowState,
   return cbSize;
 }
 
+/* RetroZilla: helpers for clipping overflow:hidden content to the
+   border-radius curve and for -webkit-line-clamp truncation. */
+
+static PRBool
+RZStyleCoordNonZero(const nsStyleCoord& aCoord)
+{
+  switch (aCoord.GetUnit()) {
+  case eStyleUnit_Percent:
+    return aCoord.GetPercentValue() > 0.0f;
+  case eStyleUnit_Coord:
+    return aCoord.GetCoordValue() > 0;
+  default:
+    return PR_FALSE;
+  }
+}
+
+static PRBool
+RZFrameHasNonZeroBorderRadius(nsIFrame* aFrame)
+{
+  const nsStyleBorder* border = aFrame->GetStyleBorder();
+  nsStyleCoord coord;
+  border->mBorderRadius.GetTop(coord);
+  if (RZStyleCoordNonZero(coord)) return PR_TRUE;
+  border->mBorderRadius.GetRight(coord);
+  if (RZStyleCoordNonZero(coord)) return PR_TRUE;
+  border->mBorderRadius.GetBottom(coord);
+  if (RZStyleCoordNonZero(coord)) return PR_TRUE;
+  border->mBorderRadius.GetLeft(coord);
+  if (RZStyleCoordNonZero(coord)) return PR_TRUE;
+  return PR_FALSE;
+}
+
+/* Horizontal inset of an ellipse of radius aR at aDistance from its
+   center line (0 <= aDistance <= aR), in twips. */
+static nscoord
+RZCornerInset(nscoord aR, nscoord aDistance)
+{
+  double t, s;
+  if (aR <= 0 || aDistance <= 0) {
+    return 0;
+  }
+  if (aDistance >= aR) {
+    return aR;
+  }
+  t = (double)aDistance / (double)aR;
+  s = 1.0 - t * t;
+  if (s < 0.0) {
+    s = 0.0;
+  }
+  return (nscoord)(aR * (1.0 - sqrt(s)));
+}
+
+/* Compute the base clip rect (in aFrame's coordinate space) for overflow
+   clipping: the padding box, or, for the scrolled content of a scroll
+   frame, the scrollport rect.  Also computes the per-corner border radii
+   (index 0=top-left, 1=top-right, 2=bottom-right, 3=bottom-left) reduced
+   by the border width and clamped to the clip rect.  Returns PR_FALSE when
+   the frame has no non-zero border radius. */
+static PRBool
+RZFrameRoundedClip(nsIFrame* aFrame, nsRect& aClipRect,
+                   nscoord aRX[4], nscoord aRY[4])
+{
+  if (!RZFrameHasNonZeroBorderRadius(aFrame)) {
+    return PR_FALSE;
+  }
+
+  const nsStyleBorder* border = aFrame->GetStyleBorder();
+  const nsStylePadding* padding = aFrame->GetStylePadding();
+  nsSize size = aFrame->GetSize();
+
+  nsRect clipRect(0, 0, size.width, size.height);
+  nsMargin b = border->GetBorder();
+  clipRect.Deflate(b);
+  nsMargin pad;
+  if (padding->GetPadding(pad)) {
+    clipRect.Deflate(pad);
+  }
+
+  /* If we are scrolled content inside a scroll frame, clip to the
+     scrollport instead of our (possibly larger) content rect. */
+  nsIView* view = aFrame->GetView();
+  if (view) {
+    nsIView* parent = view->GetParent();
+    nsIScrollableView* sv = parent ? parent->ToScrollableView() : nsnull;
+    if (sv) {
+      nsIView* scrollView = sv->View();
+      if (scrollView) {
+        nsRect port = scrollView->GetBounds();
+        nscoord scrollX = 0, scrollY = 0;
+        sv->GetScrollPosition(scrollX, scrollY);
+        port.MoveBy(-scrollX, -scrollY);
+        port.MoveBy(-view->GetPosition().x, -view->GetPosition().y);
+        if (port.width > 0 && port.height > 0) {
+          clipRect = port;
+        }
+      }
+    }
+  }
+
+  if (clipRect.width <= 0 || clipRect.height <= 0) {
+    return PR_FALSE;
+  }
+
+  static const PRUint8 kSides[4] =
+    { NS_SIDE_TOP, NS_SIDE_RIGHT, NS_SIDE_BOTTOM, NS_SIDE_LEFT };
+  PRInt32 i;
+  for (i = 0; i < 4; i++) {
+    nsStyleCoord coord;
+    nscoord bw;
+    border->mBorderRadius.Get(kSides[i], coord);
+    if (eStyleUnit_Coord == coord.GetUnit()) {
+      aRX[i] = coord.GetCoordValue();
+      aRY[i] = aRX[i];
+    } else if (eStyleUnit_Percent == coord.GetUnit()) {
+      float p = coord.GetPercentValue();
+      aRX[i] = NSToCoordRound(p * size.width);
+      aRY[i] = NSToCoordRound(p * size.height);
+    } else {
+      aRX[i] = 0;
+      aRY[i] = 0;
+    }
+    bw = (0 == i) ? b.top : (1 == i) ? b.right : (2 == i) ? b.bottom : b.left;
+    aRX[i] = PR_MAX(0, aRX[i] - bw);
+    aRY[i] = PR_MAX(0, aRY[i] - bw);
+    aRX[i] = PR_MIN(aRX[i], clipRect.width / 2);
+    aRY[i] = PR_MIN(aRY[i], clipRect.height / 2);
+  }
+
+  aClipRect = clipRect;
+  return PR_TRUE;
+}
+
+/* Compute the horizontal band of the rounded rect aRect at slice aIndex
+   of aCount slices. */
+static void
+RZRoundedBand(const nsRect& aRect, const nscoord aRX[4],
+              const nscoord aRY[4], PRInt32 aIndex, PRInt32 aCount,
+              nsRect& aBand)
+{
+  nscoord y0 = aRect.y + (aRect.height * aIndex) / aCount;
+  nscoord y1 = aRect.y + (aRect.height * (aIndex + 1)) / aCount;
+  nscoord yMid = (y0 + y1) / 2;
+  nscoord leftInset = 0;
+  nscoord rightInset = 0;
+  nscoord inset;
+  if (yMid < aRect.y + aRY[0]) {
+    inset = RZCornerInset(aRX[0], aRect.y + aRY[0] - yMid);
+    if (inset > leftInset) leftInset = inset;
+  }
+  if (yMid < aRect.y + aRY[1]) {
+    inset = RZCornerInset(aRX[1], aRect.y + aRY[1] - yMid);
+    if (inset > rightInset) rightInset = inset;
+  }
+  if (yMid >= aRect.YMost() - aRY[2]) {
+    inset = RZCornerInset(aRX[2], yMid - (aRect.YMost() - aRY[2]));
+    if (inset > rightInset) rightInset = inset;
+  }
+  if (yMid >= aRect.YMost() - aRY[3]) {
+    inset = RZCornerInset(aRX[3], yMid - (aRect.YMost() - aRY[3]));
+    if (inset > leftInset) leftInset = inset;
+  }
+  aBand.SetRect(aRect.x + leftInset, y0,
+                aRect.width - leftInset - rightInset, y1 - y0);
+  if (aBand.width < 0) {
+    aBand.width = 0;
+  }
+}
+
 NS_IMETHODIMP
 nsBlockFrame::Reflow(nsPresContext*          aPresContext,
                      nsHTMLReflowMetrics&     aMetrics,
@@ -998,6 +1179,48 @@ nsBlockFrame::Reflow(nsPresContext*          aPresContext,
 #ifdef DEBUG_kipp
       ListTag(stdout); printf(": block is not complete\n");
 #endif
+    }
+  }
+
+  // RetroZilla: -webkit-line-clamp truncation.  Move any lines beyond the
+  // clamp count into the overflow-lines list (so they are not laid out or
+  // painted in this frame) and shrink the running height so the box only
+  // occupies the clamped lines.
+  {
+    const nsStyleTextReset* tr = GetStyleTextReset();
+    PRInt32 lineClamp = tr ? tr->mWebkitLineClamp : 0;
+    if (0 == lineClamp) {
+      /* The scrolled content block of a scroll frame (overflow:hidden)
+         may carry the clamp on its scroll frame parent instead. */
+      nsIFrame* anc = GetParent();
+      PRInt32 depth = 0;
+      while (anc && depth < 8) {
+        const nsStyleTextReset* atr = anc->GetStyleTextReset();
+        if (atr && atr->mWebkitLineClamp > 0) {
+          lineClamp = atr->mWebkitLineClamp;
+          break;
+        }
+        anc = anc->GetParent();
+        depth++;
+      }
+    }
+    if (lineClamp > 0 && !RZBlockClipClampEnabled()) {
+      lineClamp = 0;
+    }
+    if (lineClamp > 0) {
+      PRInt32 lineCount = 0;
+      line_iterator clampLine = end_lines();
+      for (line_iterator line = begin_lines(); line != end_lines(); ++line) {
+        lineCount++;
+        if (lineCount == lineClamp) {
+          clampLine = line;
+        }
+      }
+      if (lineCount > lineClamp && clampLine != end_lines()) {
+        PushLines(state, clampLine);
+        ClearLineCursor();
+        state.mY = clampLine->mBounds.YMost();
+      }
     }
   }
 
@@ -6354,22 +6577,107 @@ nsBlockFrame::Paint(nsPresContext*      aPresContext,
   // If overflow is hidden then set the clip rect so that children don't
   // leak out of us. Note that because overflow'-clip' only applies to
   // the content area we do this after painting the border and background
-  if (NS_STYLE_OVERFLOW_CLIP == disp->mOverflowX) {
-    aRenderingContext.PushState();
-    SetOverflowClipRect(aRenderingContext);
+  // RetroZilla: clip overflowing children to the border-radius curve when
+  // the frame (or, for scrolled content, its scroll frame) has rounded
+  // corners.  The curve is approximated by painting in horizontal bands,
+  // each clipped to its slice of the rounded rect (SetClipRect works in
+  // app units, unlike SetClipRegion which is device-pixel based).
+  PRBool overflowClip = (NS_STYLE_OVERFLOW_CLIP == disp->mOverflowX);
+  PRBool scrollportRadiusClip = PR_FALSE;
+  if (!overflowClip) {
+    nsIView* myView = GetView();
+    nsIView* parentView = myView ? myView->GetParent() : nsnull;
+    nsIScrollableView* sv = parentView ? parentView->ToScrollableView() : nsnull;
+    if (sv && sv->View()) {
+      nsIFrame* scrollFrame =
+        NS_STATIC_CAST(nsIFrame*, sv->View()->GetClientData());
+      if (scrollFrame && RZFrameHasNonZeroBorderRadius(scrollFrame)) {
+        scrollportRadiusClip = PR_TRUE;
+      }
+    }
+  }
+  PRBool radiusClip = PR_FALSE;
+  nsRect radiusClipRect;
+  nscoord radiusRX[4];
+  nscoord radiusRY[4];
+  if ((overflowClip || scrollportRadiusClip) && RZBlockClipClampEnabled()) {
+    radiusClip = RZFrameRoundedClip(this, radiusClipRect, radiusRX, radiusRY);
   }
 
-  // Child elements have the opportunity to override the visibility
-  // property and display even if the parent is hidden
-  if (NS_FRAME_PAINT_LAYER_FLOATS == aWhichLayer) {
-    PaintFloats(aPresContext, aRenderingContext, aDirtyRect);
+  if (overflowClip || scrollportRadiusClip) {
+    if (radiusClip) {
+      const PRInt32 kBands = 16;
+      PRInt32 band;
+      for (band = 0; band < kBands; band++) {
+        nsRect bandRect;
+        RZRoundedBand(radiusClipRect, radiusRX, radiusRY, band, kBands,
+                      bandRect);
+        if (bandRect.width <= 0 || bandRect.height <= 0) {
+          continue;
+        }
+        aRenderingContext.PushState();
+        if (overflowClip) {
+          SetOverflowClipRect(aRenderingContext);
+        }
+        aRenderingContext.SetClipRect(bandRect, nsClipCombine_kIntersect);
+        if (NS_FRAME_PAINT_LAYER_FLOATS == aWhichLayer) {
+          PaintFloats(aPresContext, aRenderingContext, aDirtyRect);
+        }
+        PaintDecorationsAndChildren(aPresContext, aRenderingContext,
+                                    aDirtyRect, aWhichLayer, PR_TRUE);
+        aRenderingContext.PopState();
+      }
+    } else {
+      aRenderingContext.PushState();
+      SetOverflowClipRect(aRenderingContext);
+      if (NS_FRAME_PAINT_LAYER_FLOATS == aWhichLayer) {
+        PaintFloats(aPresContext, aRenderingContext, aDirtyRect);
+      }
+      PaintDecorationsAndChildren(aPresContext, aRenderingContext,
+                                  aDirtyRect, aWhichLayer, PR_TRUE);
+      aRenderingContext.PopState();
+    }
+  } else {
+    // Child elements have the opportunity to override the visibility
+    // property and display even if the parent is hidden
+    if (NS_FRAME_PAINT_LAYER_FLOATS == aWhichLayer) {
+      PaintFloats(aPresContext, aRenderingContext, aDirtyRect);
+    }
+    PaintDecorationsAndChildren(aPresContext, aRenderingContext,
+                                aDirtyRect, aWhichLayer, PR_TRUE);
   }
 
-  PaintDecorationsAndChildren(aPresContext, aRenderingContext,
-                              aDirtyRect, aWhichLayer, PR_TRUE);
-
-  if (NS_STYLE_OVERFLOW_CLIP == disp->mOverflowX)
-    aRenderingContext.PopState();
+  if (overflowClip) {
+    // RetroZilla: paint an ellipsis at the end of the last visible line
+    // when -webkit-line-clamp truncated the content
+    const nsStyleTextReset* tr = GetStyleTextReset();
+    if (tr && tr->mWebkitLineClamp > 0 && GetOverflowLines() &&
+        !mLines.empty()) {
+      aRenderingContext.PushState();
+      SetOverflowClipRect(aRenderingContext);
+      nsLineBox* lastLine = mLines.back();
+      const nsStyleFont* font = GetStyleFont();
+      nscoord ellipsisWidth = 0;
+      static const PRUnichar kEllipsis[3] =
+        { (PRUnichar)'.', (PRUnichar)'.', (PRUnichar)'.' };
+      aRenderingContext.SetFont(font->mFont, nsnull);
+      aRenderingContext.GetWidth(kEllipsis, 3, ellipsisWidth);
+      const nsStylePadding* padding = GetStylePadding();
+      nsMargin pad;
+      nscoord contentRight = mRect.width;
+      if (padding->GetPadding(pad)) {
+        contentRight -= pad.right;
+      }
+      nscoord x = contentRight - ellipsisWidth;
+      if (x < 0) {
+        x = 0;
+      }
+      nscoord baseline = lastLine->mBounds.y + lastLine->GetAscent();
+      aRenderingContext.SetColor(GetStyleColor()->mColor);
+      aRenderingContext.DrawString(kEllipsis, 3, x, baseline);
+      aRenderingContext.PopState();
+    }
+  }
 
 #if 0
   if ((NS_FRAME_PAINT_LAYER_DEBUG == aWhichLayer) && GetShowFrameBorders()) {

@@ -1,0 +1,28 @@
+{
+  "file": "rz-css-clip-filter-clamp.htm",
+  "min_pass": 29,
+  "proof": {
+    "prefs": {
+      "layout.css.clip-filter-clamp.enabled": false
+    },
+    "expect_fail": [
+      "radius-clip-elliptical-parse",
+      "radius-clip-style-elliptical",
+      "filters-blur",
+      "filters-drop-shadow",
+      "filters-saturate",
+      "filters-sepia",
+      "filters-invert",
+      "filters-hue-rotate",
+      "filters-multi-kept",
+      "filters-style-roundtrip",
+      "filters-default-args",
+      "line-clamp-computed",
+      "line-clamp-height-truncated",
+      "line-clamp-two-lines",
+      "line-clamp-three-lines",
+      "line-clamp-style-roundtrip",
+      "line-clamp-none-keyword"
+    ]
+  }
+}

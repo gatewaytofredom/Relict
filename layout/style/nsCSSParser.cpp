@@ -3907,6 +3907,9 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
   /* RetroZilla (card 214): CSS filter */
   case eCSSProperty_filter:
     return ParseFilterList(aErrorCode, aPropID);
+  /* RetroZilla: -webkit-line-clamp */
+  case eCSSProperty__webkit_line_clamp:
+    return ParseWebkitLineClamp(aErrorCode, aPropID);
   /* CSS Animations & Transitions */
   case eCSSProperty_animation_name:
   case eCSSProperty_animation_duration:
@@ -4140,6 +4143,7 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_transform:
   case eCSSProperty_transform_origin:
   case eCSSProperty_filter:
+  case eCSSProperty__webkit_line_clamp:
   /* RetroZilla (card 170): individual transforms + container shorthand are
      not single value properties */
   case eCSSProperty_translate:

@@ -1008,10 +1008,85 @@ PRBool CSSParserImpl::ParseBorderWidth(nsresult& aErrorCode)
                             kBorderWidthIDs);
 }
 
+/* RetroZilla: master pref for the border-radius clip / filter extension /
+   -webkit-line-clamp feature set (used by the rzTests negative control). */
+static PRBool
+RZClipFilterClampEnabled(void)
+{
+  return nsContentUtils::GetBoolPref("layout.css.clip-filter-clamp.enabled",
+                                     PR_TRUE);
+}
+
 PRBool CSSParserImpl::ParseBorderRadius(nsresult& aErrorCode)
 {
-  return ParseBoxProperties(aErrorCode, mTempData.mMargin.mBorderRadius,
-                            kBorderRadiusIDs);
+  /* RetroZilla: accept the elliptical syntax
+     border-radius: <1-4 horizontal radii> [ / <1-4 vertical radii> ]
+     The horizontal radii are stored in the four corner subproperties.
+     The vertical radii are validated so the declaration is kept; the
+     paint-time clip uses the stored radii for both axes (a circle for
+     equal radii, which is what "border-radius: 50%" on a square box
+     produces). */
+  PRInt32 count = 0;
+  PRInt32 index;
+  nsCSSRect result;
+  for (index = 0; index < 4; index++) {
+    if (!ParseSingleValueProperty(aErrorCode,
+                                  result.*(nsCSSRect::sides[index]),
+                                  kBorderRadiusIDs[index])) {
+      break;
+    }
+    count++;
+  }
+  if (0 == count) {
+    return PR_FALSE;
+  }
+
+  if (!ExpectEndProperty(aErrorCode, PR_TRUE)) {
+    /* Not the end of the property: must be the elliptical '/' part. */
+    if (!RZClipFilterClampEnabled() ||
+        !ExpectSymbol(aErrorCode, '/', PR_TRUE)) {
+      return PR_FALSE;
+    }
+    PRInt32 vcount = 0;
+    nsCSSRect vresult;
+    for (index = 0; index < 4; index++) {
+      if (!ParseSingleValueProperty(aErrorCode,
+                                    vresult.*(nsCSSRect::sides[index]),
+                                    kBorderRadiusIDs[index])) {
+        break;
+      }
+      vcount++;
+    }
+    if (0 == vcount || !ExpectEndProperty(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+  }
+
+  if (1 < count) { // verify no more than single inherit or initial
+    for (index = 0; index < 4; index++) {
+      nsCSSUnit unit = (result.*(nsCSSRect::sides[index])).GetUnit();
+      if (eCSSUnit_Inherit == unit || eCSSUnit_Initial == unit) {
+        return PR_FALSE;
+      }
+    }
+  }
+
+  // Provide missing values by replicating some of the values found
+  switch (count) {
+    case 1: // Make right == top
+      result.mRight = result.mTop;
+    case 2: // Make bottom == top
+      result.mBottom = result.mTop;
+    case 3: // Make left == right
+      result.mLeft = result.mRight;
+  }
+
+  for (index = 0; index < 4; index++) {
+    mTempData.SetPropertyBit(kBorderRadiusIDs[index]);
+  }
+  mTempData.mMargin.mBorderRadius = result;
+  aErrorCode = NS_OK;
+  return PR_TRUE;
 }
 
 PRBool CSSParserImpl::ParseOutlineRadius(nsresult& aErrorCode)
@@ -2882,7 +2957,9 @@ CSSParserImpl::ParseBoxShadow(nsresult& aErrorCode, nsCSSProperty aPropID)
 
 /* RetroZilla (card 214): parse CSS filter function list:
    none | inherit | -moz-initial |
-   [ brightness(...) | contrast(...) | grayscale(...) | opacity(...) ]+ */
+   [ brightness(...) | contrast(...) | grayscale(...) | opacity(...) ]+
+   RetroZilla extension: blur(...), drop-shadow(...), saturate(...),
+   sepia(...), invert(...) and hue-rotate(...) are accepted as well. */
 PRBool
 CSSParserImpl::ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID)
 {
@@ -2921,15 +2998,44 @@ CSSParserImpl::ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID)
     }
 
     nsAutoString fnName;
+    PRInt32 fnKind = 0; /* 1 = number|percent >= 0, 2 = length >= 0,
+                           3 = angle, 4 = drop-shadow */
     if (mToken.mIdent.LowerCaseEqualsLiteral("brightness")) {
       fnName.AssignLiteral("brightness");
+      fnKind = 1;
     } else if (mToken.mIdent.LowerCaseEqualsLiteral("contrast")) {
       fnName.AssignLiteral("contrast");
+      fnKind = 1;
     } else if (mToken.mIdent.LowerCaseEqualsLiteral("grayscale")) {
       fnName.AssignLiteral("grayscale");
+      fnKind = 1;
     } else if (mToken.mIdent.LowerCaseEqualsLiteral("opacity")) {
       fnName.AssignLiteral("opacity");
+      fnKind = 1;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("saturate")) {
+      fnName.AssignLiteral("saturate");
+      fnKind = 5; /* extended: number|percent >= 0 */
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("sepia")) {
+      fnName.AssignLiteral("sepia");
+      fnKind = 5;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("invert")) {
+      fnName.AssignLiteral("invert");
+      fnKind = 5;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("blur")) {
+      fnName.AssignLiteral("blur");
+      fnKind = 2;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("hue-rotate")) {
+      fnName.AssignLiteral("hue-rotate");
+      fnKind = 3;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("drop-shadow")) {
+      fnName.AssignLiteral("drop-shadow");
+      fnKind = 4;
     } else {
+      ok = PR_FALSE;
+      break;
+    }
+    if (fnKind >= 2 && !RZClipFilterClampEnabled()) {
+      /* extended filter functions are behind a pref for negative control */
       ok = PR_FALSE;
       break;
     }
@@ -2939,57 +3045,155 @@ CSSParserImpl::ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID)
       break;
     }
 
-    nsCSSValue arg;
-    if (!GetToken(aErrorCode, PR_TRUE)) {
-      ok = PR_FALSE;
-      break;
-    }
-    if (mToken.IsSymbol(')')) {
-      arg.SetFloatValue(1.0f, eCSSUnit_Number);
-    } else {
-      UngetToken();
-      if (!ParseVariant(aErrorCode, arg, VARIANT_NUMBER | VARIANT_PERCENT, nsnull)) {
-        ok = PR_FALSE;
-        break;
-      }
-      if (eCSSUnit_Number == arg.GetUnit()) {
-        if (arg.GetFloatValue() < 0.0f) {
+    nsVoidArray fnArgs;
+    if (4 == fnKind) {
+      /* drop-shadow(<x> <y> [<blur>] [<color>]) */
+      PRInt32 nargs = 0;
+      while (nargs < 4) {
+        if (!GetToken(aErrorCode, PR_TRUE)) {
           ok = PR_FALSE;
           break;
         }
-      } else if (eCSSUnit_Percent == arg.GetUnit()) {
-        if (arg.GetPercentValue() < 0.0f) {
+        if (mToken.IsSymbol(')')) {
+          UngetToken();
+          break;
+        }
+        nsCSSValue* argVal = new nsCSSValue();
+        if (!argVal) {
+          aErrorCode = NS_ERROR_OUT_OF_MEMORY;
           ok = PR_FALSE;
           break;
+        }
+        if (nargs < 3) {
+          UngetToken();
+          if (!ParseVariant(aErrorCode, *argVal, VARIANT_LENGTH, nsnull)) {
+            delete argVal;
+            ok = PR_FALSE;
+            break;
+          }
+        } else {
+          UngetToken();
+          if (!ParseColor(aErrorCode, *argVal)) {
+            delete argVal;
+            ok = PR_FALSE;
+            break;
+          }
+        }
+        fnArgs.AppendElement(argVal);
+        nargs++;
+      }
+      if (ok && (nargs < 2 || !ExpectSymbol(aErrorCode, ')', PR_TRUE))) {
+        ok = PR_FALSE;
+      }
+      if (!ok) {
+        PRInt32 j;
+        for (j = 0; j < fnArgs.Count(); j++) {
+          delete NS_STATIC_CAST(nsCSSValue*, fnArgs.ElementAt(j));
+        }
+        break;
+      }
+      nsCSSValue::Array* fnArr =
+        nsCSSValue::Array::Create((PRUint16)(fnArgs.Count() + 1));
+      if (!fnArr) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        ok = PR_FALSE;
+        PRInt32 j;
+        for (j = 0; j < fnArgs.Count(); j++) {
+          delete NS_STATIC_CAST(nsCSSValue*, fnArgs.ElementAt(j));
+        }
+        break;
+      }
+      fnArr->Item(0).SetStringValue(fnName, eCSSUnit_String);
+      PRInt32 k;
+      for (k = 0; k < fnArgs.Count(); k++) {
+        fnArr->Item((PRUint16)(k + 1)) =
+          *NS_STATIC_CAST(nsCSSValue*, fnArgs.ElementAt(k));
+        delete NS_STATIC_CAST(nsCSSValue*, fnArgs.ElementAt(k));
+      }
+      nsCSSValue* fnVal = new nsCSSValue();
+      if (!fnVal) {
+        fnArr->Release();
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        ok = PR_FALSE;
+        break;
+      }
+      fnVal->SetArrayValue(fnArr, eCSSUnit_Array);
+      fns.AppendElement(fnVal);
+    } else {
+      nsCSSValue arg;
+      if (!GetToken(aErrorCode, PR_TRUE)) {
+        ok = PR_FALSE;
+        break;
+      }
+      if (mToken.IsSymbol(')')) {
+        if (2 == fnKind) {
+          arg.SetFloatValue(0.0f, eCSSUnit_Pixel);
+        } else if (3 == fnKind) {
+          arg.SetFloatValue(0.0f, eCSSUnit_Degree);
+        } else {
+          arg.SetFloatValue(1.0f, eCSSUnit_Number);
         }
       } else {
+        UngetToken();
+        if (1 == fnKind || 5 == fnKind) {
+          if (!ParseVariant(aErrorCode, arg, VARIANT_NUMBER | VARIANT_PERCENT, nsnull)) {
+            ok = PR_FALSE;
+            break;
+          }
+          if (eCSSUnit_Number == arg.GetUnit()) {
+            if (arg.GetFloatValue() < 0.0f) {
+              ok = PR_FALSE;
+              break;
+            }
+          } else if (eCSSUnit_Percent == arg.GetUnit()) {
+            if (arg.GetPercentValue() < 0.0f) {
+              ok = PR_FALSE;
+              break;
+            }
+          } else {
+            ok = PR_FALSE;
+            break;
+          }
+        } else if (2 == fnKind) {
+          if (!ParseVariant(aErrorCode, arg, VARIANT_LENGTH, nsnull)) {
+            ok = PR_FALSE;
+            break;
+          }
+          if (arg.GetFloatValue() < 0.0f) {
+            ok = PR_FALSE;
+            break;
+          }
+        } else {
+          if (!ParseVariant(aErrorCode, arg, VARIANT_ANGLE, nsnull)) {
+            ok = PR_FALSE;
+            break;
+          }
+        }
+        if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+          ok = PR_FALSE;
+          break;
+        }
+      }
+
+      nsCSSValue::Array* fnArr = nsCSSValue::Array::Create(2);
+      if (!fnArr) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
         ok = PR_FALSE;
         break;
       }
-      if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+      fnArr->Item(0).SetStringValue(fnName, eCSSUnit_String);
+      fnArr->Item(1) = arg;
+
+      nsCSSValue* fnVal = new nsCSSValue();
+      if (!fnVal) {
+        fnArr->Release();
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
         ok = PR_FALSE;
         break;
       }
+      fnVal->SetArrayValue(fnArr, eCSSUnit_Array);
+      fns.AppendElement(fnVal);
     }
-
-    nsCSSValue::Array* fnArr = nsCSSValue::Array::Create(2);
-    if (!fnArr) {
-      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
-      ok = PR_FALSE;
-      break;
-    }
-    fnArr->Item(0).SetStringValue(fnName, eCSSUnit_String);
-    fnArr->Item(1) = arg;
-
-    nsCSSValue* fnVal = new nsCSSValue();
-    if (!fnVal) {
-      fnArr->Release();
-      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
-      ok = PR_FALSE;
-      break;
-    }
-    fnVal->SetArrayValue(fnArr, eCSSUnit_Array);
-    fns.AppendElement(fnVal);
 
     if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
       break;
@@ -3031,6 +3235,50 @@ CSSParserImpl::ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID)
   AppendValue(aPropID, listValue);
   aErrorCode = NS_OK;
   return PR_TRUE;
+}
+
+/* RetroZilla: parse -webkit-line-clamp: none | inherit | -moz-initial |
+   <positive integer>.  "none" is stored as integer 0. */
+PRBool
+CSSParserImpl::ParseWebkitLineClamp(nsresult& aErrorCode, nsCSSProperty aPropID)
+{
+  if (!RZClipFilterClampEnabled()) {
+    return PR_FALSE;
+  }
+  nsCSSValue value;
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if (eCSSToken_Ident == mToken.mType) {
+    nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+    if (eCSSKeyword_none == kw || eCSSKeyword_inherit == kw ||
+        eCSSKeyword__moz_initial == kw || eCSSKeyword_initial == kw) {
+      if (!ExpectEndProperty(aErrorCode, PR_TRUE)) {
+        return PR_FALSE;
+      }
+      if (eCSSKeyword_none == kw) {
+        value.SetIntValue(0, eCSSUnit_Integer);
+      } else {
+        if (eCSSKeyword_initial == kw) {
+          kw = eCSSKeyword__moz_initial;
+        }
+        value.SetIntValue(kw, eCSSUnit_Enumerated);
+      }
+      AppendValue(aPropID, value);
+      aErrorCode = NS_OK;
+      return PR_TRUE;
+    }
+    UngetToken();
+  } else if (eCSSToken_Number == mToken.mType && mToken.mIntegerValid) {
+    if (mToken.mInteger > 0 && ExpectEndProperty(aErrorCode, PR_TRUE)) {
+      value.SetIntValue(mToken.mInteger, eCSSUnit_Integer);
+      AppendValue(aPropID, value);
+      aErrorCode = NS_OK;
+      return PR_TRUE;
+    }
+    return PR_FALSE;
+  }
+  return PR_FALSE;
 }
 
 static PRBool

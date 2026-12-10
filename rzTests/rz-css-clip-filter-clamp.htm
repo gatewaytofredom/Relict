@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>border-radius overflow clip, CSS filter functions, -webkit-line-clamp</title>
+<style>
+  body { margin: 8px; font-family: monospace; font-size: 14px; line-height: 20px; }
+  #rc-circle {
+    width: 100px; height: 100px; overflow: hidden;
+    border-radius: 50%; background: rgb(200, 200, 200);
+  }
+  #rc-circle .kid {
+    width: 140px; height: 140px; margin-left: -20px; margin-top: -20px;
+    background: rgb(60, 90, 160);
+  }
+  #rc-elliptical {
+    width: 120px; height: 80px; overflow: hidden;
+    border-radius: 30px 10px / 20px 40px; background: rgb(210, 210, 210);
+  }
+  #rc-elliptical .kid { width: 200px; height: 200px; background: rgb(160, 60, 60); }
+  #rc-plain { width: 100px; height: 60px; overflow: hidden; }
+  #rc-plain .kid { width: 200px; height: 120px; background: rgb(60, 160, 60); }
+  #f-blur { filter: blur(4px); }
+  #f-drop { filter: drop-shadow(2px 3px 4px); }
+  #f-sat { filter: saturate(150%); }
+  #f-sepia { filter: sepia(60%); }
+  #f-invert { filter: invert(80%); }
+  #f-hue { filter: hue-rotate(90deg); }
+  #f-multi { filter: blur(2px) saturate(1.2) sepia(0.3) invert(0.1) hue-rotate(45deg) drop-shadow(1px 2px 3px); }
+  #f-none { filter: none; }
+  .clamp {
+    width: 120px; overflow: hidden; -webkit-line-clamp: 2;
+    background: rgb(230, 230, 230);
+  }
+  .noclamp { width: 120px; overflow: hidden; background: rgb(230, 230, 230); }
+  .box { width: 48px; height: 48px; display: inline-block; background: rgb(100, 120, 140); margin: 4px; }
+</style>
+</head>
+<body>
+<div id="rc-circle"><div class="kid" id="rc-circle-kid"></div></div>
+<div id="rc-elliptical"><div class="kid"></div></div>
+<div id="rc-plain"><div class="kid" id="rc-plain-kid"></div></div>
+<div id="f-blur" class="box"></div>
+<div id="f-drop" class="box"></div>
+<div id="f-sat" class="box"></div>
+<div id="f-sepia" class="box"></div>
+<div id="f-invert" class="box"></div>
+<div id="f-hue" class="box"></div>
+<div id="f-multi" class="box"></div>
+<div id="f-none" class="box"></div>
+<div id="dyn" class="box"></div>
+<div id="clamp1" class="clamp">alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango</div>
+<div id="clamp0" class="noclamp">alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango</div>
+<div id="clamp3" style="width:120px;overflow:hidden;-webkit-line-clamp:3;">alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango</div>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function cs(id) {
+    return getComputedStyle(document.getElementById(id), null);
+  }
+
+  try {
+    /* ---- radius-clip group ---- */
+    document.getElementById("rc-circle").offsetWidth; /* force layout */
+    var rc = cs("rc-circle");
+    var tl = rc.getPropertyValue("border-top-left-radius");
+    assert("radius-clip-parse-50",
+           tl.indexOf("50px") !== -1,
+           "border-radius: 50% on 100px box computes tl = " + tl);
+
+    assert("radius-clip-longhand-50",
+           tl.indexOf("50px") !== -1,
+           "border-top-left-radius computed = " + tl);
+
+    var re = cs("rc-elliptical");
+    var reTl = re.getPropertyValue("border-top-left-radius");
+    var reTr = re.getPropertyValue("border-top-right-radius");
+    assert("radius-clip-elliptical-parse",
+           reTl.indexOf("30px") !== -1 && reTr.indexOf("10px") !== -1,
+           "elliptical border-radius 30px 10px / 20px 40px kept, tl = " +
+           reTl + " tr = " + reTr);
+
+    var dynR = document.getElementById("dyn");
+    dynR.style.setProperty("border-radius", "12px 24px / 6px", "");
+    assert("radius-clip-style-elliptical",
+           dynR.style.getPropertyValue("border-top-left-radius").indexOf("12px") !== -1,
+           "style border-radius elliptical round trip, tl = " +
+           dynR.style.getPropertyValue("border-top-left-radius"));
+    dynR.style.setProperty("border-radius", "", "");
+
+    var rcBox = document.getElementById("rc-circle").getBoundingClientRect();
+    var kid = document.getElementById("rc-circle-kid");
+    var kidBox = kid.getBoundingClientRect();
+    assert("radius-clip-child-overflows",
+           kidBox.width > rcBox.width && kidBox.height > rcBox.height,
+           "child is larger than the rounded overflow:hidden parent");
+
+    /* overflow:hidden still clips hit testing outside the box */
+    var outside = document.elementFromPoint(rcBox.left - 5, rcBox.top + 50);
+    var inside = document.elementFromPoint(rcBox.left + 50, rcBox.top + 50);
+    assert("radius-clip-outside-clipped",
+           outside !== kid,
+           "elementFromPoint outside overflow box does not hit child (got " +
+           (outside ? outside.id || outside.tagName : "null") + ")");
+    assert("radius-clip-inside-hits",
+           inside === kid || inside === document.getElementById("rc-circle"),
+           "elementFromPoint inside hits clipped child or parent (got " +
+           (inside ? inside.id || inside.tagName : "null") + ")");
+
+    var rp = cs("rc-plain");
+    assert("radius-clip-overflow-computed",
+           rp.getPropertyValue("overflow") === "hidden" ||
+           rp.getPropertyValue("overflow-x") === "hidden",
+           "overflow computes to hidden = " + rp.getPropertyValue("overflow"));
+
+    /* ---- filters group ---- */
+    assert("filters-blur",
+           cs("f-blur").getPropertyValue("filter").indexOf("blur(4px)") !== -1,
+           "filter blur(4px) computed = " + cs("f-blur").getPropertyValue("filter"));
+    assert("filters-drop-shadow",
+           cs("f-drop").getPropertyValue("filter").indexOf("drop-shadow") !== -1 &&
+           cs("f-drop").getPropertyValue("filter").indexOf("2px") !== -1 &&
+           cs("f-drop").getPropertyValue("filter").indexOf("4px") !== -1,
+           "filter drop-shadow computed = " + cs("f-drop").getPropertyValue("filter"));
+    assert("filters-saturate",
+           cs("f-sat").getPropertyValue("filter").indexOf("saturate(150%)") !== -1,
+           "filter saturate(150%) computed = " + cs("f-sat").getPropertyValue("filter"));
+    assert("filters-sepia",
+           cs("f-sepia").getPropertyValue("filter").indexOf("sepia(60%)") !== -1,
+           "filter sepia(60%) computed = " + cs("f-sepia").getPropertyValue("filter"));
+    assert("filters-invert",
+           cs("f-invert").getPropertyValue("filter").indexOf("invert(80%)") !== -1,
+           "filter invert(80%) computed = " + cs("f-invert").getPropertyValue("filter"));
+    assert("filters-hue-rotate",
+           cs("f-hue").getPropertyValue("filter").indexOf("hue-rotate(90deg)") !== -1,
+           "filter hue-rotate(90deg) computed = " + cs("f-hue").getPropertyValue("filter"));
+    var fm = cs("f-multi").getPropertyValue("filter");
+    assert("filters-multi-kept",
+           fm.indexOf("blur") !== -1 && fm.indexOf("saturate") !== -1 &&
+           fm.indexOf("sepia") !== -1 && fm.indexOf("invert") !== -1 &&
+           fm.indexOf("hue-rotate") !== -1 && fm.indexOf("drop-shadow") !== -1,
+           "multi-function filter keeps all functions = " + fm);
+    assert("filters-none",
+           cs("f-none").getPropertyValue("filter") === "none",
+           "filter none computed = " + cs("f-none").getPropertyValue("filter"));
+
+    var dyn = document.getElementById("dyn");
+    dyn.style.filter = "saturate(1.5) sepia(0.4) hue-rotate(-30deg)";
+    var dynF = dyn.style.filter;
+    assert("filters-style-roundtrip",
+           dynF.indexOf("saturate") !== -1 && dynF.indexOf("sepia") !== -1 &&
+           dynF.indexOf("hue-rotate") !== -1,
+           "element.style.filter round trip = " + dynF);
+    dyn.style.filter = "none";
+    dyn.style.filter = "blur(2px) bogusfn(1)";
+    assert("filters-reject-unknown",
+           dyn.style.filter === "none",
+           "unknown filter function keeps none = '" + dyn.style.filter + "'");
+    dyn.style.filter = "blur(-3px)";
+    assert("filters-reject-negative-blur",
+           dyn.style.filter === "none",
+           "negative blur rejected, kept none = '" + dyn.style.filter + "'");
+    dyn.style.filter = "hue-rotate(360deg) blur()";
+    assert("filters-default-args",
+           dyn.style.filter.indexOf("hue-rotate") !== -1 &&
+           dyn.style.filter.indexOf("blur") !== -1,
+           "empty blur() arg defaults = " + dyn.style.filter);
+    dyn.style.filter = "";
+
+    /* ---- line-clamp group ---- */
+    assert("line-clamp-computed",
+           cs("clamp1").getPropertyValue("-webkit-line-clamp") === "2",
+           "-webkit-line-clamp computed = " +
+           cs("clamp1").getPropertyValue("-webkit-line-clamp"));
+    assert("line-clamp-default-none",
+           cs("clamp0").getPropertyValue("-webkit-line-clamp") === "none",
+           "default -webkit-line-clamp = " +
+           cs("clamp0").getPropertyValue("-webkit-line-clamp"));
+
+    var c1 = document.getElementById("clamp1");
+    var c0 = document.getElementById("clamp0");
+    var c3 = document.getElementById("clamp3");
+    assert("line-clamp-height-truncated",
+           c1.clientHeight < c0.clientHeight,
+           "clamped height " + c1.clientHeight + " < unclamped " + c0.clientHeight);
+    assert("line-clamp-two-lines",
+           c1.clientHeight >= 30 && c1.clientHeight <= 55,
+           "clamp:2 height " + c1.clientHeight + " is about two 20px lines");
+    assert("line-clamp-three-lines",
+           c3.clientHeight > c1.clientHeight && c3.clientHeight <= 75,
+           "clamp:3 height " + c3.clientHeight + " is about three lines");
+
+    dyn.style.setProperty("-webkit-line-clamp", "4", "");
+    assert("line-clamp-style-roundtrip",
+           dyn.style.getPropertyValue("-webkit-line-clamp") === "4",
+           "style -webkit-line-clamp round trip = " +
+           dyn.style.getPropertyValue("-webkit-line-clamp"));
+    dyn.style.setProperty("-webkit-line-clamp", "5", "");
+    dyn.style.setProperty("-webkit-line-clamp", "0", "");
+    assert("line-clamp-reject-zero",
+           dyn.style.getPropertyValue("-webkit-line-clamp") === "5",
+           "line-clamp 0 rejected, kept 5 = '" + dyn.style.getPropertyValue("-webkit-line-clamp") + "'");
+    dyn.style.setProperty("-webkit-line-clamp", "abc", "");
+    assert("line-clamp-reject-noninteger",
+           dyn.style.getPropertyValue("-webkit-line-clamp") === "5",
+           "line-clamp abc rejected, kept 5 = '" + dyn.style.getPropertyValue("-webkit-line-clamp") + "'");
+    dyn.style.setProperty("-webkit-line-clamp", "none", "");
+    assert("line-clamp-none-keyword",
+           dyn.style.getPropertyValue("-webkit-line-clamp") === "0",
+           "line-clamp none accepted as 0 = " + dyn.style.getPropertyValue("-webkit-line-clamp"));
+    dyn.style.setProperty("-webkit-line-clamp", "", "");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

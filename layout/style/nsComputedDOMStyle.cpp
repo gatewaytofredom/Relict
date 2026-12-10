@@ -2267,6 +2267,26 @@ nsComputedDOMStyle::GetTextOverflow(nsIFrame *aFrame,
 }
 
 nsresult
+nsComputedDOMStyle::GetWebkitLineClamp(nsIFrame *aFrame,
+                                       nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+
+  const nsStyleTextReset *text = nsnull;
+  GetStyleData(eStyleStruct_TextReset, (const nsStyleStruct*&)text, aFrame);
+
+  PRInt32 clamp = text ? text->mWebkitLineClamp : 0;
+  if (clamp > 0) {
+    val->SetNumber(clamp);
+  } else {
+    val->SetIdent(NS_LITERAL_CSTRING("none"));
+  }
+
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
 nsComputedDOMStyle::GetCursor(nsIFrame *aFrame,
                               nsIDOMCSSValue** aValue)
 {
@@ -4048,7 +4068,7 @@ nsComputedDOMStyle::GetBorderRadiusFor(PRUint8 aSide, nsIFrame *aFrame,
   if (border) {
     nsStyleCoord coord;
     border->mBorderRadius.Get(aSide, coord);
-    
+
     switch (coord.GetUnit()) {
       case eStyleUnit_Coord:
         val->SetTwips(coord.GetCoordValue());
@@ -4338,6 +4358,7 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(text_decoration,               TextDecoration),
     COMPUTED_STYLE_MAP_ENTRY(text_indent,                   TextIndent),
     COMPUTED_STYLE_MAP_ENTRY(text_overflow,                 TextOverflow),
+    COMPUTED_STYLE_MAP_ENTRY(_webkit_line_clamp,            WebkitLineClamp),
     COMPUTED_STYLE_MAP_ENTRY(text_shadow,                   TextShadow),
     COMPUTED_STYLE_MAP_ENTRY(text_transform,                TextTransform),
     COMPUTED_STYLE_MAP_ENTRY(top,                           Top),
