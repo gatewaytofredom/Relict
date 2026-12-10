@@ -708,6 +708,11 @@ struct nsRZFlexGridData {
   nsCSSValue    mGridTemplateRows;
   nsCSSValue    mGridColumn;
   nsCSSValue    mGridRow;
+  /* RetroZilla: grid placement longhands (grid-column/row-start/end) */
+  nsCSSValue    mGridColumnStart;
+  nsCSSValue    mGridColumnEnd;
+  nsCSSValue    mGridRowStart;
+  nsCSSValue    mGridRowEnd;
   nsCSSValue    mGridGap;
   nsCSSValue    mGridTemplateAreas;
   nsCSSValue    mGridArea;
@@ -946,6 +951,10 @@ struct nsStyleDisplay : public nsStyleStruct {
   /* RetroZilla (card 036): object-fit (Enumerated keyword or String
      marker for cover/contain/scale-down) */
   nsCSSValue mObjectFit;        // [reset]
+
+  /* RetroZilla: object-position (nsCSSValue array of 1-2 position
+     components: keyword/percent/length), consumed by nsImageFrame */
+  nsCSSValue mObjectPosition;   // [reset]
 
   /* RetroZilla (card 214): CSS filter function list or none */
   nsCSSValue mFilter;           // [reset]
@@ -1478,6 +1487,10 @@ struct nsStyleSVGReset : public nsStyleStruct {
 
   nsStyleSVGPaint  mStopColor;        // [reset]
   nsCOMPtr<nsIURI> mClipPath;         // [reset]
+  /* RetroZilla: clip-path: inset() shape for HTML elements, stored as an
+     nsCSSValue array of 1-4 length/percent insets (top right bottom left);
+     eCSSUnit_Null when the clip-path is a URL or none. */
+  nsCSSValue       mClipPathInset;    // [reset]
   float            mStopOpacity;      // [reset]
   PRUint8          mDominantBaseline; // [reset] see nsStyleConsts.h
 };

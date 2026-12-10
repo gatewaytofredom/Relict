@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<title>RetroZilla CSS grid placement longhands, object-position, clip-path inset(), unprefixed cursors</title>
+	<style type="text/css">
+		body { margin: 0; font: 14px/1.2 sans-serif; }
+		.grid {
+			display: grid;
+			grid-template-columns: 50px 50px 50px;
+			grid-template-rows: 40px 40px;
+			width: 150px;
+			border: 2px solid black;
+			margin-bottom: 10px;
+		}
+		.grid.named {
+			grid-template-columns: [a] 50px [b] 50px [c] 50px;
+		}
+		.grid > div { background: #cde; }
+		.imgbox { width: 200px; height: 100px; overflow: hidden; border: 1px solid black; }
+		.imgbox img { width: 200px; height: 100px; object-fit: cover; }
+		#clipTarget {
+			position: absolute;
+			left: 300px; top: 20px;
+			width: 100px; height: 100px;
+			background: red;
+			clip-path: inset(0 50% 0 0);
+		}
+		#clipControl {
+			position: absolute;
+			left: 300px; top: 140px;
+			width: 100px; height: 100px;
+			background: blue;
+		}
+		.result-pass { color: green; font-weight: bold; }
+		.result-fail { color: red; font-weight: bold; }
+	</style>
+</head>
+<body>
+	<h1>Grid placement longhands, object-position, clip-path inset(), unprefixed cursors</h1>
+
+	<!-- grid-longhands: shorthand reference grid -->
+	<div class="grid" id="gShort">
+		<div id="s1" style="grid-column: 2 / 4; grid-row: 1 / 3;">A</div>
+		<div id="s2" style="grid-column: span 2; grid-row: 2;">B</div>
+	</div>
+
+	<!-- grid-longhands: identical grid using the longhands -->
+	<div class="grid" id="gLong">
+		<div id="l1" style="grid-column-start: 2; grid-column-end: 4; grid-row-start: 1; grid-row-end: 3;">A</div>
+		<div id="l2" style="grid-column-start: span 2; grid-row-start: 2;">B</div>
+	</div>
+
+	<!-- grid-longhands: named grid lines, shorthand vs longhand -->
+	<div class="grid named" id="gShortNamed">
+		<div id="n1" style="grid-column: a / c; grid-row: 1;">N</div>
+	</div>
+	<div class="grid named" id="gLongNamed">
+		<div id="n2" style="grid-column-start: a; grid-column-end: c; grid-row-start: 1;">N</div>
+	</div>
+
+	<!-- object-position: object-fit image with an explicit position -->
+	<div class="imgbox" id="imgBox">
+		<img id="imgCover" src="test-image.gif" style="object-position: left top;">
+	</div>
+	<div class="imgbox" id="imgBox2">
+		<img id="imgCover2" src="test-image.gif" style="object-fit: contain; object-position: 25% 75%;">
+	</div>
+
+	<!-- clip-cursor: clip-path inset() on an absolutely positioned HTML
+	     element (Tailwind .sr-only style), plus an unclipped control -->
+	<div id="clipTarget"></div>
+	<div id="clipControl"></div>
+
+	<div id="results"></div>
+	<script type="text/javascript">
+		var failures = 0;
+		function check(id, name, cond) {
+			var div = document.getElementById('results');
+			var line = document.createElement('div');
+			line.className = cond ? 'result-pass' : 'result-fail';
+			line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+			div.appendChild(line);
+			if (!cond) failures++;
+		}
+		function rect(id) {
+			var el = document.getElementById(id);
+			var r = el.getBoundingClientRect();
+			var p = el.parentNode.getBoundingClientRect();
+			var cs = getComputedStyle(el.parentNode, null);
+			var bl = parseFloat(cs.borderLeftWidth) || 0;
+			var bt = parseFloat(cs.borderTopWidth) || 0;
+			return {
+				x: Math.round(r.left - p.left - bl),
+				y: Math.round(r.top - p.top - bt),
+				w: Math.round(r.width),
+				h: Math.round(r.height)
+			};
+		}
+		function sameRect(a, b) {
+			return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+		}
+
+		// 1. grid placement longhands vs shorthands
+		var s1 = rect('s1'), l1 = rect('l1');
+		check('grid-longhands-position', 'shorthand 2/4,1/3 places item at (50,0) 100x80',
+			s1.x === 50 && s1.y === 0 && s1.w === 100 && s1.h === 80);
+		check('grid-longhands', 'longhand grid-column/row-start/end matches shorthand placement',
+			sameRect(l1, s1));
+		var s2 = rect('s2'), l2 = rect('l2');
+		check('grid-longhands-span', 'longhand "span 2" start matches shorthand "span 2"',
+			sameRect(l2, s2));
+		check('grid-longhands-span-pos', 'span 2 longhand item is placed in row 2 (y=40,h=40)',
+			l2.y === 40 && l2.h === 40 && l2.w === s2.w);
+
+		// 2. named grid lines
+		var n1 = rect('n1'), n2 = rect('n2');
+		check('grid-longhands-named', 'named lines a/c: longhand matches shorthand and spans 2 columns',
+			sameRect(n1, n2) && n2.w === 100 && n2.x === 0 && n2.y === 0);
+
+		// 3. CSSOM parsing of the longhands
+		var dyn = document.createElement('div');
+		dyn.style.setProperty('grid-column-start', '2', '');
+		dyn.style.setProperty('grid-row-end', 'span 3', '');
+		check('grid-longhands-parse', 'grid-column-start/grid-row-end parse in CSSOM',
+			dyn.style.getPropertyValue('grid-column-start') === '2' &&
+			dyn.style.getPropertyValue('grid-row-end').length > 0);
+
+		// 4. object-position parsing and layout neutrality
+		var dyn2 = document.createElement('div');
+		dyn2.style.setProperty('object-position', '25% 75%', '');
+		check('object-position-parse', 'object-position: 25% 75% parses in CSSOM',
+			dyn2.style.getPropertyValue('object-position') === '25% 75%');
+		var dyn3 = document.createElement('div');
+		dyn3.style.setProperty('object-position', 'left top', '');
+		check('object-position-keywords', 'object-position: left top parses in CSSOM',
+			dyn3.style.getPropertyValue('object-position').length > 0);
+		var img = document.getElementById('imgCover');
+		var imgBox = document.getElementById('imgBox');
+		var ir = img.getBoundingClientRect();
+		var br = imgBox.getBoundingClientRect();
+		check('object-position-layout', 'object-position does not change the image layout box',
+			Math.round(ir.width) === 200 && Math.round(ir.height) === 100 &&
+			Math.round(ir.left - br.left) === 1 && Math.round(ir.top - br.top) === 1);
+		check('object-position-fit', 'object-fit: cover still parses alongside object-position',
+			img.style.getPropertyValue('object-fit') === 'cover' ||
+			getComputedStyle(img, null).getPropertyValue('object-fit') === 'cover');
+
+		// 5. clip-path: inset() parses and actually clips (hit testing)
+		var dyn4 = document.createElement('div');
+		dyn4.style.setProperty('clip-path', 'inset(50%)', '');
+		check('clip-cursor-parse', 'clip-path: inset(50%) parses in CSSOM',
+			dyn4.style.getPropertyValue('clip-path').indexOf('50%') !== -1);
+		var ct = document.getElementById('clipTarget');
+		var cr = ct.getBoundingClientRect();
+		var hitLeft = document.elementFromPoint(cr.left + 10, cr.top + 50);
+		var hitRight = document.elementFromPoint(cr.left + 90, cr.top + 50);
+		check('clip-cursor-hit', 'clip-path: inset(0 50% 0 0) clips right half (left hit, right miss) rect=' + JSON.stringify(cr) + ' left=' + (hitLeft && hitLeft.id) + ' right=' + (hitRight && hitRight.id) + ' cs=' + getComputedStyle(ct, null).getPropertyValue('clip-path'),
+			hitLeft === ct && hitRight !== ct);
+		var cc = document.getElementById('clipControl');
+		var ccr = cc.getBoundingClientRect();
+		var hitCtrl = document.elementFromPoint(ccr.left + 90, ccr.top + 50);
+		check('clip-cursor-control', 'unclipped control element is hit on the right half',
+			hitCtrl === cc);
+
+		// 6. unprefixed cursor keywords
+		var cursors = ['grab', 'grabbing', 'zoom-in', 'zoom-out'];
+		var allOk = true;
+		for (var ci = 0; ci < cursors.length; ci++) {
+			var cd = document.createElement('div');
+			cd.style.setProperty('cursor', cursors[ci], '');
+			if (cd.style.getPropertyValue('cursor') !== cursors[ci]) {
+				allOk = false;
+			}
+		}
+		check('clip-cursor-grab', 'cursor: grab parses got=' + (function () {
+			var d = document.createElement('div');
+			d.style.setProperty('cursor', 'grab', '');
+			return d.style.getPropertyValue('cursor');
+		})(), (function () {
+			var d = document.createElement('div');
+			d.style.setProperty('cursor', 'grab', '');
+			return d.style.getPropertyValue('cursor') === 'grab';
+		})());
+		check('clip-cursor-grabbing', 'cursor: grabbing parses', (function () {
+			var d = document.createElement('div');
+			d.style.setProperty('cursor', 'grabbing', '');
+			return d.style.getPropertyValue('cursor') === 'grabbing';
+		})());
+		check('clip-cursor-zoom-in', 'cursor: zoom-in parses', (function () {
+			var d = document.createElement('div');
+			d.style.setProperty('cursor', 'zoom-in', '');
+			return d.style.getPropertyValue('cursor') === 'zoom-in';
+		})());
+		check('clip-cursor-zoom-out', 'cursor: zoom-out parses', (function () {
+			var d = document.createElement('div');
+			d.style.setProperty('cursor', 'zoom-out', '');
+			return d.style.getPropertyValue('cursor') === 'zoom-out';
+		})());
+		check('clip-cursor-all', 'all four unprefixed cursors parse cleanly', allOk);
+	</script>
+</body>
+</html>

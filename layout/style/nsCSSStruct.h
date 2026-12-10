@@ -300,6 +300,9 @@ struct nsCSSDisplay : public nsCSSStruct  {
   /* RetroZilla (card 036) */
   nsCSSValue mObjectFit;
 
+  /* RetroZilla: object-position (nsCSSValue array of 1-2 components) */
+  nsCSSValue mObjectPosition;
+
   /* RetroZilla (card 214) */
   nsCSSValue mFilter;
 
@@ -386,6 +389,11 @@ struct nsCSSPosition : public nsCSSStruct  {
   nsCSSValue  mGridTemplateRows;
   nsCSSValue  mGridColumn;
   nsCSSValue  mGridRow;
+  /* RetroZilla: grid placement longhands (grid-column/row-start/end) */
+  nsCSSValue  mGridColumnStart;
+  nsCSSValue  mGridColumnEnd;
+  nsCSSValue  mGridRowStart;
+  nsCSSValue  mGridRowEnd;
   nsCSSValue  mGridGap;
   /* RetroZilla (card 145): named areas + grid-area placement */
   nsCSSValue  mGridTemplateAreas;

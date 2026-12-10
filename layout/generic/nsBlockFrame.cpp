@@ -6977,7 +6977,9 @@ nsBlockFrame::GetFrameForPointUsing(const nsPoint& aPoint,
   }
 
   if ( inThisFrame && aConsiderSelf ) {
-    if (nsLayoutUtils::IsVisibleForHitTesting(this)) {
+    if (nsLayoutUtils::IsVisibleForHitTesting(this) &&
+        nsLayoutUtils::PointInClipPathInset(this,
+          nsPoint(aPoint.x - mRect.x, aPoint.y - mRect.y))) {
       *aFrame = this;
       return NS_OK;
     }

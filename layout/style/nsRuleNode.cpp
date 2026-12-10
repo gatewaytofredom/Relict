@@ -2746,6 +2746,31 @@ nsRuleNode::ComputeDisplayData(nsStyleStruct* aStartStruct,
   if (eCSSUnit_Null != displayData.mObjectFit.GetUnit()) {
     display->mObjectFit = displayData.mObjectFit;
   }
+  /* RetroZilla: object-position (carried through like object-fit, with
+     length components resolved to px so nsImageFrame can use them) */
+  if (eCSSUnit_Null != displayData.mObjectPosition.GetUnit()) {
+    if (eCSSUnit_Array == displayData.mObjectPosition.GetUnit() &&
+        displayData.mObjectPosition.GetArrayValue()) {
+      nsCSSValue::Array* src = displayData.mObjectPosition.GetArrayValue();
+      nsCSSValue::Array* arr = nsCSSValue::Array::Create(src->Count());
+      if (arr) {
+        PRUint32 oi;
+        for (oi = 0; oi < src->Count(); oi++) {
+          nsCSSValue item = src->Item((PRUint16)oi);
+          if (item.IsLengthUnit()) {
+            nscoord twips = CalcLength(item, nsnull, aContext, mPresContext,
+                                       inherited);
+            item.SetFloatValue((float)twips / mPresContext->ScaledPixelsToTwips(),
+                               eCSSUnit_Pixel);
+          }
+          arr->Item((PRUint16)oi) = item;
+        }
+        display->mObjectPosition.SetArrayValue(arr, eCSSUnit_Array);
+      }
+    } else {
+      display->mObjectPosition = displayData.mObjectPosition;
+    }
+  }
   if (eCSSUnit_Number == displayData.mOpacity.GetUnit()) {
     display->mOpacity = displayData.mOpacity.GetFloatValue();
     if (display->mOpacity > 1.0f)
@@ -4254,6 +4279,10 @@ nsRuleNode::ComputePositionData(nsStyleStruct* aStartStruct,
   RZ_COMPUTE_GRID_VAL(mGridTemplateRows)
   RZ_COMPUTE_GRID_VAL(mGridColumn)
   RZ_COMPUTE_GRID_VAL(mGridRow)
+  RZ_COMPUTE_GRID_VAL(mGridColumnStart)
+  RZ_COMPUTE_GRID_VAL(mGridColumnEnd)
+  RZ_COMPUTE_GRID_VAL(mGridRowStart)
+  RZ_COMPUTE_GRID_VAL(mGridRowEnd)
   RZ_COMPUTE_GRID_VAL(mGridGap)
   RZ_COMPUTE_GRID_VAL(mGridTemplateAreas)
   RZ_COMPUTE_GRID_VAL(mGridArea)
@@ -5304,7 +5333,7 @@ nsRuleNode::ComputeSVGResetData(nsStyleStruct* aStartStruct,
   SetSVGPaint(SVGData.mStopColor, parentSVGReset->mStopColor,
               mPresContext, aContext, svgReset->mStopColor, inherited);
 
-  // clip-path: url, none, inherit
+  // clip-path: url, none, inherit, or inset() shape (RetroZilla)
   if (eCSSUnit_URL == SVGData.mClipPath.GetUnit()) {
     svgReset->mClipPath = SVGData.mClipPath.GetURLValue();
   } else if (eCSSUnit_None == SVGData.mClipPath.GetUnit()) {
@@ -5312,6 +5341,11 @@ nsRuleNode::ComputeSVGResetData(nsStyleStruct* aStartStruct,
   } else if (eCSSUnit_Inherit == SVGData.mClipPath.GetUnit()) {
     inherited = PR_TRUE;
     svgReset->mClipPath = parentSVGReset->mClipPath;
+    svgReset->mClipPathInset = parentSVGReset->mClipPathInset;
+  } else if (eCSSUnit_Array == SVGData.mClipPath.GetUnit()) {
+    /* clip-path: inset(...) stored as an array of 1-4 insets */
+    svgReset->mClipPath = nsnull;
+    svgReset->mClipPathInset = SVGData.mClipPath;
   }
 
   // stop-opacity:

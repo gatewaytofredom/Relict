@@ -2501,7 +2501,8 @@ nsFrame::GetFrameForPoint(const nsPoint& aPoint,
   }
   if ((aWhichLayer == NS_FRAME_PAINT_LAYER_FOREGROUND) &&
       (mRect.Contains(pt))) {
-    if (nsLayoutUtils::IsVisibleForHitTesting(this)) {
+    if (nsLayoutUtils::IsVisibleForHitTesting(this) &&
+        nsLayoutUtils::PointInClipPathInset(this, pt)) {
       *aFrame = this;
       return NS_OK;
     }

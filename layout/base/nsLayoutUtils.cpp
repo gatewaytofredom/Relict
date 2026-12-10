@@ -37,6 +37,7 @@
 
 #include "nsLayoutUtils.h"
 #include "nsIFrame.h"
+#include "nsStyleStruct.h"
 #include "nsPresContext.h"
 #include "nsIContent.h"
 #include "nsFrameList.h"
@@ -744,4 +745,49 @@ nsLayoutUtils::IsVisibleForHitTesting(nsIFrame* aFrame)
   }
 #endif
   return PR_TRUE;
+}
+
+/* RetroZilla: TRUE when the point (in the frame's coordinate space) falls
+   inside the frame's clip-path: inset() shape, if any. */
+PRBool
+nsLayoutUtils::PointInClipPathInset(nsIFrame* aFrame, const nsPoint& aPt)
+{
+#ifdef MOZ_SVG
+  const nsStyleSVGReset* svgReset = aFrame->GetStyleSVGReset();
+  if (!svgReset || eCSSUnit_Array != svgReset->mClipPathInset.GetUnit() ||
+      !svgReset->mClipPathInset.GetArrayValue()) {
+    return PR_TRUE;
+  }
+  nsCSSValue::Array* arr = svgReset->mClipPathInset.GetArrayValue();
+  if (arr->Count() < 1) {
+    return PR_TRUE;
+  }
+  nsSize size = aFrame->GetSize();
+  float scale = aFrame->GetPresContext()->ScaledPixelsToTwips();
+  nsRect r(0, 0, size.width, size.height);
+  nscoord insets[4];
+  PRUint32 k;
+  for (k = 0; k < 4; k++) {
+    insets[k] = 0;
+    if (k < arr->Count()) {
+      const nsCSSValue& v = arr->Item((PRUint16)k);
+      if (eCSSUnit_Percent == v.GetUnit()) {
+        float base = (k == 0 || k == 2) ? (float)size.height : (float)size.width;
+        insets[k] = (nscoord)(base * v.GetPercentValue());
+      }
+      else if (eCSSUnit_Pixel == v.GetUnit()) {
+        insets[k] = (nscoord)(v.GetFloatValue() * scale);
+      }
+    }
+  }
+  r.x += insets[3];
+  r.y += insets[0];
+  r.width -= insets[3] + insets[1];
+  r.height -= insets[0] + insets[2];
+  if (r.width < 0) r.width = 0;
+  if (r.height < 0) r.height = 0;
+  return r.Contains(aPt);
+#else
+  return PR_TRUE;
+#endif
 }

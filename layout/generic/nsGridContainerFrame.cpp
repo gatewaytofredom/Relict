@@ -464,6 +464,11 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
         }
         continue;
       }
+      if (s.Length() > 8 && Substring(s, 0, 8).EqualsLiteral("rz-line:")) {
+        /* RetroZilla: named grid line marker; no track is created for it.
+           The frame collects the names separately (RZCollectLineNames). */
+        continue;
+      }
       if (s.EqualsLiteral("rz-auto-fill") || s.EqualsLiteral("rz-auto-fit")) {
         /* the pattern is everything that follows the marker */
         PRInt32 patternCount = (PRInt32)(n - i - 1);
@@ -613,14 +618,92 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   return sizes;
 }
 
+/* RetroZilla: a named grid line collected from a track list ([name]
+   markers).  mLine is the 1-based line number the name refers to. */
+struct RZGridLineName {
+  nsAutoString mName;
+  PRInt32 mLine;
+};
+
+/* Collect named grid lines from a raw grid-template track list value
+   (an eCSSUnit_Array containing "rz-line:<name>" string markers produced by
+   the parser).  aNames receives heap-allocated RZGridLineName items. */
+static void
+RZCollectLineNames(const nsCSSValue& aValue, nsVoidArray& aNames)
+{
+  if (aValue.GetUnit() != eCSSUnit_Array) {
+    return;
+  }
+  nsCSSValue::Array* arr = aValue.GetArrayValue();
+  if (!arr) {
+    return;
+  }
+  PRUint32 n = arr->Count();
+  PRInt32 track = 0; /* number of track items seen so far */
+  PRUint32 i;
+  for (i = 0; i < n; i++) {
+    const nsCSSValue& v = arr->Item((PRUint16)i);
+    if (eCSSUnit_String == v.GetUnit()) {
+      nsAutoString s;
+      v.GetStringValue(s);
+      if (s.Length() > 8 && Substring(s, 0, 8).EqualsLiteral("rz-line:")) {
+        RZGridLineName* ln = new RZGridLineName;
+        if (ln) {
+          ln->mName = Substring(s, 8, s.Length() - 8);
+          ln->mLine = track + 1;
+          aNames.AppendElement(ln);
+        }
+        continue;
+      }
+      if (s.EqualsLiteral("rz-minmax")) {
+        /* minmax marker consumes one track plus two bound values */
+        track++;
+        i += 2;
+        continue;
+      }
+      if (s.EqualsLiteral("rz-auto-fill") || s.EqualsLiteral("rz-auto-fit")) {
+        /* the pattern follows; count each pattern item once */
+        PRInt32 p;
+        for (p = (PRInt32)(i + 1); p < (PRInt32)n; p++) {
+          track++;
+        }
+        i = n; /* skip the pattern */
+        continue;
+      }
+    }
+    track++;
+  }
+}
+
+/* Resolve a named grid line to a 1-based line number.  Returns PR_FALSE
+   when the name is unknown. */
+static PRBool
+RZResolveLineName(const nsAString& aName, nsVoidArray* aLineNames,
+                  PRInt32& aLine)
+{
+  if (! aLineNames) {
+    return PR_FALSE;
+  }
+  PRInt32 i, count = aLineNames->Count();
+  for (i = 0; i < count; i++) {
+    RZGridLineName* ln = NS_STATIC_CAST(RZGridLineName*, aLineNames->ElementAt(i));
+    if (ln && ln->mName == aName) {
+      aLine = ln->mLine;
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
 /* Parse a grid-column / grid-row value (an eCSSUnit_Array of integer line
-   numbers, the NS_GRID_LINE_SEP '/' separator, and 'span N', as parsed by
-   card 030) into a 0-based start index and span.  Line numbers are 1-based;
-   negative numbers count from the end.  aIsAuto is PR_TRUE when no start
-   line was given (auto-placement). */
+   numbers, named lines (strings), the NS_GRID_LINE_SEP '/' separator, and
+   'span N', as parsed by card 030) into a 0-based start index and span.
+   Line numbers are 1-based; negative numbers count from the end.  aIsAuto
+   is PR_TRUE when no start line was given (auto-placement). */
 static void
 RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
-                 PRInt32& aStart, PRInt32& aSpan, PRBool& aIsAuto)
+                 PRInt32& aStart, PRInt32& aSpan, PRBool& aIsAuto,
+                 nsVoidArray* aLineNames = nsnull)
 {
   aStart = 0;
   aSpan = 1;
@@ -637,8 +720,10 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
   }
   PRUint32 n = arr->Count();
   PRInt32 startLine = 0, endLine = 0, spanN = 1;
+  nsAutoString startName, endName;
   PRBool haveStart = PR_FALSE, haveSep = PR_FALSE;
   PRBool haveEnd = PR_FALSE, haveSpan = PR_FALSE, needSpanNum = PR_FALSE;
+  PRBool haveStartName = PR_FALSE, haveEndName = PR_FALSE;
   PRUint32 i;
   for (i = 0; i < n; i++) {
     const nsCSSValue& v = arr->Item((PRUint16)i);
@@ -648,13 +733,30 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
         spanN = line;
         needSpanNum = PR_FALSE;
       }
-      else if (!haveStart && !haveSep) {
+      else if (!haveStart && !haveStartName && !haveSep) {
         startLine = line;
         haveStart = PR_TRUE;
       }
-      else if (haveSep && !haveEnd) {
+      else if (haveSep && !haveEnd && !haveEndName) {
         endLine = line;
         haveEnd = PR_TRUE;
+      }
+    }
+    else if (eCSSUnit_String == v.GetUnit()) {
+      /* RetroZilla: named grid line (custom-ident) */
+      nsAutoString s;
+      v.GetStringValue(s);
+      if (needSpanNum) {
+        /* span <custom-ident> is not supported; ignore the name */
+        needSpanNum = PR_FALSE;
+      }
+      else if (!haveStart && !haveStartName && !haveSep) {
+        startName = s;
+        haveStartName = PR_TRUE;
+      }
+      else if (haveSep && !haveEnd && !haveEndName) {
+        endName = s;
+        haveEndName = PR_TRUE;
       }
     }
     else if (eCSSUnit_Enumerated == v.GetUnit()) {
@@ -665,6 +767,21 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
         haveSpan = PR_TRUE;
         needSpanNum = PR_TRUE;
       }
+    }
+  }
+  /* resolve named lines to 1-based line numbers */
+  if (haveStartName) {
+    PRInt32 line = 0;
+    if (RZResolveLineName(startName, aLineNames, line)) {
+      startLine = line;
+      haveStart = PR_TRUE;
+    }
+  }
+  if (haveEndName) {
+    PRInt32 line = 0;
+    if (RZResolveLineName(endName, aLineNames, line)) {
+      endLine = line;
+      haveEnd = PR_TRUE;
     }
   }
   if (haveSpan) {
@@ -686,6 +803,69 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
   if (aSpan < 1) {
     aSpan = 1;
   }
+}
+
+/* RetroZilla: combine the grid-*-start / grid-*-end longhand values into
+   the same array shape the grid-column / grid-row shorthand produces
+   (start items, NS_GRID_LINE_SEP, end items), so RZParsePlacement can
+   consume both identically.  Returns PR_FALSE on allocation failure. */
+static PRBool
+RZCombineLineLonghands(const nsCSSValue& aStart, const nsCSSValue& aEnd,
+                       nsCSSValue& aOut)
+{
+  nsVoidArray items;
+  PRBool haveEnd = (eCSSUnit_Null != aEnd.GetUnit());
+  if (eCSSUnit_Null != aStart.GetUnit()) {
+    if (eCSSUnit_Array == aStart.GetUnit() && aStart.GetArrayValue()) {
+      nsCSSValue::Array* sa = aStart.GetArrayValue();
+      PRUint32 i;
+      for (i = 0; i < sa->Count(); i++) {
+        nsCSSValue* c = new nsCSSValue(sa->Item((PRUint16)i));
+        if (c) items.AppendElement(c);
+      }
+    } else {
+      nsCSSValue* c = new nsCSSValue(aStart);
+      if (c) items.AppendElement(c);
+    }
+  }
+  if (haveEnd) {
+    nsCSSValue* sep = new nsCSSValue();
+    if (sep) {
+      sep->SetIntValue(NS_GRID_LINE_SEP, eCSSUnit_Enumerated);
+      items.AppendElement(sep);
+    }
+    if (eCSSUnit_Array == aEnd.GetUnit() && aEnd.GetArrayValue()) {
+      nsCSSValue::Array* ea = aEnd.GetArrayValue();
+      PRUint32 i;
+      for (i = 0; i < ea->Count(); i++) {
+        nsCSSValue* c = new nsCSSValue(ea->Item((PRUint16)i));
+        if (c) items.AppendElement(c);
+      }
+    } else {
+      nsCSSValue* c = new nsCSSValue(aEnd);
+      if (c) items.AppendElement(c);
+    }
+  }
+  if (0 == items.Count()) {
+    return PR_FALSE;
+  }
+  PRInt32 count = items.Count();
+  nsCSSValue::Array* arr = nsCSSValue::Array::Create((PRUint16)count);
+  if (! arr) {
+    PRInt32 i;
+    for (i = 0; i < count; i++) {
+      delete NS_STATIC_CAST(nsCSSValue*, items.ElementAt(i));
+    }
+    return PR_FALSE;
+  }
+  PRInt32 i;
+  for (i = 0; i < count; i++) {
+    nsCSSValue* v = NS_STATIC_CAST(nsCSSValue*, items.ElementAt(i));
+    arr->Item((PRUint16)i) = *v;
+    delete v;
+  }
+  aOut.SetArrayValue(arr, eCSSUnit_Array);
+  return PR_TRUE;
 }
 
 /* RetroZilla (card 145): a named grid area rectangle from
@@ -1037,6 +1217,12 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   PRInt32 areaCols = 0, areaRows = 0;
   RZParseAreas(posFG->mGridTemplateAreas, areas, areaCols, areaRows);
 
+  /* RetroZilla: named grid lines from the explicit track lists, used to
+     resolve named lines in grid-column/row(-start/end) placements. */
+  nsVoidArray colLineNames, rowLineNames;
+  RZCollectLineNames(posFG->mGridTemplateColumns, colLineNames);
+  RZCollectLineNames(posFG->mGridTemplateRows, rowLineNames);
+
   PRInt32 explicitCols = colCount > areaCols ? colCount : areaCols;
   PRInt32 explicitRows = rowCount > areaRows ? rowCount : areaRows;
   autoColPat.explicitCount = explicitCols;
@@ -1138,10 +1324,48 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
                            it->colStart, it->colSpan, colAutoItem,
                            it->rowStart, it->rowSpan, rowAutoItem);
     } else {
-      RZParsePlacement(cposFG->mGridColumn, colCount,
-                       it->colStart, it->colSpan, colAutoItem);
-      RZParsePlacement(cposFG->mGridRow, rowCount,
-                       it->rowStart, it->rowSpan, rowAutoItem);
+      /* RetroZilla: grid placement longhands (grid-column/row-start/end)
+         take precedence when set; otherwise the grid-column/grid-row
+         shorthand value is used.  Both go through RZParsePlacement so the
+         resulting placement is identical. */
+      const nsCSSValue& colStartV = cposFG->mGridColumnStart;
+      const nsCSSValue& colEndV = cposFG->mGridColumnEnd;
+      const nsCSSValue& rowStartV = cposFG->mGridRowStart;
+      const nsCSSValue& rowEndV = cposFG->mGridRowEnd;
+      if (eCSSUnit_Null != colStartV.GetUnit() ||
+          eCSSUnit_Null != colEndV.GetUnit()) {
+        nsCSSValue colCombined;
+        if (RZCombineLineLonghands(colStartV, colEndV, colCombined)) {
+          RZParsePlacement(colCombined, colCount,
+                           it->colStart, it->colSpan, colAutoItem,
+                           &colLineNames);
+        } else {
+          RZParsePlacement(cposFG->mGridColumn, colCount,
+                           it->colStart, it->colSpan, colAutoItem,
+                           &colLineNames);
+        }
+      } else {
+        RZParsePlacement(cposFG->mGridColumn, colCount,
+                         it->colStart, it->colSpan, colAutoItem,
+                         &colLineNames);
+      }
+      if (eCSSUnit_Null != rowStartV.GetUnit() ||
+          eCSSUnit_Null != rowEndV.GetUnit()) {
+        nsCSSValue rowCombined;
+        if (RZCombineLineLonghands(rowStartV, rowEndV, rowCombined)) {
+          RZParsePlacement(rowCombined, rowCount,
+                           it->rowStart, it->rowSpan, rowAutoItem,
+                           &rowLineNames);
+        } else {
+          RZParsePlacement(cposFG->mGridRow, rowCount,
+                           it->rowStart, it->rowSpan, rowAutoItem,
+                           &rowLineNames);
+        }
+      } else {
+        RZParsePlacement(cposFG->mGridRow, rowCount,
+                         it->rowStart, it->rowSpan, rowAutoItem,
+                         &rowLineNames);
+      }
     }
     it->colAuto = colAutoItem;
     it->rowAuto = rowAutoItem;
@@ -1789,6 +2013,16 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     PRInt32 a, na = areas.Count();
     for (a = 0; a < na; a++) {
       delete NS_STATIC_CAST(RZGridArea*, areas.ElementAt(a));
+    }
+  }
+  {
+    PRInt32 a, na = colLineNames.Count();
+    for (a = 0; a < na; a++) {
+      delete NS_STATIC_CAST(RZGridLineName*, colLineNames.ElementAt(a));
+    }
+    na = rowLineNames.Count();
+    for (a = 0; a < na; a++) {
+      delete NS_STATIC_CAST(RZGridLineName*, rowLineNames.ElementAt(a));
     }
   }
   return NS_OK;
