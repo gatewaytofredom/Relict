@@ -897,6 +897,7 @@ public:
   }
 
   nsCString mTag;
+  nsCString mText;   /* concatenated character data (used by <style>) */
   nsVoidArray mAttrs;
   nsVoidArray mChildren;
 };
@@ -1068,7 +1069,11 @@ private:
 
     /* children */
     for (;;) {
-      while (mPos < mLen && mD[mPos] != '<') mPos++;
+      if (mPos < mLen && mD[mPos] != '<') {
+        PRUint32 tstart = mPos;
+        while (mPos < mLen && mD[mPos] != '<') mPos++;
+        svgDecodeEntities(mD + tstart, mPos - tstart, node->mText);
+      }
       if (mPos >= mLen) break;
       if (mPos + 8 < mLen && strncmp(mD + mPos, "<![CDATA[", 9) == 0) {
         mPos += 9;
@@ -1716,6 +1721,326 @@ static void svgApplyStyleAttr(SVGNode *node, SVGStyle *st)
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* minimal <style> stylesheet: compound tag/#id/.class selectors        */
+/* ------------------------------------------------------------------ */
+
+struct SVGStyleDecl {
+  nsCString name;
+  nsCString value;
+};
+
+struct SVGStyleRule {
+  nsVoidArray sels;    /* nsCString* compound selectors (comma groups) */
+  PRInt32 specificity; /* max over selectors: ids*100 + classes*10 + tag */
+  nsVoidArray decls;   /* SVGStyleDecl* */
+
+  ~SVGStyleRule()
+  {
+    PRInt32 i;
+    for (i = 0; i < sels.Count(); i++) delete (nsCString *)sels.ElementAt(i);
+    for (i = 0; i < decls.Count(); i++) delete (SVGStyleDecl *)decls.ElementAt(i);
+  }
+};
+
+class SVGStyleSheet {
+public:
+  nsVoidArray rules; /* SVGStyleRule* */
+
+  ~SVGStyleSheet()
+  {
+    PRInt32 i;
+    for (i = 0; i < rules.Count(); i++) delete (SVGStyleRule *)rules.ElementAt(i);
+    rules.Clear();
+  }
+};
+
+/* does one compound selector (tag#id.cls.cls or *) match the node? */
+static PRBool svgSelectorMatches(SVGNode *node, const nsCString &sel)
+{
+  const char *s = sel.get();
+  PRUint32 len = sel.Length();
+  PRUint32 i = 0;
+  char tag[32];
+  PRUint32 tn = 0;
+  PRBool match = PR_TRUE;
+
+  if (!node || len == 0) return PR_FALSE;
+
+  /* leading tag name or '*' */
+  while (i < len && s[i] != '#' && s[i] != '.') {
+    if (tn + 1 < sizeof(tag)) {
+      char c = s[i];
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      tag[tn++] = c;
+    }
+    i++;
+  }
+  tag[tn] = '\0';
+  if (tn > 0 && tag[0] != '*') {
+    char lname[32];
+    node->LocalName(lname, sizeof(lname));
+    if (strcmp(lname, tag) != 0) return PR_FALSE;
+  }
+
+  while (i < len && match) {
+    char kind = s[i];
+    PRUint32 start;
+    nsCString token;
+    i++;
+    start = i;
+    while (i < len && s[i] != '#' && s[i] != '.') i++;
+    token.Assign(s + start, i - start);
+    if (token.IsEmpty()) continue;
+    if (kind == '#') {
+      const char *id = node->Attr("id");
+      if (!id || !token.Equals(id)) match = PR_FALSE;
+    } else {
+      /* class: whitespace-separated word match on the class attribute */
+      const char *cls = node->Attr("class");
+      PRBool found = PR_FALSE;
+      if (cls) {
+        PRUint32 cl = (PRUint32)strlen(cls);
+        PRUint32 p = 0;
+        while (p < cl) {
+          PRUint32 ws;
+          while (p < cl && svgIsSpace(cls[p])) p++;
+          ws = p;
+          while (p < cl && !svgIsSpace(cls[p])) p++;
+          if (p > ws && (PRUint32)(p - ws) == token.Length() &&
+              strncmp(cls + ws, token.get(), p - ws) == 0) {
+            found = PR_TRUE;
+            break;
+          }
+        }
+      }
+      if (!found) match = PR_FALSE;
+    }
+  }
+  return match;
+}
+
+static PRInt32 svgSelectorSpecificity(const nsCString &sel)
+{
+  const char *s = sel.get();
+  PRUint32 len = sel.Length();
+  PRInt32 spec = 0;
+  PRUint32 i;
+  for (i = 0; i < len; i++) {
+    if (s[i] == '#') spec += 100;
+    else if (s[i] == '.') spec += 10;
+  }
+  /* a leading tag (or *) adds 1 unless it is just '*' */
+  if (len > 0 && s[0] != '#' && s[0] != '.' && s[0] != '*') spec += 1;
+  return spec;
+}
+
+/* parse CSS text into rules; tolerates comments and @-rules (skipped) */
+static void svgParseStyleSheet(const char *css, SVGStyleSheet *out)
+{
+  nsCString text;
+  PRUint32 len;
+  PRUint32 i = 0;
+
+  if (!css) return;
+  /* strip block comments */
+  len = (PRUint32)strlen(css);
+  while (i < len) {
+    if (i + 1 < len && css[i] == '/' && css[i + 1] == '*') {
+      PRUint32 j = i + 2;
+      while (j + 1 < len && !(css[j] == '*' && css[j + 1] == '/')) j++;
+      i = (j + 1 < len) ? j + 2 : len;
+      text.Append(' ');
+      continue;
+    }
+    text.Append(css[i]);
+    i++;
+  }
+
+  len = text.Length();
+  i = 0;
+  while (i < len) {
+    PRUint32 rstart, brace, rend;
+    nsCString selPart;
+    SVGStyleRule *rule;
+    PRBool skip = PR_FALSE;
+
+    while (i < len && svgIsSpace(text[i])) i++;
+    rstart = i;
+    while (i < len && text[i] != '{') i++;
+    if (i >= len) break;
+    brace = i;
+    selPart.Assign(text.get() + rstart, brace - rstart);
+    /* trim */
+    {
+      const char *sp = selPart.get();
+      PRUint32 sl = selPart.Length();
+      PRUint32 a = 0, b = sl;
+      while (a < b && svgIsSpace(sp[a])) a++;
+      while (b > a && svgIsSpace(sp[b - 1])) b--;
+      selPart.Assign(sp + a, b - a);
+    }
+    if (selPart.IsEmpty() || selPart.get()[0] == '@') skip = PR_TRUE;
+    while (i < len && text[i] != '}') i++;
+    rend = i;
+    if (i < len) i++; /* skip '}' */
+    if (skip) continue;
+
+    rule = new SVGStyleRule();
+    rule->specificity = 0;
+    /* comma-separated selector group */
+    {
+      PRUint32 a = 0;
+      PRUint32 sl = selPart.Length();
+      const char *sp = selPart.get();
+      while (a <= sl) {
+        PRUint32 b = a;
+        nsCString *one;
+        while (b < sl && sp[b] != ',') b++;
+        {
+          PRUint32 x = a, y = b;
+          while (x < y && svgIsSpace(sp[x])) x++;
+          while (y > x && svgIsSpace(sp[y - 1])) y--;
+          if (y > x) {
+            PRInt32 spec;
+            one = new nsCString();
+            one->Assign(sp + x, y - x);
+            spec = svgSelectorSpecificity(*one);
+            if (spec > rule->specificity) rule->specificity = spec;
+            rule->sels.AppendElement(one);
+          }
+        }
+        a = b + 1;
+      }
+    }
+    /* declarations */
+    {
+      PRUint32 a = brace + 1;
+      PRUint32 b;
+      while (a < rend) {
+        b = a;
+        while (b < rend && text[b] != ';') b++;
+        {
+          PRUint32 x = a, y = b;
+          const char *dp;
+          PRUint32 dl;
+          while (x < y && svgIsSpace(text[x])) x++;
+          while (y > x && svgIsSpace(text[y - 1])) y--;
+          dp = text.get() + x;
+          dl = y - x;
+          if (dl > 0) {
+            PRUint32 colon = 0;
+            PRBool hasColon = PR_FALSE;
+            PRUint32 q;
+            for (q = 0; q < dl; q++) {
+              if (dp[q] == ':') { colon = q; hasColon = PR_TRUE; break; }
+            }
+            if (hasColon) {
+              SVGStyleDecl *d = new SVGStyleDecl();
+              PRUint32 nx = 0, ny = colon;
+              PRUint32 vx = colon + 1, vy = dl;
+              while (nx < ny && svgIsSpace(dp[nx])) nx++;
+              while (ny > nx && svgIsSpace(dp[ny - 1])) ny--;
+              while (vx < vy && svgIsSpace(dp[vx])) vx++;
+              while (vy > vx && svgIsSpace(dp[vy - 1])) vy--;
+              {
+                PRUint32 q2;
+                for (q2 = nx; q2 < ny; q2++) {
+                  char c = dp[q2];
+                  if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                  d->name.Append(c);
+                }
+              }
+              d->value.Assign(dp + vx, vy - vx);
+              rule->decls.AppendElement(d);
+            }
+          }
+        }
+        a = b + 1;
+      }
+    }
+    if (rule->sels.Count() > 0 && rule->decls.Count() > 0)
+      out->rules.AppendElement(rule);
+    else
+      delete rule;
+  }
+}
+
+/* apply all matching rules to st, lowest specificity first (stable) */
+static void svgApplyStyleSheet(SVGNode *node, const SVGStyleSheet &css,
+                               SVGStyle *st)
+{
+  PRInt32 nr = css.rules.Count();
+  PRInt32 *order;
+  PRInt32 i;
+  PRInt32 j;
+
+  if (nr <= 0 || !node) return;
+  order = (PRInt32 *)nsMemory::Alloc(sizeof(PRInt32) * (size_t)nr);
+  if (!order) return;
+  for (i = 0; i < nr; i++) order[i] = i;
+  /* insertion sort by specificity, stable (source order preserved) */
+  for (i = 1; i < nr; i++) {
+    PRInt32 v = order[i];
+    PRInt32 vspec = ((SVGStyleRule *)css.rules.ElementAt(v))->specificity;
+    j = i - 1;
+    while (j >= 0 &&
+           ((SVGStyleRule *)css.rules.ElementAt(order[j]))->specificity > vspec) {
+      order[j + 1] = order[j];
+      j--;
+    }
+    order[j + 1] = v;
+  }
+  for (i = 0; i < nr; i++) {
+    SVGStyleRule *rule = (SVGStyleRule *)css.rules.ElementAt(order[i]);
+    PRBool matched = PR_FALSE;
+    PRInt32 s;
+    for (s = 0; s < rule->sels.Count(); s++) {
+      if (svgSelectorMatches(node, *(nsCString *)rule->sels.ElementAt(s))) {
+        matched = PR_TRUE;
+        break;
+      }
+    }
+    if (!matched) continue;
+    for (j = 0; j < rule->decls.Count(); j++) {
+      SVGStyleDecl *d = (SVGStyleDecl *)rule->decls.ElementAt(j);
+      svgApplyStyleDecl(st, d->name, d->value.get());
+    }
+  }
+  nsMemory::Free(order);
+}
+
+static void svgCollectStyleText(SVGNode *node, nsCString *out)
+{
+  char tag[32];
+  PRInt32 i;
+  if (!node) return;
+  node->LocalName(tag, sizeof(tag));
+  if (strcmp(tag, "style") == 0 && node->mText.Length() > 0) {
+    out->Append(node->mText);
+    out->Append('\n');
+  }
+  for (i = 0; i < node->mChildren.Count(); i++)
+    svgCollectStyleText((SVGNode *)node->mChildren.ElementAt(i), out);
+}
+
+static SVGNode *svgFindById(SVGNode *node, const char *id)
+{
+  char tag[32];
+  PRInt32 i;
+  const char *nid;
+  if (!node || !id || !*id) return nsnull;
+  nid = node->Attr("id");
+  if (nid && strcmp(nid, id) == 0) return node;
+  node->LocalName(tag, sizeof(tag));
+  (void)tag;
+  for (i = 0; i < node->mChildren.Count(); i++) {
+    SVGNode *r = svgFindById((SVGNode *)node->mChildren.ElementAt(i), id);
+    if (r) return r;
+  }
+  return nsnull;
+}
+
 static void svgCollectGradNodes(SVGNode *node, nsVoidArray *gradNodes)
 {
   char tag[32];
@@ -2015,13 +2340,19 @@ static void svgResolvePaint(const SVGColor &col, const nsCString &urlId,
   }
 }
 
+#define SVG_MAX_USE_DEPTH 8
+
 static void svgRenderChildren(SVGNode *node, const SVGMatrix &ctm,
                               const SVGStyle &parent,
-                              const nsVoidArray &grads, SVGRaster &rast);
+                              const nsVoidArray &grads, SVGRaster &rast,
+                              SVGNode *doc, const SVGStyleSheet *css,
+                              SVGNode **useChain, PRInt32 useDepth);
 
 static void svgRenderNode(SVGNode *node, const SVGMatrix &ctm,
                           const SVGStyle &parent,
-                          const nsVoidArray &grads, SVGRaster &rast)
+                          const nsVoidArray &grads, SVGRaster &rast,
+                          SVGNode *doc, const SVGStyleSheet *css,
+                          SVGNode **useChain, PRInt32 useDepth)
 {
   char tag[32];
   SVGStyle st = parent;
@@ -2035,17 +2366,54 @@ static void svgRenderNode(SVGNode *node, const SVGMatrix &ctm,
 
   if (strcmp(tag, "defs") == 0 || strcmp(tag, "symbol") == 0 ||
       strcmp(tag, "metadata") == 0 || strcmp(tag, "title") == 0 ||
-      strcmp(tag, "desc") == 0)
+      strcmp(tag, "desc") == 0 || strcmp(tag, "style") == 0 ||
+      strcmp(tag, "mask") == 0 || strcmp(tag, "pattern") == 0)
     return;
 
   /* st.opacity starts as the element's own opacity (1.0 unless overridden),
    * then the inherited group opacity is folded in */
   st.opacity = 1.0;
+  /* cascade order: inherited <style> rules < presentation attributes <
+   * style="..." attribute */
+  if (css) svgApplyStyleSheet(node, *css, &st);
   svgApplyStyleAttr(node, &st);
   st.opacity = parent.opacity * st.opacity;
 
   if ((tr = node->Attr("transform")))
     m = svgMatrixMul(ctm, svgParseTransformList(tr));
+
+  if (strcmp(tag, "use") == 0) {
+    /* <use href="#id"> instantiates the referenced element (or the children
+     * of a <symbol>) at x/y; recursion is capped by depth and cycle chain */
+    const char *href = node->Attr("href");
+    const char *s;
+    double ux = 0, uy = 0;
+    SVGNode *target;
+    PRInt32 k;
+    if (!href) href = node->Attr("xlink:href");
+    if (!href || href[0] != '#') return;
+    if (useDepth >= SVG_MAX_USE_DEPTH) return;
+    target = svgFindById(doc, href + 1);
+    if (!target) return;
+    for (k = 0; k < useDepth; k++) {
+      if (useChain[k] == target) return; /* <use> cycle */
+    }
+    if ((s = node->Attr("x"))) svgParseLength(s, &ux, nsnull);
+    if ((s = node->Attr("y"))) svgParseLength(s, &uy, nsnull);
+    m = svgMatrixMul(m, svgMatrixTranslate(ux, uy));
+    useChain[useDepth] = target;
+    {
+      char ttag[32];
+      target->LocalName(ttag, sizeof(ttag));
+      if (strcmp(ttag, "symbol") == 0)
+        svgRenderChildren(target, m, st, grads, rast, doc, css,
+                          useChain, useDepth + 1);
+      else
+        svgRenderNode(target, m, st, grads, rast, doc, css,
+                      useChain, useDepth + 1);
+    }
+    return;
+  }
 
   if (strcmp(tag, "g") == 0 || strcmp(tag, "svg") == 0 ||
       strcmp(tag, "a") == 0 || strcmp(tag, "switch") == 0) {
@@ -2133,17 +2501,19 @@ static void svgRenderNode(SVGNode *node, const SVGMatrix &ctm,
   }
 
   if (isContainer)
-    svgRenderChildren(node, m, st, grads, rast);
+    svgRenderChildren(node, m, st, grads, rast, doc, css, useChain, useDepth);
 }
 
 static void svgRenderChildren(SVGNode *node, const SVGMatrix &ctm,
                               const SVGStyle &parent,
-                              const nsVoidArray &grads, SVGRaster &rast)
+                              const nsVoidArray &grads, SVGRaster &rast,
+                              SVGNode *doc, const SVGStyleSheet *css,
+                              SVGNode **useChain, PRInt32 useDepth)
 {
   PRInt32 i;
   for (i = 0; i < node->mChildren.Count(); i++)
     svgRenderNode((SVGNode *)node->mChildren.ElementAt(i), ctm, parent,
-                  grads, rast);
+                  grads, rast, doc, css, useChain, useDepth);
 }
 
 static SVGNode *svgFindRoot(SVGNode *node)
@@ -2269,12 +2639,18 @@ nsresult nsSVGRenderer::Rasterize(const char *aData, PRUint32 aLength,
 
   {
     nsVoidArray grads;
+    SVGStyleSheet css;
+    nsCString cssText;
+    SVGNode *useChain[SVG_MAX_USE_DEPTH];
     double vpW = haveVB ? vbw : (double)pw;
     double vpH = haveVB ? vbh : (double)ph;
+    svgCollectStyleText(doc, &cssText);
+    if (cssText.Length() > 0) svgParseStyleSheet(cssText.get(), &css);
     svgResolveGradients(doc, vpW, vpH, &grads);
     svgDefaultStyle(&st);
+    svgApplyStyleSheet(root, css, &st);
     svgApplyStyleAttr(root, &st);
-    svgRenderChildren(root, rootM, st, grads, *rast);
+    svgRenderChildren(root, rootM, st, grads, *rast, doc, &css, useChain, 0);
     svgFreeGradients(&grads);
   }
 
