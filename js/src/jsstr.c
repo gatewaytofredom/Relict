@@ -2514,7 +2514,8 @@ str_at(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
             idx += len;
     }
     if (idx < 0 || idx >= len) {
-        *rval = STRING_TO_JSVAL(js_NewStringCopyN(cx, (const jschar *)"", 0, 0));
+        /* RetroZilla: out-of-range at() returns undefined, not "". */
+        *rval = JSVAL_VOID;
         return JS_TRUE;
     }
     chars = JS_GetStringChars(str);
@@ -2524,6 +2525,104 @@ str_at(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
             return JS_FALSE;
         *rval = STRING_TO_JSVAL(one);
     }
+    return JS_TRUE;
+}
+
+/* RetroZilla (ES2015): String.prototype.codePointAt.  Combines a surrogate
+   pair into a full code point; out-of-range positions give undefined. */
+static JSBool
+str_codePointAt(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    JSString *str;
+    const jschar *chars;
+    jsdouble d;
+    size_t index, len;
+    jschar c;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+
+    if (argc == 0) {
+        d = 0.0;
+    } else {
+        if (!js_ValueToNumber(cx, argv[0], &d))
+            return JS_FALSE;
+        d = js_DoubleToInteger(d);
+    }
+
+    len = JSSTRING_LENGTH(str);
+    if (d < 0 || len <= d) {
+        *rval = JSVAL_VOID;
+        return JS_TRUE;
+    }
+    index = (size_t)d;
+    chars = JSSTRING_CHARS(str);
+    c = chars[index];
+    if (c >= 0xD800 && c <= 0xDBFF && index + 1 < len) {
+        jschar c2 = chars[index + 1];
+        if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+            jsuint cp = 0x10000 + (((jsuint)c - 0xD800) << 10) +
+                        ((jsuint)c2 - 0xDC00);
+            *rval = INT_TO_JSVAL((jsint)cp);
+            return JS_TRUE;
+        }
+    }
+    *rval = INT_TO_JSVAL((jsint)c);
+    return JS_TRUE;
+}
+
+/* RetroZilla (ES2015): String.fromCodePoint. */
+static JSBool
+str_fromCodePoint(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                  jsval *rval)
+{
+    jschar *chars;
+    uintN i, n;
+    JSString *str;
+
+    chars = (jschar *) JS_malloc(cx, (argc * 2 + 1) * sizeof(jschar));
+    if (!chars)
+        return JS_FALSE;
+    n = 0;
+    for (i = 0; i < argc; i++) {
+        jsdouble d;
+        jsuint cp, v;
+
+        if (!js_ValueToNumber(cx, argv[i], &d)) {
+            JS_free(cx, chars);
+            return JS_FALSE;
+        }
+        if (d != d || d < 0 || d > 0x10FFFF ||
+            (jsdouble)js_DoubleToInteger(d) != d) {
+            JSString *ds = js_ValueToString(cx, argv[i]);
+            if (!ds) {
+                JS_free(cx, chars);
+                return JS_FALSE;
+            }
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_BAD_SURROGATE_CHAR,
+                                 JS_GetStringBytes(ds));
+            JS_free(cx, chars);
+            return JS_FALSE;
+        }
+        cp = (jsuint)d;
+        if (cp < 0x10000) {
+            chars[n++] = (jschar)cp;
+        } else {
+            v = cp - 0x10000;
+            chars[n++] = (jschar)(0xD800 + (v >> 10));
+            chars[n++] = (jschar)(0xDC00 + (v & 0x3FF));
+        }
+    }
+    str = js_NewString(cx, chars, n, 0);
+    if (!str) {
+        JS_free(cx, chars);
+        return JS_FALSE;
+    }
+    *rval = STRING_TO_JSVAL(str);
     return JS_TRUE;
 }
 
@@ -2659,6 +2758,9 @@ static JSFunctionSpec string_methods[] = {
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"at",                  str_at,                 1,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
+    /* RetroZilla (ES2015): codePointAt */
+    {"codePointAt",         str_codePointAt,        1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
     {"replaceAll",          str_replaceAll,         2,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"toUpperCase",         str_toUpperCase,        0,JSFUN_GENERIC_NATIVE|
@@ -2771,6 +2873,8 @@ str_fromCharCode(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
 static JSFunctionSpec string_static_methods[] = {
     {"fromCharCode",    str_fromCharCode,       1,0,0},
+    /* RetroZilla (ES2015): fromCodePoint */
+    {"fromCodePoint",   str_fromCodePoint,      1,0,0},
     {0,0,0,0,0}
 };
 

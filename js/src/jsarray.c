@@ -2344,6 +2344,139 @@ array_flatMap(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return JS_TRUE;
 }
 
+/* RetroZilla (ES2015): Array.prototype.keys/values/entries iterators.
+   The iterator object carries hidden "$arr", "$i" and "$mode" properties
+   (mode 0 = keys, 1 = values, 2 = entries). */
+static JSBool
+array_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    jsval arrv, iv, modev, val, donev, valuev;
+    JSObject *arr, *res;
+    jsid arrId, iId, modeId, doneId, valueId;
+    jsuint i, len;
+    jsint mode;
+    JSBool ok;
+
+    arrId = ATOM_TO_JSID(js_Atomize(cx, "$arr", 4, 0));
+    iId = ATOM_TO_JSID(js_Atomize(cx, "$i", 2, 0));
+    modeId = ATOM_TO_JSID(js_Atomize(cx, "$mode", 5, 0));
+    doneId = ATOM_TO_JSID(js_Atomize(cx, "done", 4, 0));
+    valueId = ATOM_TO_JSID(js_Atomize(cx, "value", 5, 0));
+
+    if (!OBJ_GET_PROPERTY(cx, obj, arrId, &arrv) ||
+        !OBJ_GET_PROPERTY(cx, obj, iId, &iv) ||
+        !OBJ_GET_PROPERTY(cx, obj, modeId, &modev))
+        return JS_FALSE;
+    arr = JSVAL_TO_OBJECT(arrv);
+    i = (jsuint)JSVAL_TO_INT(iv);
+    mode = JSVAL_TO_INT(modev);
+    if (!js_GetLengthProperty(cx, arr, &len))
+        return JS_FALSE;
+
+    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res)
+        return JS_FALSE;
+    if (i >= len) {
+        donev = JSVAL_TRUE;
+        valuev = JSVAL_VOID;
+    } else {
+        donev = JSVAL_FALSE;
+        if (mode == 0) {
+            valuev = INT_TO_JSVAL((jsint)i);
+        } else {
+            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &val))
+                return JS_FALSE;
+            if (mode == 2) {
+                JSObject *pair = JS_NewArrayObject(cx, 0, NULL);
+                jsval iv2, vv;
+                if (!pair)
+                    return JS_FALSE;
+                iv2 = INT_TO_JSVAL((jsint)i);
+                vv = val;
+                if (!JS_SetElement(cx, pair, 0, &iv2) ||
+                    !JS_SetElement(cx, pair, 1, &vv))
+                    return JS_FALSE;
+                valuev = OBJECT_TO_JSVAL(pair);
+            } else {
+                valuev = val;
+            }
+        }
+        iv = INT_TO_JSVAL((jsint)(i + 1));
+        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv))
+            return JS_FALSE;
+    }
+    ok = OBJ_DEFINE_PROPERTY(cx, res, doneId, donev, NULL, NULL, 0, NULL) &&
+         OBJ_DEFINE_PROPERTY(cx, res, valueId, valuev, NULL, NULL, 0, NULL);
+    if (!ok)
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(res);
+    return JS_TRUE;
+}
+
+/* @@iterator on an iterator object returns the iterator itself, so the
+   keys/values/entries results are directly usable in for..of. */
+static JSBool
+array_iter_self(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    *rval = OBJECT_TO_JSVAL(obj);
+    return JS_TRUE;
+}
+
+static JSBool
+array_iter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+           jsval *rval, jsint mode)
+{
+    JSObject *it;
+    JSFunction *selfFn;
+    jsval thisv, zero, modev, selfv;
+    jsid arrId, iId, modeId, iterId;
+
+    thisv = OBJECT_TO_JSVAL(obj);
+    it = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!it)
+        return JS_FALSE;
+    arrId = ATOM_TO_JSID(js_Atomize(cx, "$arr", 4, 0));
+    iId = ATOM_TO_JSID(js_Atomize(cx, "$i", 2, 0));
+    modeId = ATOM_TO_JSID(js_Atomize(cx, "$mode", 5, 0));
+    iterId = ATOM_TO_JSID(js_Atomize(cx, "@@iterator", 10, 0));
+    zero = INT_TO_JSVAL(0);
+    modev = INT_TO_JSVAL(mode);
+    if (!OBJ_DEFINE_PROPERTY(cx, it, arrId, thisv, NULL, NULL, 0, NULL) ||
+        !OBJ_DEFINE_PROPERTY(cx, it, iId, zero, NULL, NULL, 0, NULL) ||
+        !OBJ_DEFINE_PROPERTY(cx, it, modeId, modev, NULL, NULL, 0, NULL))
+        return JS_FALSE;
+    if (!JS_DefineFunction(cx, it, "next", array_iter_next, 0, 0))
+        return JS_FALSE;
+    selfFn = JS_DefineFunction(cx, it, "self", array_iter_self, 0, 0);
+    if (!selfFn)
+        return JS_FALSE;
+    selfv = OBJECT_TO_JSVAL(JS_GetFunctionObject(selfFn));
+    if (!OBJ_DEFINE_PROPERTY(cx, it, iterId, selfv, NULL, NULL, 0, NULL))
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(it);
+    return JS_TRUE;
+}
+
+static JSBool
+array_keys(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return array_iter(cx, obj, argc, argv, rval, 0);
+}
+
+static JSBool
+array_values(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return array_iter(cx, obj, argc, argv, rval, 1);
+}
+
+static JSBool
+array_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    return array_iter(cx, obj, argc, argv, rval, 2);
+}
+
 static JSFunctionSpec array_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,       array_toSource,         0,0,0},
@@ -2370,6 +2503,10 @@ static JSFunctionSpec array_methods[] = {
     {"at",                  array_at,               1,JSFUN_GENERIC_NATIVE,0},
     {"fill",                array_fill,             1,JSFUN_GENERIC_NATIVE,0},
     {"copyWithin",          array_copyWithin,       2,JSFUN_GENERIC_NATIVE,0},
+    /* RetroZilla (ES2015): array iterator methods */
+    {"keys",                array_keys,             0,JSFUN_GENERIC_NATIVE,0},
+    {"values",              array_values,           0,JSFUN_GENERIC_NATIVE,0},
+    {"entries",             array_entries,          0,JSFUN_GENERIC_NATIVE,0},
 
     /* Python-esque sequence methods. */
     {"concat",              array_concat,           1,JSFUN_GENERIC_NATIVE,1},

@@ -12,9 +12,12 @@
 #include "jsfun.h"
 #include "jsobj.h"
 #include "jsstr.h"
+#include "jsinterp.h"
 #include "jssymbol.h"
 
-static JSClass js_SymbolClass = {
+/* RetroZilla (ES2016): exported so jsobj.c can recognize symbol-keyed
+   properties in Object.getOwnPropertySymbols. */
+JSClass js_SymbolClass = {
     "Symbol",
     0,
     JS_PropertyStub,   /* addProperty */
@@ -268,6 +271,64 @@ install_on_proto(JSContext *cx, JSObject *global, const char *ctorName,
     return OBJ_DEFINE_PROPERTY(cx, proto, keyId, fv, NULL, NULL, 0, NULL);
 }
 
+/* Create a Symbol object with the given description.  Exported (declared
+   extern in jsobj.c) so Object.getOwnPropertySymbols can rebuild symbols for
+   symbol-keyed own properties, which stringify to "Symbol(<desc>)". */
+JSBool
+js_NewSymbolWithDesc(JSContext *cx, const jschar *chars, uintN len,
+                     jsval *rval)
+{
+    JSString *ds;
+    jsval argv[1];
+
+    ds = js_NewStringCopyN(cx, chars, len, 0);
+    if (!ds)
+        return JS_FALSE;
+    argv[0] = STRING_TO_JSVAL(ds);
+    return js_SymbolConstructor(cx, NULL, 1, argv, rval);
+}
+
+/* Define Symbol.<name> = "@@<name>" on the Symbol constructor.  Well-known
+   symbols are the "@@name" strings so that obj[Symbol.name] resolves through
+   the ordinary string property key "@@name". */
+static JSBool
+define_well_known(JSContext *cx, JSObject *symFn, const char *name)
+{
+    char buf[32];
+    jsid nameId;
+    jsval v;
+    size_t len;
+
+    len = strlen(name);
+    if (len + 3 > sizeof buf)
+        return JS_FALSE;
+    buf[0] = '@';
+    buf[1] = '@';
+    memcpy(buf + 2, name, len + 1);
+    nameId = ATOM_TO_JSID(js_Atomize(cx, name, (uintN)len, 0));
+    v = STRING_TO_JSVAL(ATOM_TO_STRING(js_Atomize(cx, buf, (uintN)(len + 2), 0)));
+    return OBJ_DEFINE_PROPERTY(cx, symFn, nameId, v, NULL, NULL,
+                               JSPROP_PERMANENT, NULL);
+}
+
+/* RetroZilla (ES2015): new.target, compiled by the parser as a call of this
+   hidden global native.  The caller frame's callee is the constructor when
+   the caller was invoked with 'new', and undefined otherwise. */
+static JSBool
+rz_new_target(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+              jsval *rval)
+{
+    JSStackFrame *fp, *caller;
+
+    fp = cx->fp;
+    caller = fp ? fp->down : NULL;
+    if (caller && (caller->flags & JSFRAME_CONSTRUCTING) && caller->callee)
+        *rval = OBJECT_TO_JSVAL(caller->callee);
+    else
+        *rval = JSVAL_VOID;
+    return JS_TRUE;
+}
+
 JSBool
 js_InitSymbolClass(JSContext *cx, JSObject *obj)
 {
@@ -290,6 +351,22 @@ js_InitSymbolClass(JSContext *cx, JSObject *obj)
     itv = STRING_TO_JSVAL(ATOM_TO_STRING(js_Atomize(cx, "@@iterator", 10, 0)));
     if (!OBJ_DEFINE_PROPERTY(cx, JS_GetFunctionObject(symFn), itId, itv,
                              NULL, NULL, JSPROP_PERMANENT, NULL))
+        return JS_FALSE;
+    /* RetroZilla (ES2015-ES2019): the remaining well-known symbols. */
+    if (!define_well_known(cx, JS_GetFunctionObject(symFn), "toStringTag") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "toPrimitive") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "hasInstance") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "species") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn),
+                           "isConcatSpreadable") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "match") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "replace") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "search") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "split") ||
+        !define_well_known(cx, JS_GetFunctionObject(symFn), "asyncIterator"))
+        return JS_FALSE;
+    /* Hidden native backing the new.target meta-property. */
+    if (!JS_DefineFunction(cx, obj, "__rzNewTarget", rz_new_target, 0, 0))
         return JS_FALSE;
 
     /* @@iterator on Array.prototype and String.prototype. */

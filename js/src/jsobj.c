@@ -93,6 +93,14 @@ js_DropProperty(JSContext *cx, JSObject *obj, JSProperty *prop);
 #define NATIVE_DROP_PROPERTY NULL
 #endif
 
+/* RetroZilla (ES2015): the Symbol class, defined in jssymbol.c; used to
+   recognize symbol-keyed own properties. */
+extern JSClass js_SymbolClass;
+/* RetroZilla (ES2015): create a Symbol object with a given description
+   (defined in jssymbol.c). */
+extern JSBool js_NewSymbolWithDesc(JSContext *cx, const jschar *chars,
+                                   uintN len, jsval *rval);
+
 JS_FRIEND_DATA(JSObjectOps) js_ObjectOps = {
     js_NewObjectMap,        js_DestroyObjectMap,
     js_LookupProperty,      js_DefineProperty,
@@ -1140,6 +1148,44 @@ js_obj_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     size_t nchars;
     const char *clazz, *prefix;
     JSString *str;
+
+    /* RetroZilla (ES2015): honor the @@toStringTag well-known symbol (the
+       "@@toStringTag" string key in this shim). */
+    {
+        jsid tagId = ATOM_TO_JSID(js_Atomize(cx, "@@toStringTag", 13, 0));
+        jsval tagv;
+        JSTempValueRooter tvr;
+
+        JS_PUSH_TEMP_ROOT(cx, 1, &tagv, &tvr);
+        if (OBJ_GET_PROPERTY(cx, obj, tagId, &tagv) &&
+            JSVAL_IS_STRING(tagv)) {
+            JSString *tag = JSVAL_TO_STRING(tagv);
+            jsuint tl = JS_GetStringLength(tag);
+            const jschar *tc = JS_GetStringChars(tag);
+            jsuint i;
+
+            chars = (jschar *) JS_malloc(cx, (tl + 10) * sizeof(jschar));
+            if (chars) {
+                prefix = "[object ";
+                nchars = 0;
+                while ((chars[nchars] = (jschar)*prefix) != 0)
+                    nchars++, prefix++;
+                for (i = 0; i < tl; i++)
+                    chars[nchars++] = tc[i];
+                chars[nchars++] = ']';
+                chars[nchars] = 0;
+                str = JS_NewUCString(cx, chars, nchars); /* owns chars */
+                if (!str)
+                    JS_free(cx, chars);
+                else {
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    *rval = STRING_TO_JSVAL(str);
+                    return JS_TRUE;
+                }
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+    }
 
     clazz = OBJ_GET_CLASS(cx, obj)->name;
     nchars = 9 + strlen(clazz);         /* 9 for "[object ]" */
@@ -2281,6 +2327,8 @@ static JSBool obj_getPrototypeOf(JSContext *cx, JSObject *obj, uintN argc, jsval
 static JSBool obj_setPrototypeOf(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_getOwnPropertyNames(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
+static JSBool obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
+static JSBool obj_getOwnPropertyDescriptors(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_freeze(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_seal(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_preventExtensions(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
@@ -2304,6 +2352,9 @@ static JSFunctionSpec object_static_methods[] = {
     {"setPrototypeOf",           obj_setPrototypeOf,           2,0,0},
     {"getOwnPropertyNames",      obj_getOwnPropertyNames,      1,0,0},
     {"getOwnPropertyDescriptor", obj_getOwnPropertyDescriptor, 2,0,0},
+    /* RetroZilla (ES2015/ES2017): symbol keys and full descriptor maps. */
+    {"getOwnPropertySymbols",    obj_getOwnPropertySymbols,    1,0,0},
+    {"getOwnPropertyDescriptors", obj_getOwnPropertyDescriptors, 1,0,0},
     {"freeze",                   obj_freeze,                   1,0,0},
     {"seal",                     obj_seal,                     1,0,0},
     {"preventExtensions",        obj_preventExtensions,        1,0,0},
@@ -2904,26 +2955,17 @@ obj_getOwnPropertyNames(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return JS_TRUE;
 }
 
+/* Build the descriptor object for one own property of target, or JSVAL_VOID
+   when target does not own id.  Shared by getOwnPropertyDescriptor and
+   getOwnPropertyDescriptors. */
 static JSBool
-obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc,
-                             jsval *argv, jsval *rval)
+MakeOwnDescriptor(JSContext *cx, JSObject *target, jsid id, jsval *rval)
 {
-    JSObject *target, *obj2, *desc;
+    JSObject *obj2, *desc;
     JSProperty *prop;
-    jsid id;
     uintN attrs = 0;
     jsval val = JSVAL_VOID, bval;
     JSTempValueRooter tvr;
-
-    if (argc < 1 || !js_ValueToObject(cx, argv[0], &target))
-        return JS_FALSE;
-    if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
-        return JS_FALSE;
-
-    /* RetroZilla: proxies consult the getOwnPropertyDescriptor trap for
-       own-property queries instead of the has path. */
-    if (js_IsProxyObject(cx, target))
-        return js_ProxyGetOwnPropertyDescriptor(cx, target, id, rval);
 
     if (!OBJ_LOOKUP_PROPERTY(cx, target, id, &obj2, &prop))
         return JS_FALSE;
@@ -2987,6 +3029,128 @@ obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc,
 
     JS_POP_TEMP_ROOT(cx, &tvr);
     *rval = OBJECT_TO_JSVAL(desc);
+    return JS_TRUE;
+}
+
+static JSBool
+obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc,
+                             jsval *argv, jsval *rval)
+{
+    JSObject *target;
+    jsid id;
+
+    if (argc < 1 || !js_ValueToObject(cx, argv[0], &target))
+        return JS_FALSE;
+    if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
+        return JS_FALSE;
+
+    /* RetroZilla: proxies consult the getOwnPropertyDescriptor trap for
+       own-property queries instead of the has path. */
+    if (js_IsProxyObject(cx, target))
+        return js_ProxyGetOwnPropertyDescriptor(cx, target, id, rval);
+
+    return MakeOwnDescriptor(cx, target, id, rval);
+}
+
+/* RetroZilla (ES2015): Object.getOwnPropertySymbols.  Symbol values are
+   objects of class "Symbol"; using one as a property key stringifies it to
+   "Symbol(<desc>)", so symbol-keyed own properties carry atom keys with that
+   shape. */
+static JSBool
+obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc,
+                          jsval *argv, jsval *rval)
+{
+    JSObject *target, *arr;
+    jsint count = 0;
+    JSTempValueRooter tvr;
+
+    if (argc < 1 || !js_ValueToObject(cx, argv[0], &target))
+        return JS_FALSE;
+    arr = JS_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvr);
+
+    if (OBJ_IS_NATIVE(target)) {
+        JSScope *scope = OBJ_SCOPE(target);
+        JSScopeProperty *sprop;
+        for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+            if (JSID_IS_ATOM(sprop->id)) {
+                JSString *s = ATOM_TO_STRING(JSID_TO_ATOM(sprop->id));
+                jsuint len = JSSTRING_LENGTH(s);
+                const jschar *chars = JSSTRING_CHARS(s);
+                if (len > 8 && chars[0] == 'S' && chars[1] == 'y' &&
+                    chars[2] == 'm' && chars[3] == 'b' && chars[4] == 'o' &&
+                    chars[5] == 'l' && chars[6] == '(' && chars[len - 1] == ')') {
+                    jsval sv = JSVAL_VOID;
+                    if (!js_NewSymbolWithDesc(cx, chars + 7, len - 8, &sv)) {
+                        JS_POP_TEMP_ROOT(cx, &tvr);
+                        return JS_FALSE;
+                    }
+                    if (!JS_SetElement(cx, arr, count++, &sv)) {
+                        JS_POP_TEMP_ROOT(cx, &tvr);
+                        return JS_FALSE;
+                    }
+                }
+            } else if (JSID_IS_OBJECT(sprop->id) &&
+                       OBJ_GET_CLASS(cx, JSID_TO_OBJECT(sprop->id)) ==
+                           &js_SymbolClass) {
+                jsval sv = OBJECT_TO_JSVAL(JSID_TO_OBJECT(sprop->id));
+                if (!JS_SetElement(cx, arr, count++, &sv)) {
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    return JS_FALSE;
+                }
+            }
+        }
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = OBJECT_TO_JSVAL(arr);
+    return JS_TRUE;
+}
+
+/* RetroZilla (ES2017): Object.getOwnPropertyDescriptors. */
+static JSBool
+obj_getOwnPropertyDescriptors(JSContext *cx, JSObject *obj, uintN argc,
+                              jsval *argv, jsval *rval)
+{
+    JSObject *target, *res;
+    JSTempValueRooter tvr, dvr;
+
+    if (argc < 1 || !js_ValueToObject(cx, argv[0], &target))
+        return JS_FALSE;
+    res = JS_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res)
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, res, &tvr);
+
+    if (OBJ_IS_NATIVE(target)) {
+        JSScope *scope = OBJ_SCOPE(target);
+        JSScopeProperty *sprop;
+        for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+            if (JSID_IS_ATOM(sprop->id) || JSID_IS_INT(sprop->id) ||
+                JSID_IS_OBJECT(sprop->id)) {
+                jsval desc = JSVAL_VOID;
+                if (!MakeOwnDescriptor(cx, target, sprop->id, &desc)) {
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    return JS_FALSE;
+                }
+                if (JSVAL_IS_VOID(desc))
+                    continue;
+                JS_PUSH_TEMP_ROOT(cx, 1, &desc, &dvr);
+                if (!OBJ_DEFINE_PROPERTY(cx, res, sprop->id, desc, NULL, NULL,
+                                         JSPROP_ENUMERATE, NULL)) {
+                    JS_POP_TEMP_ROOT(cx, &dvr);
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    return JS_FALSE;
+                }
+                JS_POP_TEMP_ROOT(cx, &dvr);
+            }
+        }
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = OBJECT_TO_JSVAL(res);
     return JS_TRUE;
 }
 
@@ -3111,6 +3275,14 @@ js_InitObjectClass(JSContext *cx, JSObject *obj)
     /* ECMA (15.1.2.1) says 'eval' is a property of the global object. */
     if (!js_DefineFunction(cx, obj, cx->runtime->atomState.evalAtom,
                            obj_eval, 1, 0)) {
+        return NULL;
+    }
+
+    /* RetroZilla (ES2020): globalThis refers to the global object itself. */
+    if (!OBJ_DEFINE_PROPERTY(cx, obj,
+                             ATOM_TO_JSID(js_Atomize(cx, "globalThis", 10, 0)),
+                             OBJECT_TO_JSVAL(obj), NULL, NULL,
+                             JSPROP_PERMANENT, NULL)) {
         return NULL;
     }
 
@@ -4833,6 +5005,42 @@ js_DefaultValue(JSContext *cx, JSObject *obj, JSType hint, jsval *vp)
     jsval v, save;
     JSString *str;
 
+    /* RetroZilla (ES2015): @@toPrimitive well-known symbol hook (the
+       "@@toPrimitive" string key in this shim). */
+    {
+        jsid tpId;
+        jsval tmp[3];
+        const char *hintStr;
+        JSTempValueRooter tvr;
+
+        tpId = ATOM_TO_JSID(js_Atomize(cx, "@@toPrimitive", 13, 0));
+        JS_PUSH_TEMP_ROOT(cx, 3, tmp, &tvr);
+        if (OBJ_GET_PROPERTY(cx, obj, tpId, &tmp[0]) &&
+            VALUE_IS_FUNCTION(cx, tmp[0])) {
+            switch (hint) {
+              case JSTYPE_STRING: hintStr = "string"; break;
+              case JSTYPE_NUMBER: hintStr = "number"; break;
+              default:            hintStr = "default"; break;
+            }
+            tmp[1] = STRING_TO_JSVAL(JS_NewStringCopyZ(cx, hintStr));
+            if (!JSVAL_IS_STRING(tmp[1])) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            if (!JS_CallFunctionValue(cx, obj, tmp[0], 1, &tmp[1], &tmp[2])) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            if (JSVAL_IS_PRIMITIVE(tmp[2])) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                *vp = tmp[2];
+                return JS_TRUE;
+            }
+            /* Non-primitive result: fall through to the default algorithm. */
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+    }
+
     v = save = OBJECT_TO_JSVAL(obj);
     switch (hint) {
       case JSTYPE_STRING:
@@ -5313,6 +5521,29 @@ js_HasInstance(JSContext *cx, JSObject *obj, jsval v, JSBool *bp)
 {
     JSClass *clasp;
     JSString *str;
+
+    /* RetroZilla (ES2015): @@hasInstance well-known symbol hook (the
+       "@@hasInstance" string key in this shim). */
+    {
+        jsid hiId;
+        jsval tmp[3];
+        JSTempValueRooter tvr;
+
+        hiId = ATOM_TO_JSID(js_Atomize(cx, "@@hasInstance", 13, 0));
+        JS_PUSH_TEMP_ROOT(cx, 3, tmp, &tvr);
+        if (OBJ_GET_PROPERTY(cx, obj, hiId, &tmp[0]) &&
+            VALUE_IS_FUNCTION(cx, tmp[0])) {
+            JSBool ok;
+
+            tmp[1] = v;
+            ok = JS_CallFunctionValue(cx, obj, tmp[0], 1, &tmp[1], &tmp[2]);
+            if (ok)
+                ok = js_ValueToBoolean(cx, tmp[2], bp);
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return ok;
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+    }
 
     clasp = OBJ_GET_CLASS(cx, obj);
     if (clasp->hasInstance)
