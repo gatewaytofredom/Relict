@@ -68,6 +68,7 @@
 #include "jsscript.h"
 #include "jsstr.h"
 #include "jsopcode.h"
+#include "jsproxy.h"
 
 #include "jsdbgapi.h"   /* whether or not JS_HAS_OBJ_WATCHPOINT */
 
@@ -2796,7 +2797,13 @@ obj_getPrototypeOf(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
     if (argc < 1 || !js_ValueToObject(cx, argv[0], &target))
         return JS_FALSE;
-    proto = OBJ_GET_PROTO(cx, target);
+    /* RetroZilla: proxies consult the getPrototypeOf trap. */
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxyGetPrototypeOf(cx, target, &proto))
+            return JS_FALSE;
+    } else {
+        proto = OBJ_GET_PROTO(cx, target);
+    }
     *rval = proto ? OBJECT_TO_JSVAL(proto) : JSVAL_NULL;
     return JS_TRUE;
 }
@@ -2816,7 +2823,13 @@ obj_setPrototypeOf(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     target = JSVAL_TO_OBJECT(argv[0]);
     if (!JSVAL_IS_NULL(argv[1]))
         proto = JSVAL_TO_OBJECT(argv[1]);
-    OBJ_SET_PROTO(cx, target, proto);
+    /* RetroZilla: proxies consult the setPrototypeOf trap. */
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxySetPrototypeOf(cx, target, proto))
+            return JS_FALSE;
+    } else {
+        OBJ_SET_PROTO(cx, target, proto);
+    }
     *rval = OBJECT_TO_JSVAL(target);
     return JS_TRUE;
 }
@@ -2906,6 +2919,11 @@ obj_getOwnPropertyDescriptor(JSContext *cx, JSObject *obj, uintN argc,
         return JS_FALSE;
     if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
         return JS_FALSE;
+
+    /* RetroZilla: proxies consult the getOwnPropertyDescriptor trap for
+       own-property queries instead of the has path. */
+    if (js_IsProxyObject(cx, target))
+        return js_ProxyGetOwnPropertyDescriptor(cx, target, id, rval);
 
     if (!OBJ_LOOKUP_PROPERTY(cx, target, id, &obj2, &prop))
         return JS_FALSE;
@@ -3862,6 +3880,11 @@ js_DefineNativeProperty(JSContext *cx, JSObject *obj, jsid id, jsval value,
      */
     CHECK_FOR_STRING_INDEX(id);
 
+    /* RetroZilla: proxies dispatch through their ops vtable. */
+    if (js_IsProxyObject(cx, obj))
+        return OBJ_DEFINE_PROPERTY(cx, obj, id, value, getter, setter, attrs,
+                                   propp);
+
 #if JS_HAS_GETTER_SETTER
     /*
      * If defining a getter or setter, we must check for its counterpart and
@@ -4404,6 +4427,11 @@ js_GetProperty(JSContext *cx, JSObject *obj, jsid id, jsval *vp)
      */
     CHECK_FOR_STRING_INDEX(id);
 
+    /* RetroZilla: proxies dispatch through their ops vtable, not the scope
+       walker (a proxy has a null internal prototype and empty scope). */
+    if (js_IsProxyObject(cx, obj))
+        return OBJ_GET_PROPERTY(cx, obj, id, vp);
+
     if (!js_LookupProperty(cx, obj, id, &obj2, &prop))
         return JS_FALSE;
     if (!prop) {
@@ -4493,6 +4521,10 @@ js_SetProperty(JSContext *cx, JSObject *obj, jsid id, jsval *vp)
      * string indices to integers if appropriate.
      */
     CHECK_FOR_STRING_INDEX(id);
+
+    /* RetroZilla: proxies dispatch through their ops vtable. */
+    if (js_IsProxyObject(cx, obj))
+        return OBJ_SET_PROPERTY(cx, obj, id, vp);
 
     if (!js_LookupProperty(cx, obj, id, &pobj, &prop))
         return JS_FALSE;
@@ -4728,6 +4760,10 @@ js_DeleteProperty(JSContext *cx, JSObject *obj, jsid id, jsval *rval)
      * string indices to integers if appropriate.
      */
     CHECK_FOR_STRING_INDEX(id);
+
+    /* RetroZilla: proxies dispatch through their ops vtable. */
+    if (js_IsProxyObject(cx, obj))
+        return OBJ_DELETE_PROPERTY(cx, obj, id, rval);
 
     if (!js_LookupProperty(cx, obj, id, &proto, &prop))
         return JS_FALSE;

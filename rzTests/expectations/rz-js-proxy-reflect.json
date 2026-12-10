@@ -1,0 +1,10 @@
+{
+  "file": "rz-js-proxy-reflect.js",
+  "min_pass": 34,
+  "proof": {
+    "scheme": "https",
+    "expect_fail": [
+      "proof-control"
+    ]
+  }
+}

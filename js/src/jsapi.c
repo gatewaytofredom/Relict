@@ -77,6 +77,7 @@
 #include "jsmap.h"
 #include "jspromise.h"
 #include "jstypedarray.h"
+#include "jsproxy.h"
 #include "jsscan.h"
 #include "jsscope.h"
 #include "jsscript.h"
@@ -606,6 +607,9 @@ JS_TypeOfValue(JSContext *cx, jsval v)
         obj = JSVAL_TO_OBJECT(v);
         if (obj) {
             ops = obj->map->ops;
+            /* RetroZilla: typeof a proxy depends on its target's callability. */
+            if (js_IsProxyObject(cx, obj))
+                return js_ProxyTypeOf(cx, obj);
 #if JS_HAS_XML_SUPPORT
             if (ops == &js_XMLObjectOps.base) {
                 type = JSTYPE_XML;
@@ -1302,7 +1306,8 @@ JS_InitStandardClasses(JSContext *cx, JSObject *obj)
     /* RetroZilla: also init ArrayBuffer/DataView/TypedArray natives */
     return js_InitSymbolClass(cx, obj) && js_InitMapSetClass(cx, obj) &&
            js_InitPromiseClass(cx, obj) &&
-           js_InitTypedArrayClass(cx, obj) && okstd; }
+           js_InitTypedArrayClass(cx, obj) &&
+           js_InitProxyClass(cx, obj) && okstd; }
 }
 
 #define ATOM_OFFSET(name)       offsetof(JSAtomState,name##Atom)
@@ -1496,7 +1501,8 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
         }
         if (cstr && (strcmp(cstr, "JSON") == 0 || strcmp(cstr, "Symbol") == 0 ||
                      strcmp(cstr, "Map") == 0 || strcmp(cstr, "Set") == 0 ||
-                     strcmp(cstr, "WeakMap") == 0 || strcmp(cstr, "WeakSet") == 0)) {
+                     strcmp(cstr, "WeakMap") == 0 || strcmp(cstr, "WeakSet") == 0 ||
+                     strcmp(cstr, "Proxy") == 0 || strcmp(cstr, "Reflect") == 0)) {
             /* Skip if the class is already defined (e.g. xpcshell eagerly ran
                JS_InitStandardClasses); re-initializing an existing class
                corrupts it. */
@@ -1511,6 +1517,9 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
                     return JS_FALSE;
             } else if (strcmp(cstr, "Symbol") == 0) {
                 if (!js_InitSymbolClass(cx, obj))
+                    return JS_FALSE;
+            } else if (strcmp(cstr, "Proxy") == 0 || strcmp(cstr, "Reflect") == 0) {
+                if (!js_InitProxyClass(cx, obj))
                     return JS_FALSE;
             } else {
                 if (!js_InitMapSetClass(cx, obj))
@@ -2440,6 +2449,12 @@ JS_GetPrototype(JSContext *cx, JSObject *obj)
     JSObject *proto;
 
     CHECK_REQUEST(cx);
+    /* RetroZilla: proxies consult the getPrototypeOf trap. */
+    if (js_IsProxyObject(cx, obj)) {
+        if (!js_ProxyGetPrototypeOf(cx, obj, &proto))
+            return NULL;
+        return proto;
+    }
     proto = JSVAL_TO_OBJECT(GC_AWARE_GET_SLOT(cx, obj, JSSLOT_PROTO));
 
     /* Beware ref to dead object (we may be called from obj's finalizer). */
