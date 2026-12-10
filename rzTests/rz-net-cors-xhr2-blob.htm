@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla CORS / XHR Level 2 / blob: URI test</title>
+</head>
+<body>
+<h1>RetroZilla CORS / XHR2 / blob: test</h1>
+<div id="out"></div>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;          /* 127.0.0.1:port */
+  var peer = location.protocol + "//localhost:" + location.port;   /* cross-origin  */
+
+  /* ---- helpers ---- */
+  function logText() {
+    var x = new XMLHttpRequest();
+    try {
+      x.open("GET", origin + "/__rz/log?__rz_token=" + token, false);
+      x.send(null);
+      return x.responseText;
+    } catch (e) { return ""; }
+  }
+  function findReq(pathPart, method) {
+    var data = null;
+    try { data = JSON.parse(logText()); } catch (e) { return null; }
+    if (!data || !data.requests) { return null; }
+    var i;
+    for (i = 0; i < data.requests.length; i++) {
+      var r = data.requests[i];
+      if (r && r.path && r.path.indexOf(pathPart) != -1 &&
+          (!method || r.method == method)) {
+        return r;
+      }
+    }
+    return null;
+  }
+  function reqHeader(r, name) {
+    if (!r || !r.headers) { return null; }
+    name = String(name).toLowerCase();
+    var i;
+    for (i = 0; i < r.headers.length; i++) {
+      if (r.headers[i] && String(r.headers[i][0]).toLowerCase() == name) {
+        return String(r.headers[i][1]);
+      }
+    }
+    return null;
+  }
+  /* async XHR; cb receives {xhr, error, timeout, exception} */
+  function asyncXHR(method, url, opts, cb) {
+    var x = new XMLHttpRequest();
+    var finished = false;
+    function done(res) {
+      if (finished) { return; }
+      finished = true;
+      res.xhr = x;
+      cb(res);
+    }
+    try {
+      x.open(method, url, true);
+    } catch (e) {
+      done({ exception: e });
+      return;
+    }
+    if (opts) {
+      var k;
+      if (opts.headers) {
+        for (k in opts.headers) {
+          try { x.setRequestHeader(k, opts.headers[k]); } catch (e) {}
+        }
+      }
+      if (opts.withCredentials) { try { x.withCredentials = true; } catch (e) {} }
+      if (opts.timeout) { try { x.timeout = opts.timeout; } catch (e) {} }
+      if (opts.responseType) { try { x.responseType = opts.responseType; } catch (e) {} }
+    }
+    x.onreadystatechange = function() {
+      if (x.readyState == 4) { done({}); }
+    };
+    x.onerror = function() { done({ error: true }); };
+    x.ontimeout = function() { done({ timeout: true }); };
+    try {
+      x.send(opts && opts.body ? opts.body : null);
+    } catch (e) {
+      done({ exception: e });
+    }
+  }
+
+  /* ---- sequential steps ---- */
+  var steps = [];
+  function run() {
+    if (!steps.length) { return; }
+    var s = steps.shift();
+    try { s(); } catch (e) { emit("FAIL [step]: " + e); run(); }
+  }
+
+  /* 1: same-origin XHR still works */
+  steps.push(function() {
+    var ok = false, status = 0, text = "";
+    try {
+      var x = new XMLHttpRequest();
+      x.open("GET", origin + "/__rz/echo?__rz_token=" + token + "&cors=same", false);
+      x.send(null);
+      status = x.status;
+      text = x.responseText;
+      ok = (status == 200 && text.indexOf('"ok"') != -1);
+    } catch (e) {}
+    check(ok, "cors-same-origin-ok", "same-origin XHR status=" + status);
+    run();
+  });
+
+  /* 2+3: cross-origin GET without ACAO: Origin header sent, request blocked */
+  steps.push(function() {
+    asyncXHR("GET", peer + "/__rz/echo?__rz_token=" + token + "&cors=origin", null,
+      function(res) {
+        var blocked = (res.error === true) || (res.exception) ||
+                      (res.xhr && res.xhr.status === 0);
+        check(blocked ? true : false, "cors-no-acao-blocked",
+              "cross-origin GET without ACAO blocked (status=" +
+              (res.xhr ? res.xhr.status : "?") + ")");
+        var r = findReq("cors=origin", "GET");
+        var org = r ? reqHeader(r, "Origin") : null;
+        check(r && org == origin, "cors-origin-header-sent",
+              "Origin header on cross-origin request: " + org);
+        run();
+      });
+  });
+
+  /* 4: cross-origin PUT with custom header is gated by preflight (never sent) */
+  steps.push(function() {
+    asyncXHR("PUT", peer + "/__rz/echo?__rz_token=" + token + "&cors=preflight",
+      { headers: { "X-Custom": "1" } },
+      function(res) {
+        var blocked = (res.error === true) || (res.exception) ||
+                      (res.xhr && res.xhr.status === 0);
+        var put = findReq("cors=preflight", "PUT");
+        check(blocked && !put, "cors-preflight-gates",
+              "cross-origin PUT gated by preflight (blocked=" + blocked +
+              ", put-sent=" + (put ? "yes" : "no") + ")");
+        run();
+      });
+  });
+
+  /* 5+6: cross-origin blob: fetch (blob channel answers ACAO:*) */
+  var blobData = "cors-blob-ok";
+  var crossBlobUrl = null;
+  steps.push(function() {
+    var u = null;
+    try {
+      u = URL.createObjectURL(new Blob([blobData], { type: "text/plain" }));
+    } catch (e) {}
+    if (u) {
+      crossBlobUrl = u.replace("blob:" + origin, "blob:" + peer);
+    }
+    check(!!crossBlobUrl, "cors-blob-url-crafted", "cross-origin blob URL: " + crossBlobUrl);
+    run();
+  });
+  steps.push(function() {
+    if (!crossBlobUrl) {
+      check(false, "cors-acao-star-allows", "no cross-origin blob URL");
+      run();
+      return;
+    }
+    asyncXHR("GET", crossBlobUrl, null, function(res) {
+      var ok = !res.error && !res.exception && res.xhr.status == 200 &&
+               res.xhr.responseText == blobData;
+      check(ok, "cors-acao-star-allows",
+            "cross-origin blob with ACAO:* readable (status=" +
+            res.xhr.status + ", body=" + res.xhr.responseText + ")");
+      run();
+    });
+  });
+  steps.push(function() {
+    if (!crossBlobUrl) {
+      check(false, "cors-withcredentials-star-rejected", "no cross-origin blob URL");
+      run();
+      return;
+    }
+    asyncXHR("GET", crossBlobUrl, { withCredentials: true }, function(res) {
+      var rejected = (res.error === true) || (res.exception) || res.xhr.status === 0;
+      check(rejected, "cors-withcredentials-star-rejected",
+            "withCredentials + ACAO:* rejected (status=" + res.xhr.status + ")");
+      run();
+    });
+  });
+
+  /* 7: fetch() cross-origin blob works through the same CORS path */
+  steps.push(function() {
+    if (typeof fetch != "function" || !crossBlobUrl) {
+      check(false, "cors-fetch-blob-star", "fetch or blob URL missing");
+      run();
+      return;
+    }
+    fetch(crossBlobUrl).then(function(r) {
+      return r.text();
+    }).then(function(t) {
+      check(t == blobData, "cors-fetch-blob-star", "fetch cross-origin blob body=" + t);
+      run();
+    })["catch"](function(ex) {
+      check(false, "cors-fetch-blob-star", "fetch rejected: " + ex);
+      run();
+    });
+  });
+
+  /* 8-11: XHR2 responseType variants (same-origin echo endpoint) */
+  function echoUrl(tag) {
+    return origin + "/__rz/echo?__rz_token=" + token + "&xhr2=" + tag;
+  }
+  steps.push(function() {
+    asyncXHR("GET", echoUrl("default"), null, function(res) {
+      var x = res.xhr;
+      check(!res.error && x.responseType === "" && x.response === x.responseText,
+            "xhr2-response-default", "default responseType '' response==responseText");
+      run();
+    });
+  });
+  steps.push(function() {
+    asyncXHR("GET", echoUrl("text"), { responseType: "text" }, function(res) {
+      var x = res.xhr;
+      check(!res.error && typeof x.response == "string" &&
+            x.response === x.responseText && x.response.indexOf('"ok"') != -1,
+            "xhr2-response-text", "responseType text");
+      run();
+    });
+  });
+  steps.push(function() {
+    asyncXHR("GET", echoUrl("json"), { responseType: "json" }, function(res) {
+      var x = res.xhr;
+      check(!res.error && x.response && x.response.ok === true,
+            "xhr2-response-json", "responseType json parsed: " +
+            (x.response ? JSON.stringify(x.response.ok) : "null"));
+      run();
+    });
+  });
+  steps.push(function() {
+    asyncXHR("GET", echoUrl("blob"), { responseType: "blob" }, function(res) {
+      var x = res.xhr;
+      var r = x.response;
+      check(!res.error && r && typeof r == "object" && r.__data !== undefined &&
+            r.__data.indexOf('"ok"') != -1 && typeof r.text == "function",
+            "xhr2-response-blob", "responseType blob: type=" + (r ? r.type : "?"));
+      run();
+    });
+  });
+
+  /* 12: timeout / ontimeout on a slow chunked response */
+  steps.push(function() {
+    asyncXHR("GET", origin + "/README.txt?__rz_chunk=1", { timeout: 400 },
+      function(res) {
+        check(res.timeout === true && res.xhr.status === 0,
+              "xhr2-timeout-ontimeout",
+              "ontimeout fired (timeout=" + res.timeout + ", status=" + res.xhr.status + ")");
+        run();
+      });
+  });
+
+  /* 13+14: upload object and withCredentials attribute */
+  steps.push(function() {
+    var x = new XMLHttpRequest();
+    var upOk = false, wcOk = false;
+    try {
+      upOk = x.upload && typeof x.upload == "object" &&
+             typeof x.upload.addEventListener == "function";
+    } catch (e) {}
+    try {
+      x.withCredentials = true;
+      wcOk = (x.withCredentials === true);
+    } catch (e) {}
+    check(upOk, "xhr2-upload-object", "xhr.upload event target present");
+    check(wcOk, "xhr2-withcredentials-attr", "withCredentials set/get");
+    run();
+  });
+
+  /* 15-17: blob: URI create / resolve / revoke */
+  var blobUrl = null;
+  steps.push(function() {
+    var text = "hello blob";
+    try {
+      blobUrl = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    } catch (e) {}
+    check(!!blobUrl && blobUrl.indexOf("blob:" + origin + "/") == 0,
+          "blob-uri-create-resolves", "createObjectURL -> " + blobUrl);
+    if (!blobUrl) { run(); return; }
+    asyncXHR("GET", blobUrl, null, function(res) {
+      var x = res.xhr;
+      check(!res.error && !res.exception && x.status == 200 &&
+            x.responseText == text,
+            "blob-uri-fetch-ok", "blob: fetch status=" + x.status +
+            " body=" + x.responseText);
+      run();
+    });
+  });
+  steps.push(function() {
+    if (!blobUrl) { check(false, "blob-uri-content-type", "no blob URL"); run(); return; }
+    var ct = "";
+    try {
+      var x = new XMLHttpRequest();
+      x.open("GET", blobUrl, false);
+      x.send(null);
+      ct = x.getResponseHeader("Content-Type") || "";
+    } catch (e) {}
+    check(ct.indexOf("text/plain") != -1, "blob-uri-content-type",
+          "blob Content-Type: " + ct);
+    run();
+  });
+  steps.push(function() {
+    if (!blobUrl) { check(false, "blob-uri-revoke-fails", "no blob URL"); run(); return; }
+    try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+    asyncXHR("GET", blobUrl, null, function(res) {
+      var gone = (res.error === true) || (res.exception) || res.xhr.status === 0;
+      check(gone, "blob-uri-revoke-fails",
+            "revoked blob URL fails (status=" + res.xhr.status + ")");
+      run();
+    });
+  });
+
+  /* 18+19: Blob.text() returns a Promise */
+  steps.push(function() {
+    var p = null, thenOk = false;
+    try {
+      p = new Blob(["abc"]).text();
+      thenOk = (p && typeof p.then == "function");
+    } catch (e) {}
+    check(thenOk, "blob-uri-text-promise", "Blob.text() returns thenable");
+    if (p && thenOk) {
+      p.then(function(v) {
+        check(v == "abc", "blob-uri-text-promise-resolves", "resolved value: " + v);
+        run();
+      });
+    } else {
+      check(false, "blob-uri-text-promise-resolves", "no promise");
+      run();
+    }
+  });
+
+  run();
+})();
+</script>
+</body>
+</html>

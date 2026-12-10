@@ -418,6 +418,9 @@ netwerk/dns/Makefile
 netwerk/dns/public/Makefile
 netwerk/dns/src/Makefile
 netwerk/protocol/Makefile
+netwerk/protocol/blob/Makefile
+netwerk/protocol/blob/public/Makefile
+netwerk/protocol/blob/src/Makefile
 netwerk/protocol/about/Makefile
 netwerk/protocol/about/public/Makefile
 netwerk/protocol/about/src/Makefile

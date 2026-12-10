@@ -43,7 +43,7 @@ VPATH		= @srcdir@
 include $(DEPTH)/config/autoconf.mk
 
 # secondary necko protocols
-PROTOCOLS = $(filter data keyword gopher viewsource,$(NECKO_PROTOCOLS))
+PROTOCOLS = $(filter data keyword gopher viewsource,$(NECKO_PROTOCOLS)) blob
 
 # we don't need to build anything here at all if there are no protocols
 ifneq (,$(strip $(PROTOCOLS)))

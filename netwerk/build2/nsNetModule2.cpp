@@ -52,6 +52,13 @@ NS_GENERIC_FACTORY_CONSTRUCTOR(nsViewSourceHandler)
 #include "nsDataHandler.h"
 #endif
 
+/* RetroZilla (blob: protocol): registered unconditionally so that
+   URL.createObjectURL() works in every build configuration. */
+#include "nsBlobHandler.h"
+#include "nsBlobRegistry.h"
+
+NS_GENERIC_FACTORY_CONSTRUCTOR(nsBlobURLRegistry)
+
 #include "nsNetCID.h"
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -74,6 +81,18 @@ static const nsModuleComponentInfo gNetModuleInfo[] = {
       NS_NETWORK_PROTOCOL_CONTRACTID_PREFIX "data", 
       nsDataHandler::Create},
 #endif
+
+    // from netwerk/protocol/blob (RetroZilla blob: URLs):
+    { "Blob Protocol Handler",
+      NS_BLOBHANDLER_CID,
+      NS_NETWORK_PROTOCOL_CONTRACTID_PREFIX "blob",
+      nsBlobHandler::Create},
+
+    // shared blob URL registry (RetroZilla blob: URLs):
+    { "Blob URL Registry",
+      NS_BLOBURLREGISTRY_CID,
+      NS_BLOBURLREGISTRY_CONTRACTID,
+      nsBlobURLRegistryConstructor},
 
 #ifdef NECKO_PROTOCOL_viewsource
     // from netwerk/protocol/viewsource:

@@ -87,10 +87,17 @@
 #include "nsLayoutStatics.h"
 #include "nsIScriptObjectPrincipal.h"
 #include "nsIMultiPartChannel.h"
+#include "nsIPrefBranch.h"
+#include "nsIPrefService.h"
+#include "nsIBlobChannel.h"
+#include "nsDOMError.h"
+#include "nsIStringStream.h"
 
 static const char* kLoadAsData = "loadAsData";
 #define LOADSTR NS_LITERAL_STRING("load")
 #define ERRORSTR NS_LITERAL_STRING("error")
+#define TIMEOUTSTR NS_LITERAL_STRING("timeout")
+#define ABORTSTR NS_LITERAL_STRING("abort")
 
 // CIDs
 static NS_DEFINE_CID(kCharsetAliasCID, NS_CHARSETALIAS_CID);
@@ -321,13 +328,22 @@ GetDocumentFromScriptContext(nsIScriptContext *aScriptContext)
 
 nsXMLHttpRequest::nsXMLHttpRequest()
   : mState(XML_HTTP_REQUEST_UNINITIALIZED),
-    mDenyResponseDataAccess(PR_FALSE)
+    mDenyResponseDataAccess(PR_FALSE),
+    mTimeout(0),
+    mWithCredentials(PR_FALSE),
+    mCrossOrigin(PR_FALSE),
+    mCORSPreflight(PR_FALSE),
+    mCORSDenied(PR_FALSE),
+    mTimedOut(PR_FALSE),
+    mRequestFailed(PR_FALSE)
 {
   nsLayoutStatics::AddRef();
 }
 
 nsXMLHttpRequest::~nsXMLHttpRequest()
 {
+  CancelTimeoutTimer();
+
   if (mState & (XML_HTTP_REQUEST_STOPPED |
                 XML_HTTP_REQUEST_SENT |
                 XML_HTTP_REQUEST_INTERACTIVE)) {
@@ -357,6 +373,7 @@ NS_INTERFACE_MAP_BEGIN(nsXMLHttpRequest)
   NS_INTERFACE_MAP_ENTRY(nsIInterfaceRequestor)
   NS_INTERFACE_MAP_ENTRY(nsIDOMGCParticipant)
   NS_INTERFACE_MAP_ENTRY(nsISupportsWeakReference)
+  NS_INTERFACE_MAP_ENTRY(nsITimerCallback)
   NS_INTERFACE_MAP_ENTRY(nsIJSNativeInitializer_MOZILLA_1_8_BRANCH)
   NS_INTERFACE_MAP_ENTRY_CONTENT_CLASSINFO(XMLHttpRequest)
 NS_INTERFACE_MAP_END
@@ -381,6 +398,12 @@ nsXMLHttpRequest::AddEventListener(const nsAString& type,
   }
   else if (type.Equals(ERRORSTR)) {
     array = &mErrorEventListeners;
+  }
+  else if (type.Equals(TIMEOUTSTR)) {
+    array = &mTimeoutEventListeners;
+  }
+  else if (type.Equals(ABORTSTR)) {
+    array = &mAbortEventListeners;
   }
   else {
     return NS_ERROR_INVALID_ARG;
@@ -408,7 +431,13 @@ nsXMLHttpRequest::RemoveEventListener(const nsAString & type,
     array = &mLoadEventListeners;
   }
   else if (type.Equals(ERRORSTR)) {
-    array = &mLoadEventListeners;
+    array = &mErrorEventListeners;
+  }
+  else if (type.Equals(TIMEOUTSTR)) {
+    array = &mTimeoutEventListeners;
+  }
+  else if (type.Equals(ABORTSTR)) {
+    array = &mAbortEventListeners;
   }
   else {
     return NS_ERROR_INVALID_ARG;
@@ -509,6 +538,44 @@ NS_IMETHODIMP
 nsXMLHttpRequest::SetOnprogress(nsIDOMEventListener * aOnprogress)
 {
   mOnProgressListener.Set(aOnprogress, this);
+
+  return NS_OK;
+}
+
+/* attribute nsIDOMEventListener ontimeout; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetOntimeout(nsIDOMEventListener * *aOntimeout)
+{
+  NS_ENSURE_ARG_POINTER(aOntimeout);
+
+  mOnTimeoutListener.Get(aOntimeout);
+
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::SetOntimeout(nsIDOMEventListener * aOntimeout)
+{
+  mOnTimeoutListener.Set(aOntimeout, this);
+
+  return NS_OK;
+}
+
+/* attribute nsIDOMEventListener onabort; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetOnabort(nsIDOMEventListener * *aOnabort)
+{
+  NS_ENSURE_ARG_POINTER(aOnabort);
+
+  mOnAbortListener.Get(aOnabort);
+
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::SetOnabort(nsIDOMEventListener * aOnabort)
+{
+  mOnAbortListener.Set(aOnabort, this);
 
   return NS_OK;
 }
@@ -681,12 +748,26 @@ NS_IMETHODIMP nsXMLHttpRequest::GetResponseText(nsAString& aResponseText)
 NS_IMETHODIMP
 nsXMLHttpRequest::GetStatus(PRUint32 *aStatus)
 {
+  if (mCORSDenied || mDenyResponseDataAccess || mRequestFailed) {
+    /* RetroZilla (CORS / XHR2 timeout): a denied or failed response
+       exposes status 0. */
+    *aStatus = 0;
+    return NS_OK;
+  }
+
   nsCOMPtr<nsIHttpChannel> httpChannel = GetCurrentHttpChannel();
 
   if (httpChannel) {
     return httpChannel->GetResponseStatus(aStatus);
   }
-  *aStatus = 0;
+
+  /* Non-HTTP channels (e.g. blob:) that completed report 200. */
+  if ((mState & (XML_HTTP_REQUEST_COMPLETED | XML_HTTP_REQUEST_INTERACTIVE)) &&
+      !mDenyResponseDataAccess) {
+    *aStatus = 200;
+  } else {
+    *aStatus = 0;
+  }
 
   return NS_OK;
 }
@@ -702,7 +783,14 @@ nsXMLHttpRequest::GetStatusText(nsACString& aStatusText)
   nsresult rv = NS_OK;
 
   if (httpChannel) {
+    if (mCORSDenied || mDenyResponseDataAccess) {
+      return NS_OK;
+    }
     rv = httpChannel->GetResponseStatusText(aStatusText);
+  } else if (!mCORSDenied && !mDenyResponseDataAccess &&
+             (mState & (XML_HTTP_REQUEST_COMPLETED |
+                        XML_HTTP_REQUEST_INTERACTIVE))) {
+    aStatusText.AssignLiteral("OK");
   }
 
   return rv;
@@ -712,20 +800,128 @@ nsXMLHttpRequest::GetStatusText(nsACString& aStatusText)
 NS_IMETHODIMP
 nsXMLHttpRequest::Abort()
 {
+  CancelTimeoutTimer();
+
   if (mReadRequest) {
     mReadRequest->Cancel(NS_BINDING_ABORTED);
   }
   if (mChannel) {
     mChannel->Cancel(NS_BINDING_ABORTED);
   }
-  mDocument = nsnull;
+  if (mPreflightChannel) {
+    mPreflightChannel->Cancel(NS_BINDING_ABORTED);
+    mPreflightChannel = nsnull;
+    mCORSPreflight = PR_FALSE;
+  }
   mState |= XML_HTTP_REQUEST_ABORTED;
+
+  /* RetroZilla (XHR2): dispatch the abort event. */
+  nsCOMPtr<nsIDOMEventListener> abortHandler(mOnAbortListener.Get());
+  if (mDocument && (abortHandler || mAbortEventListeners.Length() > 0)) {
+    nsEvent evt(PR_TRUE, NS_SCRIPT_ERROR);
+    nsCOMPtr<nsIDOMEvent> event;
+    if (NS_SUCCEEDED(CreateEvent(&evt, getter_AddRefs(event)))) {
+      nsCOMPtr<nsIDOMEventListener> onAbortListener = mOnAbortListener.Get();
+      PRUint32 count = mAbortEventListeners.Length();
+      nsCOMArray<nsIDOMEventListener> listenersCopy(count);
+      for (PRUint32 i = 0; i < count; ++i)
+        listenersCopy.ReplaceObjectAt(nsCOMPtr<nsIDOMEventListener>(mAbortEventListeners[i]->Get()), i);
+      NotifyEventListeners(onAbortListener, &listenersCopy, event);
+    }
+  }
+
+  mDocument = nsnull;
 
   ChangeState(XML_HTTP_REQUEST_COMPLETED, PR_TRUE, PR_TRUE);
 
   ChangeState(XML_HTTP_REQUEST_UNINITIALIZED, PR_FALSE);  // IE seems to do it
 
   return NS_OK;
+}
+
+/* RetroZilla: ASCII-lowercase an nsACString in place (this tree's
+   nsACString has no ToLowerCase member). */
+static void
+RZLowerCaseASCII(nsACString& aStr)
+{
+  nsCAutoString out;
+  const char* p = aStr.BeginReading();
+  const char* end = aStr.EndReading();
+  while (p < end) {
+    char c = *p;
+    if (c >= 'A' && c <= 'Z') {
+      c = (char)(c - 'A' + 'a');
+    }
+    out.Append(c);
+    p++;
+  }
+  aStr = out;
+}
+
+/* RetroZilla (CORS): comma-separated header list contains header
+   (case-insensitive, whitespace-trimmed). */
+static PRBool
+RZHeaderListContains(const nsACString& aList, const nsACString& aHeader)
+{
+  nsCAutoString lowerHeader(aHeader);
+  RZLowerCaseASCII(lowerHeader);
+
+  const char* p = aList.BeginReading();
+  const char* end = aList.EndReading();
+  while (p < end) {
+    const char* comma = p;
+    while (comma < end && *comma != ',') {
+      comma++;
+    }
+    nsCAutoString item;
+    item = Substring(p, comma);
+    /* trim */
+    PRInt32 b = 0, e = item.Length();
+    while (b < e && (item[b] == ' ' || item[b] == '\t')) b++;
+    while (e > b && (item[e-1] == ' ' || item[e-1] == '\t')) e--;
+    item = Substring(item, b, e - b);
+    RZLowerCaseASCII(item);
+    if (item.Equals(lowerHeader)) {
+      return PR_TRUE;
+    }
+    p = (comma < end) ? comma + 1 : end;
+  }
+  return PR_FALSE;
+}
+
+/* RetroZilla (CORS): headers a cross-origin response may expose without
+   an explicit Access-Control-Expose-Headers entry. */
+static PRBool
+RZIsCORSSafelistedHeader(const nsACString& aHeader)
+{
+  return aHeader.LowerCaseEqualsASCII("cache-control") ||
+         aHeader.LowerCaseEqualsASCII("content-language") ||
+         aHeader.LowerCaseEqualsASCII("content-type") ||
+         aHeader.LowerCaseEqualsASCII("expires") ||
+         aHeader.LowerCaseEqualsASCII("last-modified") ||
+         aHeader.LowerCaseEqualsASCII("pragma");
+}
+
+/* RetroZilla (CORS): may this response header be shown to a cross-origin
+   (CORS-passed) reader? */
+static PRBool
+nsXMLHttpRequest_CORSHeaderExposed(const nsACString& aHeader,
+                                   const nsACString& aExposed)
+{
+  if (aHeader.LowerCaseEqualsASCII("set-cookie") ||
+      aHeader.LowerCaseEqualsASCII("set-cookie2") ||
+      aHeader.LowerCaseEqualsASCII("access-control-allow-origin") ||
+      aHeader.LowerCaseEqualsASCII("access-control-allow-credentials") ||
+      aHeader.LowerCaseEqualsASCII("access-control-allow-headers") ||
+      aHeader.LowerCaseEqualsASCII("access-control-allow-methods") ||
+      aHeader.LowerCaseEqualsASCII("access-control-expose-headers") ||
+      aHeader.LowerCaseEqualsASCII("access-control-max-age")) {
+    return PR_FALSE;
+  }
+  if (RZIsCORSSafelistedHeader(aHeader)) {
+    return PR_TRUE;
+  }
+  return RZHeaderListContains(aExposed, aHeader);
 }
 
 /* string getAllResponseHeaders (); */
@@ -751,11 +947,59 @@ nsXMLHttpRequest::GetAllResponseHeaders(char **_retval)
     NS_ADDREF(visitor);
 
     nsresult rv = httpChannel->VisitResponseHeaders(visitor);
-    if (NS_SUCCEEDED(rv))
-      *_retval = ToNewCString(visitor->Headers());
+    if (NS_SUCCEEDED(rv)) {
+      if (mCrossOrigin && !mCORSDenied) {
+        /* RetroZilla (CORS): filter to safelisted + exposed headers. */
+        const nsACString& all = visitor->Headers();
+        nsCString filtered;
+        const char* p = all.BeginReading();
+        const char* end = all.EndReading();
+        while (p < end) {
+          const char* nl = p;
+          while (nl < end && *nl != '\n') nl++;
+          nsCAutoString line(Substring(p, nl));
+          PRInt32 colon = line.FindChar(':');
+          if (colon > 0) {
+            nsCAutoString name(Substring(line, 0, colon));
+            if (nsXMLHttpRequest_CORSHeaderExposed(name, mExposedHeaders)) {
+              filtered.Append(line);
+              filtered.Append('\n');
+            }
+          }
+          p = (nl < end) ? nl + 1 : end;
+        }
+        *_retval = ToNewCString(filtered);
+      } else {
+        *_retval = ToNewCString(visitor->Headers());
+      }
+    }
 
     NS_RELEASE(visitor);
     return rv;
+  }
+
+  /* RetroZilla (blob:): non-HTTP channels expose content-type/length. */
+  nsCOMPtr<nsIChannel> curChannel(do_QueryInterface(mReadRequest));
+  if (!curChannel) {
+    curChannel = mChannel;
+  }
+  nsCOMPtr<nsIBlobChannel> blobChannel(do_QueryInterface(curChannel));
+  if (blobChannel && !mDenyResponseDataAccess) {
+    nsCString headers;
+    nsCAutoString ct, cl;
+    blobChannel->GetHeader(NS_LITERAL_CSTRING("Content-Type"), ct);
+    blobChannel->GetHeader(NS_LITERAL_CSTRING("Content-Length"), cl);
+    if (!ct.IsEmpty()) {
+      headers.Append("Content-Type: ");
+      headers.Append(ct);
+      headers.Append('\n');
+    }
+    if (!cl.IsEmpty()) {
+      headers.Append("Content-Length: ");
+      headers.Append(cl);
+      headers.Append('\n');
+    }
+    *_retval = ToNewCString(headers);
   }
 
   return NS_OK;
@@ -784,7 +1028,33 @@ nsXMLHttpRequest::GetResponseHeader(const nsACString& header,
   nsCOMPtr<nsIHttpChannel> httpChannel = GetCurrentHttpChannel();
 
   if (!mDenyResponseDataAccess && httpChannel) {
+    /* RetroZilla (CORS): cross-origin readers only see safelisted and
+       explicitly exposed response headers. */
+    if (mCrossOrigin && !mCORSDenied &&
+        !nsXMLHttpRequest_CORSHeaderExposed(header, mExposedHeaders)) {
+      _retval.SetIsVoid(PR_TRUE);
+      return NS_OK;
+    }
     rv = httpChannel->GetResponseHeader(header, _retval);
+  } else if (!mDenyResponseDataAccess) {
+    /* RetroZilla (blob:): non-HTTP channel headers. */
+    nsCOMPtr<nsIChannel> curChannel(do_QueryInterface(mReadRequest));
+    if (!curChannel) {
+      curChannel = mChannel;
+    }
+    nsCOMPtr<nsIBlobChannel> blobChannel(do_QueryInterface(curChannel));
+    if (blobChannel) {
+      if (mCrossOrigin && !mCORSDenied &&
+          !nsXMLHttpRequest_CORSHeaderExposed(header, mExposedHeaders)) {
+        _retval.SetIsVoid(PR_TRUE);
+        return NS_OK;
+      }
+      blobChannel->GetHeader(header, _retval);
+      if (_retval.IsEmpty()) {
+        _retval.SetIsVoid(PR_TRUE);
+      }
+      rv = NS_OK;
+    }
   }
 
   if (rv == NS_ERROR_NOT_AVAILABLE) {
@@ -934,11 +1204,19 @@ nsXMLHttpRequest::ClearEventListeners()
   for (i = 0, i_end = mErrorEventListeners.Length(); i < i_end; ++i)
     delete mErrorEventListeners[i];
   mErrorEventListeners.Clear();
+  for (i = 0, i_end = mTimeoutEventListeners.Length(); i < i_end; ++i)
+    delete mTimeoutEventListeners[i];
+  mTimeoutEventListeners.Clear();
+  for (i = 0, i_end = mAbortEventListeners.Length(); i < i_end; ++i)
+    delete mAbortEventListeners[i];
+  mAbortEventListeners.Clear();
 
   mOnLoadListener.Set(nsnull, this);
   mOnErrorListener.Set(nsnull, this);
   mOnReadystatechangeListener.Set(nsnull, this);
   mOnProgressListener.Set(nsnull, this);
+  mOnTimeoutListener.Set(nsnull, this);
+  mOnAbortListener.Set(nsnull, this);
 }
 
 already_AddRefed<nsIHttpChannel>
@@ -1075,7 +1353,21 @@ nsXMLHttpRequest::OpenRequest(const nsACString& method,
                      loadFlags);
   if (NS_FAILED(rv)) return rv;
 
+  /* RetroZilla (CORS): give the channel our principal so nsHttpChannel
+     can attach an Origin header to cross-origin requests. */
+  if (mPrincipal) {
+    mChannel->SetOwner(mPrincipal);
+  }
+
   mDenyResponseDataAccess = PR_FALSE;
+  mCrossOrigin = PR_FALSE;
+  mCORSDenied = PR_FALSE;
+  mTimedOut = PR_FALSE;
+  mRequestFailed = PR_FALSE;
+  mCORSPreflight = PR_FALSE;
+  mExposedHeaders.Truncate();
+  mPreflightChannel = nsnull;
+  mPendingBody = nsnull;
 
   //mChannel->SetAuthTriedWithPrehost(authp);
 
@@ -1124,11 +1416,46 @@ nsXMLHttpRequest::Open(const nsACString& method, const nsACString& url)
              do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID, &rv);
     if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
 
-    rv = secMan->CheckConnect(cx, targetURI, "XMLHttpRequest","open");
-    if (NS_FAILED(rv))
+    /* RetroZilla (CORS): with CORS enabled, cross-origin http(s) and
+       blob: requests are allowed through open(); the response-side
+       Access-Control-Allow-* check in OnStartRequest enforces access.
+       We must not call CheckConnect() in that case: its failure path
+       leaves a pending JS exception on the context which would make
+       open() throw even though we deliberately let the request through.
+       Other schemes keep the old strict behavior. */
+    PRBool corsBypass = PR_FALSE;
     {
-      // Security check failed.
-      return NS_OK;
+      nsCAutoString scheme;
+      targetURI->GetScheme(scheme);
+      PRBool corsEnabled = PR_TRUE;
+      nsCOMPtr<nsIPrefBranch> prefs =
+        do_GetService(NS_PREFSERVICE_CONTRACTID, &rv);
+      if (prefs) {
+        prefs->GetBoolPref("dom.xhr.cors.enabled", &corsEnabled);
+      }
+      if (corsEnabled &&
+          (scheme.EqualsLiteral("http") || scheme.EqualsLiteral("https") ||
+           scheme.EqualsLiteral("blob"))) {
+        nsCOMPtr<nsIPrincipal> subjectPrincipal;
+        secMan->GetSubjectPrincipal(getter_AddRefs(subjectPrincipal));
+        if (subjectPrincipal) {
+          nsCOMPtr<nsIURI> subjectURI;
+          subjectPrincipal->GetURI(getter_AddRefs(subjectURI));
+          if (subjectURI &&
+              NS_FAILED(secMan->CheckSameOriginURI(subjectURI, targetURI))) {
+            corsBypass = PR_TRUE;
+          }
+        }
+      }
+    }
+
+    if (!corsBypass) {
+      rv = secMan->CheckConnect(cx, targetURI, "XMLHttpRequest","open");
+      if (NS_FAILED(rv))
+      {
+        // Security check failed.
+        return NS_OK;
+      }
     }
 
     // Find out if UniversalBrowserRead privileges are enabled
@@ -1168,6 +1495,7 @@ nsXMLHttpRequest::Open(const nsACString& method, const nsACString& url)
         }
       }
     }
+
   }
 
   return OpenRequest(method, url, async, user, password);
@@ -1302,7 +1630,8 @@ nsXMLHttpRequest::OnDataAvailable(nsIRequest *request, nsISupports *ctxt, nsIInp
   NS_ABORT_IF_FALSE(mContext.get() == ctxt,"start context different from OnDataAvailable context");
 
   PRUint32 totalRead;
-  return inStr->ReadSegments(nsXMLHttpRequest::StreamReaderFunc, (void*)this, count, &totalRead);
+  nsresult rv2 = inStr->ReadSegments(nsXMLHttpRequest::StreamReaderFunc, (void*)this, count, &totalRead);
+  return rv2;
 }
 
 PRBool
@@ -1342,6 +1671,25 @@ nsXMLHttpRequest::OnStartRequest(nsIRequest *request, nsISupports *ctxt)
   NS_ENSURE_TRUE(channel, NS_ERROR_UNEXPECTED);
 
   channel->SetOwner(mPrincipal);
+
+  /* RetroZilla (CORS): enforce the response-side check for cross-origin
+     requests.  On failure the channel is cancelled (OnStopRequest then
+     reports an error) and no response data is exposed. */
+  if (mCrossOrigin && !(mState & XML_HTTP_REQUEST_XSITEENABLED)) {
+    PRBool passed = PR_FALSE;
+    CheckCORSResponse(channel, PR_FALSE, &passed);
+    if (!passed) {
+      mCORSDenied = PR_TRUE;
+      mDenyResponseDataAccess = PR_TRUE;
+      request->Cancel(NS_ERROR_DOM_BAD_URI);
+      return NS_OK;
+    }
+    nsCAutoString aceh;
+    GetCORSResponseHeader(channel,
+                          NS_LITERAL_CSTRING("Access-Control-Expose-Headers"),
+                          aceh);
+    mExposedHeaders = aceh;
+  }
 
   mReadRequest = request;
   mContext = ctxt;
@@ -1446,6 +1794,38 @@ nsXMLHttpRequest::OnStartRequest(nsIRequest *request, nsISupports *ctxt)
 NS_IMETHODIMP
 nsXMLHttpRequest::OnStopRequest(nsIRequest *request, nsISupports *ctxt, nsresult status)
 {
+  /* RetroZilla (CORS): completion of the OPTIONS preflight. */
+  if (mCORSPreflight && IsSameOrBaseChannel(request, mPreflightChannel)) {
+    mCORSPreflight = PR_FALSE;
+    nsCOMPtr<nsIChannel> pchannel(do_QueryInterface(request));
+    mPreflightChannel = nsnull;
+
+    PRBool passed = PR_FALSE;
+    if (NS_SUCCEEDED(status) && pchannel) {
+      nsCOMPtr<nsIHttpChannel> hc(do_QueryInterface(pchannel));
+      if (hc) {
+        PRUint32 pstatus = 0;
+        if (NS_SUCCEEDED(hc->GetResponseStatus(&pstatus)) &&
+            pstatus >= 200 && pstatus < 300) {
+          CheckCORSResponse(pchannel, PR_TRUE, &passed);
+        }
+      }
+    }
+
+    if (passed) {
+      nsCOMPtr<nsIVariant> body = mPendingBody;
+      mPendingBody = nsnull;
+      return SendInternal(body);
+    }
+
+    /* Preflight failed: report a network-style error, expose nothing. */
+    mDenyResponseDataAccess = PR_TRUE;
+    mCORSDenied = PR_TRUE;
+    Error(nsnull);
+    mChannel = nsnull;
+    return NS_OK;
+  }
+
   if (!IsSameOrBaseChannel(request, mChannel)) {
     return NS_OK;
   }
@@ -1453,6 +1833,8 @@ nsXMLHttpRequest::OnStopRequest(nsIRequest *request, nsISupports *ctxt, nsresult
   // Don't do anything if we have been aborted
   if (mState & XML_HTTP_REQUEST_UNINITIALIZED)
     return NS_OK;
+
+  CancelTimeoutTimer();
 
   nsresult rv = NS_OK;
 
@@ -1487,13 +1869,20 @@ nsXMLHttpRequest::OnStopRequest(nsIRequest *request, nsISupports *ctxt, nsresult
   if (NS_FAILED(status)) {
     // This can happen if the server is unreachable. Other possible
     // reasons are that the user leaves the page or hits the ESC key.
-    Error(nsnull);
+    if (mTimedOut) {
+      /* RetroZilla (XHR2): the timeout event was already dispatched by
+         the timer; do not fire an additional error event. */
+      mChannel = nsnull;
+    } else {
+      mRequestFailed = PR_TRUE;
+      Error(nsnull);
 
-    // By nulling out channel here we make it so that Send() can test
-    // for that and throw. Also calling the various status
-    // methods/members will not throw.
-    // This matches what IE does.
-    mChannel = nsnull;
+      // By nulling out channel here we make it so that Send() can test
+      // for that and throw. Also calling the various status
+      // methods/members will not throw.
+      // This matches what IE does.
+      mChannel = nsnull;
+    }
   } else if (!parser || parser->IsParserEnabled()) {
     // If we don't have a parser, we never attempted to parse the
     // incoming data, and we can proceed to call RequestCompleted().
@@ -1526,6 +1915,8 @@ nsresult
 nsXMLHttpRequest::RequestCompleted()
 {
   nsresult rv = NS_OK;
+
+  CancelTimeoutTimer();
 
   mState &= ~XML_HTTP_REQUEST_SYNCLOOPING;
 
@@ -1603,13 +1994,50 @@ nsXMLHttpRequest::Send(nsIVariant *aBody)
 
   if (httpChannel) {
     httpChannel->GetRequestMethod(method); // If GET, method name will be uppercase
+  } else {
+    /* Non-HTTP channels (blob:) are always simple GET-like reads. */
+    method.AssignLiteral("GET");
+  }
 
+  if (httpChannel) {
     if (mPrincipal && !IsSystemPrincipal(mPrincipal)) {
       nsCOMPtr<nsIURI> codebase;
       mPrincipal->GetURI(getter_AddRefs(codebase));
 
       httpChannel->SetReferrer(codebase);
     }
+  }
+
+  /* RetroZilla (CORS): decide whether the request is cross-origin and
+     whether it needs an OPTIONS preflight, then dispatch. */
+  nsCOMPtr<nsIURI> requestURI;
+  if (mChannel) {
+    mChannel->GetURI(getter_AddRefs(requestURI));
+  }
+  mCrossOrigin = IsCrossOriginURI(requestURI) &&
+                 !(mState & XML_HTTP_REQUEST_XSITEENABLED);
+  if (mCrossOrigin && (mState & XML_HTTP_REQUEST_ASYNC) &&
+      NeedsCORSPreflight(method)) {
+    return DoCORSPreflight(aBody);
+  }
+
+  return SendInternal(aBody);
+}
+
+/* RetroZilla (CORS / XHR Level 2): the actual request dispatch, used
+   both for plain sends and after a successful preflight. */
+nsresult
+nsXMLHttpRequest::SendInternal(nsIVariant *aBody)
+{
+  nsresult rv = CheckInnerWindowCorrectness();
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCAutoString method;
+  nsCOMPtr<nsIHttpChannel> httpChannel(do_QueryInterface(mChannel));
+  if (httpChannel) {
+    httpChannel->GetRequestMethod(method);
+  } else {
+    method.AssignLiteral("GET");
   }
 
   if (aBody && httpChannel && !method.EqualsLiteral("GET")) {
@@ -1840,6 +2268,9 @@ nsXMLHttpRequest::Send(nsIVariant *aBody)
     rv = nsDOMClassInfo::SetExternallyReferenced(this);
     if (NS_SUCCEEDED(rv))
       mState |= XML_HTTP_REQUEST_ROOTED;
+
+    /* RetroZilla (XHR2): arm the timeout timer for async requests. */
+    StartTimeoutTimer();
   }
 
   if (!mChannel) {
@@ -1953,6 +2384,603 @@ nsXMLHttpRequest::SetMultipart(PRBool aMultipart)
   return NS_OK;
 }
 
+////////////////////////////////////////////////////////////////////
+// RetroZilla: CORS + XMLHttpRequest Level 2 implementation
+////////////////////////////////////////////////////////////////////
+
+/* Build the "scheme://host[:port]" origin string for a URI. */
+static nsresult
+RZOriginFromURI(nsIURI* aURI, nsACString& aOrigin)
+{
+  aOrigin.Truncate();
+  nsresult rv;
+  nsCAutoString scheme, host;
+  PRInt32 port = -1;
+
+  rv = aURI->GetScheme(scheme);
+  NS_ENSURE_SUCCESS(rv, rv);
+  rv = aURI->GetHost(host);
+  if (NS_FAILED(rv) || host.IsEmpty()) {
+    aOrigin.AssignLiteral("null");
+    return NS_OK;
+  }
+  rv = aURI->GetPort(&port);
+  if (NS_FAILED(rv)) {
+    port = -1;
+  }
+
+  aOrigin = scheme;
+  aOrigin.Append("://");
+  aOrigin.Append(host);
+  if (port > 0 &&
+      !((scheme.EqualsLiteral("http") && port == 80) ||
+        (scheme.EqualsLiteral("https") && port == 443))) {
+    char portBuf[16];
+    PR_snprintf(portBuf, sizeof(portBuf), "%d", port);
+    aOrigin.AppendLiteral(":");
+    aOrigin.Append(portBuf);
+  }
+  return NS_OK;
+}
+
+PRBool
+nsXMLHttpRequest::IsCrossOriginURI(nsIURI* aURI)
+{
+  if (!aURI || !mPrincipal) {
+    return PR_FALSE;
+  }
+
+  nsCAutoString scheme;
+  if (NS_FAILED(aURI->GetScheme(scheme))) {
+    return PR_TRUE;
+  }
+
+  if (scheme.EqualsLiteral("blob")) {
+    /* blob: URLs carry their origin in the spec: blob:<origin>/<uuid>. */
+    nsCAutoString spec;
+    if (NS_FAILED(aURI->GetSpec(spec))) {
+      return PR_TRUE;
+    }
+    nsCAutoString embedded;
+    embedded = Substring(spec, 5); /* skip "blob:" */
+    nsCAutoString tmp;
+    tmp = embedded;
+    const char* slash = strrchr(tmp.get(), '/');
+    if (slash) {
+      embedded = Substring(embedded, 0, slash - tmp.get());
+    }
+    nsCAutoString origin;
+    if (NS_SUCCEEDED(GetRequestOrigin(origin))) {
+      return !origin.Equals(embedded);
+    }
+    return PR_TRUE;
+  }
+
+  nsCOMPtr<nsIURI> principalURI;
+  mPrincipal->GetURI(getter_AddRefs(principalURI));
+  if (!principalURI) {
+    return PR_TRUE;
+  }
+
+  nsCOMPtr<nsIScriptSecurityManager> secMan =
+    do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID);
+  if (!secMan) {
+    return PR_TRUE;
+  }
+  return NS_FAILED(secMan->CheckSameOriginURI(principalURI, aURI));
+}
+
+nsresult
+nsXMLHttpRequest::GetRequestOrigin(nsACString& aOrigin)
+{
+  aOrigin.Truncate();
+  if (!mPrincipal) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIURI> uri;
+  mPrincipal->GetURI(getter_AddRefs(uri));
+  if (!uri) {
+    return NS_ERROR_FAILURE;
+  }
+  return RZOriginFromURI(uri, aOrigin);
+}
+
+nsresult
+nsXMLHttpRequest::GetCORSResponseHeader(nsIChannel* aChannel,
+                                        const nsACString& aHeader,
+                                        nsACString& aValue)
+{
+  aValue.Truncate();
+
+  nsCOMPtr<nsIHttpChannel> httpChannel(do_QueryInterface(aChannel));
+  if (httpChannel) {
+    nsresult rv = httpChannel->GetResponseHeader(aHeader, aValue);
+    if (NS_FAILED(rv)) {
+      aValue.Truncate();
+    }
+    return NS_OK;
+  }
+
+  /* Non-HTTP channels (blob:) expose their headers through nsIBlobChannel. */
+  nsCOMPtr<nsIBlobChannel> blobChannel(do_QueryInterface(aChannel));
+  if (blobChannel) {
+    blobChannel->GetHeader(aHeader, aValue);
+  }
+  return NS_OK;
+}
+
+nsresult
+nsXMLHttpRequest::CheckCORSResponse(nsIChannel* aChannel, PRBool aIsPreflight,
+                                    PRBool* aPassed)
+{
+  *aPassed = PR_FALSE;
+
+  nsCAutoString acao;
+  GetCORSResponseHeader(aChannel,
+                        NS_LITERAL_CSTRING("Access-Control-Allow-Origin"),
+                        acao);
+  if (acao.IsEmpty()) {
+    return NS_OK;
+  }
+
+  nsCAutoString origin;
+  nsresult rv = GetRequestOrigin(origin);
+  if (NS_FAILED(rv)) {
+    return NS_OK;
+  }
+
+  if (acao.EqualsLiteral("*")) {
+    /* Strict rule: ACAO:* is never accepted together with credentials. */
+    if (mWithCredentials) {
+      return NS_OK;
+    }
+    *aPassed = PR_TRUE;
+  } else if (acao.Equals(origin)) {
+    if (mWithCredentials) {
+      nsCAutoString acac;
+      GetCORSResponseHeader(aChannel,
+          NS_LITERAL_CSTRING("Access-Control-Allow-Credentials"), acac);
+      if (!acac.EqualsLiteral("true")) {
+        return NS_OK;
+      }
+    }
+    *aPassed = PR_TRUE;
+  } else {
+    return NS_OK;
+  }
+
+  if (aIsPreflight) {
+    nsCAutoString acam;
+    GetCORSResponseHeader(aChannel,
+        NS_LITERAL_CSTRING("Access-Control-Allow-Methods"), acam);
+    if (!acam.EqualsLiteral("*") &&
+        !RZHeaderListContains(acam, mPreflightMethod)) {
+      *aPassed = PR_FALSE;
+      return NS_OK;
+    }
+
+    if (!mPreflightHeaders.IsEmpty()) {
+      nsCAutoString acah;
+      GetCORSResponseHeader(aChannel,
+          NS_LITERAL_CSTRING("Access-Control-Allow-Headers"), acah);
+      if (!acah.EqualsLiteral("*")) {
+        /* Every requested header must appear in ACAH. */
+        const char* p = mPreflightHeaders.BeginReading();
+        const char* end = mPreflightHeaders.EndReading();
+        while (p < end) {
+          const char* comma = p;
+          while (comma < end && *comma != ',') {
+            comma++;
+          }
+          nsCAutoString item;
+          item = Substring(p, comma);
+          PRInt32 b = 0, e = item.Length();
+          while (b < e && (item[b] == ' ' || item[b] == '\t')) b++;
+          while (e > b && (item[e-1] == ' ' || item[e-1] == '\t')) e--;
+          item = Substring(item, b, e - b);
+          if (!item.IsEmpty() && !RZHeaderListContains(acah, item)) {
+            *aPassed = PR_FALSE;
+            return NS_OK;
+          }
+          p = (comma < end) ? comma + 1 : end;
+        }
+      }
+    }
+  }
+
+  return NS_OK;
+}
+
+/* RetroZilla (CORS): CORS-simple request headers never trigger a
+   preflight on their own. */
+static PRBool
+RZSIsCORSSimpleRequestHeader(const nsACString& aName)
+{
+  return aName.LowerCaseEqualsASCII("accept") ||
+         aName.LowerCaseEqualsASCII("accept-language") ||
+         aName.LowerCaseEqualsASCII("content-language") ||
+         /* set by the browser, not by script */
+         aName.LowerCaseEqualsASCII("referer") ||
+         aName.LowerCaseEqualsASCII("origin") ||
+         aName.LowerCaseEqualsASCII("host") ||
+         aName.LowerCaseEqualsASCII("content-length") ||
+         aName.LowerCaseEqualsASCII("connection") ||
+         aName.LowerCaseEqualsASCII("user-agent") ||
+         aName.LowerCaseEqualsASCII("accept-encoding") ||
+         aName.LowerCaseEqualsASCII("accept-charset") ||
+         aName.LowerCaseEqualsASCII("keep-alive") ||
+         aName.LowerCaseEqualsASCII("te") ||
+         aName.LowerCaseEqualsASCII("proxy-connection") ||
+         aName.LowerCaseEqualsASCII("if-modified-since") ||
+         aName.LowerCaseEqualsASCII("if-none-match") ||
+         aName.LowerCaseEqualsASCII("cache-control") ||
+         aName.LowerCaseEqualsASCII("pragma");
+}
+
+static PRBool
+RZSIsCORSSimpleContentType(const nsACString& aValue)
+{
+  nsCAutoString lower(aValue);
+  RZLowerCaseASCII(lower);
+  return lower.Find("application/x-www-form-urlencoded") == 0 ||
+         lower.Find("multipart/form-data") == 0 ||
+         lower.Find("text/plain") == 0;
+}
+
+PRBool
+nsXMLHttpRequest::NeedsCORSPreflight(const nsACString& aMethod)
+{
+  mPreflightMethod = aMethod;
+  mPreflightHeaders.Truncate();
+
+  if (!aMethod.EqualsLiteral("GET") &&
+      !aMethod.EqualsLiteral("HEAD") &&
+      !aMethod.EqualsLiteral("POST")) {
+    return PR_TRUE;
+  }
+
+  nsCOMPtr<nsIHttpChannel> httpChannel(do_QueryInterface(mChannel));
+  if (!httpChannel) {
+    return PR_FALSE; /* non-HTTP channel: never preflight */
+  }
+
+  nsHeaderVisitor *visitor = nsnull;
+  NS_NEWXPCOM(visitor, nsHeaderVisitor);
+  if (!visitor) {
+    return PR_TRUE; /* fail safe: preflight */
+  }
+  NS_ADDREF(visitor);
+  nsresult rv = httpChannel->VisitRequestHeaders(visitor);
+  nsCString all;
+  if (NS_SUCCEEDED(rv)) {
+    all = visitor->Headers();
+  }
+  NS_RELEASE(visitor);
+  if (NS_FAILED(rv)) {
+    return PR_TRUE;
+  }
+
+  PRBool need = PR_FALSE;
+  const char* p = all.BeginReading();
+  const char* end = all.EndReading();
+  while (p < end) {
+    const char* nl = p;
+    while (nl < end && *nl != '\n') {
+      nl++;
+    }
+    nsCAutoString line(Substring(p, nl));
+    PRInt32 colon = line.FindChar(':');
+    if (colon > 0) {
+      nsCAutoString name;
+      nsCAutoString value;
+      name = Substring(line, 0, colon);
+      value = Substring(line, colon + 1);
+      RZLowerCaseASCII(name);
+      if (name.EqualsLiteral("content-type")) {
+        PRInt32 semi = value.FindChar(';');
+        if (semi > 0) {
+          value = Substring(value, 0, semi);
+        }
+        PRInt32 b = 0, e = value.Length();
+        while (b < e && (value[b] == ' ' || value[b] == '\t')) b++;
+        while (e > b && (value[e-1] == ' ' || value[e-1] == '\t')) e--;
+        value = Substring(value, b, e - b);
+        if (!RZSIsCORSSimpleContentType(value)) {
+          need = PR_TRUE;
+        }
+      } else if (!RZSIsCORSSimpleRequestHeader(name)) {
+        if (!mPreflightHeaders.IsEmpty()) {
+          mPreflightHeaders.AppendLiteral(", ");
+        }
+        mPreflightHeaders.Append(name);
+        need = PR_TRUE;
+      }
+    }
+    p = (nl < end) ? nl + 1 : end;
+  }
+
+  return need;
+}
+
+nsresult
+nsXMLHttpRequest::DoCORSPreflight(nsIVariant* aBody)
+{
+  nsresult rv;
+
+  mPendingBody = aBody;
+  mCORSPreflight = PR_TRUE;
+
+  nsCOMPtr<nsIURI> uri;
+  mChannel->GetURI(getter_AddRefs(uri));
+
+  nsCOMPtr<nsILoadGroup> loadGroup;
+  GetLoadGroup(getter_AddRefs(loadGroup));
+
+  rv = NS_NewChannel(getter_AddRefs(mPreflightChannel), uri, nsnull, loadGroup,
+                     nsnull, nsIRequest::LOAD_BACKGROUND);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (mPrincipal) {
+    mPreflightChannel->SetOwner(mPrincipal);
+  }
+
+  nsCOMPtr<nsIHttpChannel> httpChannel(do_QueryInterface(mPreflightChannel));
+  NS_ENSURE_TRUE(httpChannel, NS_ERROR_UNEXPECTED);
+
+  rv = httpChannel->SetRequestMethod(NS_LITERAL_CSTRING("OPTIONS"));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  rv = httpChannel->SetRequestHeader(
+         NS_LITERAL_CSTRING("Access-Control-Request-Method"),
+         mPreflightMethod, PR_FALSE);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (!mPreflightHeaders.IsEmpty()) {
+    rv = httpChannel->SetRequestHeader(
+           NS_LITERAL_CSTRING("Access-Control-Request-Headers"),
+           mPreflightHeaders, PR_FALSE);
+    NS_ENSURE_SUCCESS(rv, rv);
+  }
+
+  mPreflightChannel->SetNotificationCallbacks(this);
+
+  ChangeState(XML_HTTP_REQUEST_SENT);
+  rv = mPreflightChannel->AsyncOpen(this, nsnull);
+  if (NS_FAILED(rv)) {
+    mCORSPreflight = PR_FALSE;
+    mPreflightChannel = nsnull;
+    return rv;
+  }
+
+  return NS_OK;
+}
+
+void
+nsXMLHttpRequest::StartTimeoutTimer()
+{
+  CancelTimeoutTimer();
+
+  if (mTimeout == 0 || !(mState & XML_HTTP_REQUEST_ASYNC)) {
+    return;
+  }
+  if (!(mState & XML_HTTP_REQUEST_SENT)) {
+    return;
+  }
+
+  nsresult rv;
+  mTimeoutTimer = do_CreateInstance("@mozilla.org/timer;1", &rv);
+  if (NS_FAILED(rv) || !mTimeoutTimer) {
+    mTimeoutTimer = nsnull;
+    return;
+  }
+  mTimeoutTimer->InitWithCallback(this, mTimeout, nsITimer::TYPE_ONE_SHOT);
+}
+
+void
+nsXMLHttpRequest::CancelTimeoutTimer()
+{
+  if (mTimeoutTimer) {
+    mTimeoutTimer->Cancel();
+    mTimeoutTimer = nsnull;
+  }
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::Notify(nsITimer* aTimer)
+{
+  if (mTimedOut) {
+    return NS_OK;
+  }
+  if (mState & (XML_HTTP_REQUEST_UNINITIALIZED |
+                XML_HTTP_REQUEST_COMPLETED |
+                XML_HTTP_REQUEST_ABORTED)) {
+    return NS_OK;
+  }
+  if (!(mState & (XML_HTTP_REQUEST_SENT |
+                  XML_HTTP_REQUEST_LOADED |
+                  XML_HTTP_REQUEST_INTERACTIVE |
+                  XML_HTTP_REQUEST_STOPPED))) {
+    return NS_OK;
+  }
+
+  mTimedOut = PR_TRUE;
+  mDenyResponseDataAccess = PR_TRUE;
+
+  if (mReadRequest) {
+    mReadRequest->Cancel(NS_ERROR_NET_TIMEOUT);
+  }
+  if (mChannel) {
+    mChannel->Cancel(NS_ERROR_NET_TIMEOUT);
+  }
+  if (mPreflightChannel) {
+    mPreflightChannel->Cancel(NS_ERROR_NET_TIMEOUT);
+    mPreflightChannel = nsnull;
+    mCORSPreflight = PR_FALSE;
+  }
+
+  CancelTimeoutTimer();
+  FireTimeoutEvent();
+
+  return NS_OK;
+}
+
+void
+nsXMLHttpRequest::FireTimeoutEvent()
+{
+  /* We need to create the event before nulling out mDocument. */
+  nsEvent evt(PR_TRUE, NS_SCRIPT_ERROR);
+  nsCOMPtr<nsIDOMEvent> event;
+  if (mDocument && NS_SUCCEEDED(CreateEvent(&evt, getter_AddRefs(event)))) {
+    nsCOMPtr<nsIDOMEventListener> onTimeoutListener = mOnTimeoutListener.Get();
+    PRUint32 count = mTimeoutEventListeners.Length();
+    nsCOMArray<nsIDOMEventListener> listenersCopy(count);
+    for (PRUint32 i = 0; i < count; ++i)
+      listenersCopy.ReplaceObjectAt(nsCOMPtr<nsIDOMEventListener>(mTimeoutEventListeners[i]->Get()), i);
+
+    /* Dispatch ontimeout before broadcasting the COMPLETED state so
+       that the timeout handler wins over onreadystatechange. */
+    NotifyEventListeners(onTimeoutListener, &listenersCopy, event);
+    ChangeState(XML_HTTP_REQUEST_COMPLETED, PR_TRUE, PR_TRUE);
+  } else {
+    ChangeState(XML_HTTP_REQUEST_COMPLETED, PR_TRUE, PR_TRUE);
+  }
+
+  mDocument = nsnull;
+  mChannel = nsnull;
+}
+
+/* attribute AUTF8String responseType; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetResponseType(nsACString& aResponseType)
+{
+  aResponseType = mResponseType;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::SetResponseType(const nsACString& aResponseType)
+{
+  if (!(aResponseType.IsEmpty() ||
+        aResponseType.EqualsLiteral("text") ||
+        aResponseType.EqualsLiteral("arraybuffer") ||
+        aResponseType.EqualsLiteral("blob") ||
+        aResponseType.EqualsLiteral("document") ||
+        aResponseType.EqualsLiteral("json"))) {
+    return NS_ERROR_INVALID_ARG;
+  }
+  mResponseType = aResponseType;
+  return NS_OK;
+}
+
+/* readonly attribute nsIVariant response; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetResponse(nsIVariant** aResult)
+{
+  return GetResponseValue(aResult);
+}
+
+nsresult
+nsXMLHttpRequest::GetResponseValue(nsIVariant** aResult)
+{
+  NS_ENSURE_ARG_POINTER(aResult);
+  *aResult = nsnull;
+
+  nsresult rv;
+  nsCOMPtr<nsIVariant> variant = do_CreateInstance(NS_VARIANT_CONTRACTID, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+  nsCOMPtr<nsIWritableVariant> writable(do_QueryInterface(variant));
+  NS_ENSURE_TRUE(writable, NS_ERROR_FAILURE);
+
+  if (mDenyResponseDataAccess || mCORSDenied ||
+      !(mState & (XML_HTTP_REQUEST_COMPLETED |
+                  XML_HTTP_REQUEST_INTERACTIVE))) {
+    writable->SetAsEmpty();
+    NS_ADDREF(*aResult = variant);
+    return NS_OK;
+  }
+
+  if (mResponseType.IsEmpty() || mResponseType.EqualsLiteral("text")) {
+    nsAutoString text;
+    GetResponseText(text);
+    writable->SetAsAString(text);
+  } else if (mResponseType.EqualsLiteral("document")) {
+    if (mDocument) {
+      writable->SetAsInterface(NS_GET_IID(nsIDOMDocument), mDocument);
+    } else {
+      writable->SetAsEmpty();
+    }
+  } else if (mResponseType.EqualsLiteral("json") ||
+             mResponseType.EqualsLiteral("blob")) {
+    /* RetroZilla: this engine's XPConnect cannot pass arbitrary JS
+       objects (parsed JSON, Blob) through nsIVariant to content pages,
+       so the native response carries the response text and the
+       JS-level XMLHttpRequest wrapper (nsDOMBlob.cpp) upgrades it to a
+       parsed object / Blob based on responseType. */
+    nsAutoString text;
+    GetResponseText(text);
+    writable->SetAsAString(text);
+  } else {
+    /* arraybuffer is not supported by this engine: empty response */
+    writable->SetAsEmpty();
+  }
+
+  NS_ADDREF(*aResult = variant);
+  return NS_OK;
+}
+
+/* attribute unsigned long timeout; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetTimeout(PRUint32* aTimeout)
+{
+  NS_ENSURE_ARG_POINTER(aTimeout);
+  *aTimeout = mTimeout;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::SetTimeout(PRUint32 aTimeout)
+{
+  if (mState & (XML_HTTP_REQUEST_SENT | XML_HTTP_REQUEST_LOADED |
+                XML_HTTP_REQUEST_INTERACTIVE | XML_HTTP_REQUEST_STOPPED |
+                XML_HTTP_REQUEST_COMPLETED)) {
+    return NS_ERROR_FAILURE;
+  }
+  mTimeout = aTimeout;
+  return NS_OK;
+}
+
+/* attribute boolean withCredentials; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetWithCredentials(PRBool* aWithCredentials)
+{
+  NS_ENSURE_ARG_POINTER(aWithCredentials);
+  *aWithCredentials = mWithCredentials;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequest::SetWithCredentials(PRBool aWithCredentials)
+{
+  if (mState & (XML_HTTP_REQUEST_SENT | XML_HTTP_REQUEST_LOADED |
+                XML_HTTP_REQUEST_INTERACTIVE | XML_HTTP_REQUEST_STOPPED |
+                XML_HTTP_REQUEST_COMPLETED)) {
+    return NS_ERROR_FAILURE;
+  }
+  mWithCredentials = aWithCredentials;
+  return NS_OK;
+}
+
+/* readonly attribute nsIDOMEventTarget upload; */
+NS_IMETHODIMP
+nsXMLHttpRequest::GetUpload(nsIDOMEventTarget** aUpload)
+{
+  NS_ENSURE_ARG_POINTER(aUpload);
+  /* RetroZilla: the XHR object itself is the upload event target; this
+     keeps the wrapper a known class (a bare nsXMLHttpRequestUpload would
+     be an "UnnamedClass" to XPConnect). */
+  return CallQueryInterface(this, aUpload);
+}
+
 
 // nsIDOMEventListener
 nsresult
@@ -2012,7 +3040,7 @@ nsXMLHttpRequest::Error(nsIDOMEvent* aEvent)
 {
   // We need to create the event before nulling out mDocument
   nsCOMPtr<nsIDOMEvent> event(do_QueryInterface(aEvent));
-  // There is no NS_PAGE_ERROR event but NS_SCRIPT_ERROR should be ok.
+  // There is no NS_SCRIPT_ERROR event but NS_SCRIPT_ERROR should be ok.
   nsEvent evt(PR_TRUE, NS_SCRIPT_ERROR);
   if (!event) {
     CreateEvent(&evt, getter_AddRefs(event));
@@ -2096,7 +3124,10 @@ nsXMLHttpRequest::OnChannelRedirect(nsIChannel *aOldChannel,
 {
   NS_PRECONDITION(aNewChannel, "Redirect without a channel?");
 
-  if (!(mState & XML_HTTP_REQUEST_XSITEENABLED)) {
+  /* RetroZilla (CORS): cross-origin (CORS-mode) requests may follow
+     redirects; access is decided by the final response's
+     Access-Control-Allow-* headers. */
+  if (!(mState & XML_HTTP_REQUEST_XSITEENABLED) && !mCrossOrigin) {
     nsresult rv = NS_ERROR_FAILURE;
 
     nsCOMPtr<nsIURI> oldURI;
@@ -2307,5 +3338,66 @@ NS_IMETHODIMP nsXMLHttpProgressEvent::GetTotalSize(PRUint32 *aTotalSize)
 {
   // XXX can we change the iface?
   LL_L2UI(*aTotalSize, mMaxProgress);
+  return NS_OK;
+}
+
+////////////////////////////////////////////////////////////////////
+// nsXMLHttpRequestUpload (XHR Level 2 upload event target)
+////////////////////////////////////////////////////////////////////
+
+static PRInt32
+RZUploadEventIndex(const nsAString& aType)
+{
+  if (aType.EqualsLiteral("loadstart")) return 0;
+  if (aType.EqualsLiteral("progress"))  return 1;
+  if (aType.EqualsLiteral("load"))      return 2;
+  if (aType.EqualsLiteral("error"))     return 3;
+  if (aType.EqualsLiteral("abort"))     return 4;
+  if (aType.EqualsLiteral("timeout"))   return 5;
+  if (aType.EqualsLiteral("loadend"))   return 6;
+  return 7;
+}
+
+nsXMLHttpRequestUpload::nsXMLHttpRequestUpload()
+{
+}
+
+nsXMLHttpRequestUpload::~nsXMLHttpRequestUpload()
+{
+}
+
+NS_IMPL_ISUPPORTS1(nsXMLHttpRequestUpload, nsIDOMEventTarget)
+
+NS_IMETHODIMP
+nsXMLHttpRequestUpload::AddEventListener(const nsAString& aType,
+                                         nsIDOMEventListener* aListener,
+                                         PRBool aUseCapture)
+{
+  NS_ENSURE_ARG(aListener);
+  mListeners[RZUploadEventIndex(aType)].AppendObject(aListener);
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequestUpload::RemoveEventListener(const nsAString& aType,
+                                            nsIDOMEventListener* aListener,
+                                            PRBool aUseCapture)
+{
+  NS_ENSURE_ARG(aListener);
+  nsCOMArray<nsIDOMEventListener>& arr = mListeners[RZUploadEventIndex(aType)];
+  for (PRInt32 i = arr.Count() - 1; i >= 0; --i) {
+    if (arr.ObjectAt(i) == aListener) {
+      arr.RemoveObjectAt(i);
+      break;
+    }
+  }
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+nsXMLHttpRequestUpload::DispatchEvent(nsIDOMEvent* aEvt, PRBool* aRetval)
+{
+  NS_ENSURE_ARG_POINTER(aRetval);
+  *aRetval = PR_FALSE;
   return NS_OK;
 }
