@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS background shorthand: slash size, multi-layer commas, 4-value position</title>
+<style>
+  body { margin: 8px; font-family: sans-serif; }
+  #slash-box {
+    width: 120px;
+    height: 60px;
+    background: url(test-image.gif) center / cover no-repeat;
+  }
+  #multi-box {
+    width: 100px;
+    height: 100px;
+    background: url(test-image.gif) top left no-repeat,
+                url(rz-gif-chunked-destroy.gif) bottom right repeat,
+                #336699;
+  }
+  #pos-box {
+    width: 80px;
+    height: 40px;
+    background: url(test-image.gif) right 10px bottom 20px no-repeat;
+  }
+</style>
+</head>
+<body>
+<div id="slash-box"></div>
+<div id="multi-box"></div>
+<div id="pos-box"></div>
+<div id="dyn"></div>
+<div id="dyn2"></div>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  try {
+    var dyn = document.getElementById("dyn");
+    var dyn2 = document.getElementById("dyn2");
+    function cs(el, prop) {
+      return window.getComputedStyle(el, null).getPropertyValue(prop);
+    }
+
+    /* 1. background shorthand with '/ <background-size>' */
+    dyn.style.background = "";
+    dyn.style.background = "url(test-image.gif) center / cover no-repeat";
+    assert("bg-slash-size-parse",
+           dyn.style.backgroundSize === "cover",
+           "shorthand parsed, backgroundSize = '" + dyn.style.backgroundSize + "'");
+    assert("bg-slash-size-computed",
+           cs(dyn, "background-size") === "cover" &&
+           cs(dyn, "background-repeat") === "no-repeat" &&
+           cs(dyn, "background-image").indexOf("test-image.gif") !== -1,
+           "computed size=" + cs(dyn, "background-size") +
+           " repeat=" + cs(dyn, "background-repeat") +
+           " image=" + cs(dyn, "background-image"));
+    var slashRect = document.getElementById("slash-box").getBoundingClientRect();
+    assert("bg-slash-size-paint",
+           Math.round(slashRect.width) === 120 && Math.round(slashRect.height) === 60 &&
+           cs(document.getElementById("slash-box"), "background-size") === "cover",
+           "slash-box painted with cover sizing (" +
+           Math.round(slashRect.width) + "x" + Math.round(slashRect.height) + ") size=" +
+           cs(document.getElementById("slash-box"), "background-size"));
+
+    /* 1b. background-origin / background-clip keywords in the shorthand */
+    dyn.style.background = "";
+    dyn.style.background = "url(test-image.gif) padding-box content-box";
+    assert("bg-slash-size-origin-clip",
+           cs(dyn, "background-origin") === "padding-box" &&
+           cs(dyn, "background-clip") === "content-box",
+           "origin=" + cs(dyn, "background-origin") +
+           " clip=" + cs(dyn, "background-clip"));
+
+    /* 2. comma-separated multi-layer background shorthand */
+    dyn.style.background = "";
+    dyn.style.background = "url(test-image.gif) no-repeat, url(rz-gif-chunked-destroy.gif) repeat, #ff0000";
+    var img = dyn.style.backgroundImage;
+    assert("bg-multilayer-parse",
+           img.indexOf("test-image.gif") !== -1 &&
+           img.indexOf("rz-gif-chunked-destroy.gif") !== -1 &&
+           img.indexOf(",") !== -1,
+           "two layers parsed (" + img + ")");
+    assert("bg-multilayer-order",
+           cs(dyn, "background-image").indexOf("test-image.gif") !== -1 &&
+           cs(dyn, "background-repeat") === "no-repeat",
+           "top layer first: computed image=" + cs(dyn, "background-image") +
+           " repeat=" + cs(dyn, "background-repeat"));
+    assert("bg-multilayer-color",
+           cs(dyn, "background-color") === "rgb(255, 0, 0)",
+           "bottom-layer color computed (" + cs(dyn, "background-color") + ")");
+    var multiRect = document.getElementById("multi-box").getBoundingClientRect();
+    assert("bg-multilayer-paint",
+           Math.round(multiRect.width) === 100 && Math.round(multiRect.height) === 100 &&
+           cs(document.getElementById("multi-box"), "background-color") === "rgb(51, 102, 153)",
+           "multi-box painted top-to-bottom (" +
+           Math.round(multiRect.width) + "x" + Math.round(multiRect.height) + ") color=" +
+           cs(document.getElementById("multi-box"), "background-color"));
+    dyn2.style.background = "";
+    dyn2.style.background = "#ff0000, url(test-image.gif)";
+    assert("bg-multilayer-color-first-invalid",
+           dyn2.style.backgroundImage === "" ||
+           dyn2.style.backgroundImage === "none",
+           "color in a non-final layer rejected (" + dyn2.style.backgroundImage + ")");
+
+    /* 3. 3- and 4-value background-position edge offsets */
+    dyn.style.backgroundPosition = "";
+    dyn.style.backgroundPosition = "right 10px bottom 20px";
+    assert("bg-4val-pos-4",
+           dyn.style.backgroundPosition === "right 10px bottom 20px",
+           "4-value round trip (" + dyn.style.backgroundPosition + ")");
+    dyn.style.backgroundPosition = "";
+    dyn.style.backgroundPosition = "left 5px top";
+    assert("bg-4val-pos-3",
+           dyn.style.backgroundPosition === "left 5px top",
+           "3-value round trip (" + dyn.style.backgroundPosition + ")");
+    dyn.style.background = "";
+    dyn.style.background = "url(test-image.gif) right 10px bottom 20px no-repeat";
+    assert("bg-4val-pos-shorthand",
+           dyn.style.backgroundPosition === "right 10px bottom 20px" &&
+           dyn.style.backgroundRepeat === "no-repeat",
+           "shorthand 4-value position (" + dyn.style.backgroundPosition + ")");
+    dyn.style.backgroundPosition = "";
+    dyn.style.backgroundPosition = "center";
+    assert("bg-4val-pos-legacy",
+           dyn.style.backgroundPosition === "center center",
+           "legacy keyword still works (" + dyn.style.backgroundPosition + ")");
+    var posRect = document.getElementById("pos-box").getBoundingClientRect();
+    assert("bg-4val-pos-paint",
+           Math.round(posRect.width) === 80 && Math.round(posRect.height) === 40 &&
+           cs(document.getElementById("pos-box"), "background-repeat") === "no-repeat",
+           "pos-box painted with edge offsets (" +
+           Math.round(posRect.width) + "x" + Math.round(posRect.height) + ") repeat=" +
+           cs(document.getElementById("pos-box"), "background-repeat"));
+  } catch (e) {
+    assert("exception", false, "Unexpected exception: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

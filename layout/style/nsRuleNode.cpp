@@ -3243,6 +3243,67 @@ nsRuleNode::ComputeColorData(nsStyleStruct* aStartStruct,
   return color;
 }
 
+/* RetroZilla: if aValue is a tagged multi-layer array (item 0 is the
+   string "layer-list"), return the number of layers, else 0. */
+static PRInt32
+RZBackgroundLayerCount(const nsCSSValue& aValue)
+{
+  if (eCSSUnit_Array == aValue.GetUnit()) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    if (arr && arr->Count() >= 2 && eCSSUnit_String == arr->Item(0).GetUnit()) {
+      nsAutoString tag;
+      arr->Item(0).GetStringValue(tag);
+      if (tag.EqualsLiteral("layer-list")) {
+        return (PRInt32)arr->Count() - 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* RetroZilla: true when aValue is a tagged "layer-list" array (as opposed
+   to a gradient function array, whose item 0 is the function name). */
+static PRBool
+RZIsTaggedLayerList(const nsCSSValue& aValue)
+{
+  return RZBackgroundLayerCount(aValue) > 0;
+}
+
+/* RetroZilla: per-layer value: item (aLayerIndex+1) of a tagged layer-list
+   array, or the (single) value itself when it is not a layer list. */
+static const nsCSSValue&
+RZBackgroundLayerValue(const nsCSSValue& aValue, PRInt32 aLayerIndex)
+{
+  if (eCSSUnit_Array == aValue.GetUnit()) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    if (arr && arr->Count() >= 2 && eCSSUnit_String == arr->Item(0).GetUnit()) {
+      nsAutoString tag;
+      arr->Item(0).GetStringValue(tag);
+      if (tag.EqualsLiteral("layer-list")) {
+        PRUint16 idx = (PRUint16)(aLayerIndex + 1);
+        if (idx < arr->Count()) {
+          return arr->Item(idx);
+        }
+      }
+    }
+  }
+  return aValue;
+}
+
+/* RetroZilla: true when aValue is a 3/4-value edge-offset position axis:
+   Array { Enumerated(0 or 100), offset }. */
+static PRBool
+RZIsEdgeOffsetPosition(const nsCSSValue& aValue)
+{
+  if (eCSSUnit_Array == aValue.GetUnit()) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    if (arr && 2 == arr->Count() && eCSSUnit_Enumerated == arr->Item(0).GetUnit()) {
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
 const nsStyleStruct*
 nsRuleNode::ComputeBackgroundData(nsStyleStruct* aStartStruct,
                                   const nsRuleDataStruct& aData, 
@@ -3499,6 +3560,243 @@ nsRuleNode::ComputeBackgroundData(nsStyleStruct* aStartStruct,
     bg->mBackgroundYPosition = parentBG->mBackgroundYPosition;
     bg->mBackgroundFlags &= ~(NS_STYLE_BG_Y_POSITION_LENGTH | NS_STYLE_BG_Y_POSITION_PERCENT);
     bg->mBackgroundFlags |= (parentFlags & (NS_STYLE_BG_Y_POSITION_LENGTH | NS_STYLE_BG_Y_POSITION_PERCENT));
+  }
+
+  /* RetroZilla: multi-layer backgrounds (comma-separated shorthand values
+     are stored as tagged "layer-list" arrays) and 3/4-value edge-offset
+     positions are stored as an array of nsStyleBackgroundLayer.  Layer 0
+     (top-most) is mirrored into the classic members so existing consumers
+     keep working; the painter renders mLayers bottom-to-top. */
+  {
+    PRInt32 nLayers = RZBackgroundLayerCount(colorData.mBackImage);
+    PRInt32 nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackSize);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackRepeat);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackAttachment);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackOrigin);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackClip);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackPositionX);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackPositionY);
+    if (nTmp > nLayers) nLayers = nTmp;
+    nTmp = RZBackgroundLayerCount(colorData.mBackColor);
+    if (nTmp > nLayers) nLayers = nTmp;
+    PRBool edgePos = RZIsEdgeOffsetPosition(colorData.mBackPositionX) ||
+                     RZIsEdgeOffsetPosition(colorData.mBackPositionY);
+
+    if (nLayers > 0 || edgePos) {
+      PRInt32 numLayers = nLayers > 0 ? nLayers : 1;
+      nsStyleBackgroundLayer** layers = new nsStyleBackgroundLayer*[numLayers];
+      if (! layers) {
+        bg->Destroy(mPresContext);
+        return nsnull;
+      }
+      PRInt32 li;
+      for (li = 0; li < numLayers; li++) {
+        layers[li] = nsnull;
+      }
+      PRBool layersOk = PR_TRUE;
+      for (li = 0; li < numLayers && layersOk; li++) {
+        nsStyleBackgroundLayer* layer = new nsStyleBackgroundLayer();
+        if (! layer) {
+          layersOk = PR_FALSE;
+          break;
+        }
+        layers[li] = layer;
+
+        const nsCSSValue& img = RZBackgroundLayerValue(colorData.mBackImage, li);
+        const nsCSSValue& size = RZBackgroundLayerValue(colorData.mBackSize, li);
+        const nsCSSValue& rep = RZBackgroundLayerValue(colorData.mBackRepeat, li);
+        const nsCSSValue& att = RZBackgroundLayerValue(colorData.mBackAttachment, li);
+        const nsCSSValue& org = RZBackgroundLayerValue(colorData.mBackOrigin, li);
+        const nsCSSValue& clip = RZBackgroundLayerValue(colorData.mBackClip, li);
+        const nsCSSValue& px = RZBackgroundLayerValue(colorData.mBackPositionX, li);
+        const nsCSSValue& py = RZBackgroundLayerValue(colorData.mBackPositionY, li);
+
+        if (eCSSUnit_Image == img.GetUnit()) {
+          layer->mImage = img.GetImageValue();
+        }
+        else if (eCSSUnit_URL == img.GetUnit()) {
+          /* layer-list array items do not get the compressed-data-block
+             URL->Image conversion, so start the load here */
+          nsCSSValue imgCopy = img;
+          imgCopy.StartImageLoad(mPresContext->GetDocument(), PR_TRUE);
+          layer->mImage = imgCopy.GetImageValue();
+        }
+        else if (eCSSUnit_Array == img.GetUnit() &&
+                 ! RZIsTaggedLayerList(img)) {
+          layer->mGradient = img; // gradient function array
+        }
+
+        if (eCSSUnit_Null != size.GetUnit()) {
+          layer->mSize = size;
+        }
+
+        if (eCSSUnit_Enumerated == rep.GetUnit()) {
+          layer->mRepeat = (PRUint8)rep.GetIntValue();
+        }
+        if (eCSSUnit_Enumerated == att.GetUnit()) {
+          layer->mAttachment = (PRUint8)att.GetIntValue();
+        }
+        if (eCSSUnit_Enumerated == org.GetUnit()) {
+          layer->mOrigin = (PRUint8)org.GetIntValue();
+        }
+        else if (eCSSUnit_Initial == org.GetUnit()) {
+          layer->mOrigin = NS_STYLE_BG_ORIGIN_PADDING;
+        }
+        if (eCSSUnit_Enumerated == clip.GetUnit()) {
+          layer->mClip = (PRUint8)clip.GetIntValue();
+        }
+        else if (eCSSUnit_Initial == clip.GetUnit()) {
+          layer->mClip = NS_STYLE_BG_CLIP_BORDER;
+        }
+
+        /* x axis position */
+        if (RZIsEdgeOffsetPosition(px)) {
+          nsCSSValue::Array* arr = px.GetArrayValue();
+          layer->mPosXMode = 2;
+          layer->mPosXEdge = arr->Item(0).GetIntValue() ? 1 : 0;
+          layer->mPosX.mCoord = CalcLength(arr->Item(1), nsnull, aContext,
+                                           mPresContext, inherited);
+        }
+        else if (eCSSUnit_Percent == px.GetUnit()) {
+          layer->mPosXMode = 0;
+          layer->mPosX.mFloat = px.GetPercentValue();
+        }
+        else if (px.IsLengthUnit()) {
+          layer->mPosXMode = 1;
+          layer->mPosX.mCoord = CalcLength(px, nsnull, aContext,
+                                           mPresContext, inherited);
+        }
+        else if (eCSSUnit_Enumerated == px.GetUnit()) {
+          layer->mPosXMode = 0;
+          layer->mPosX.mFloat = (float)px.GetIntValue() / 100.0f;
+        }
+        else if (eCSSUnit_Inherit == px.GetUnit()) {
+          inherited = PR_TRUE;
+          if (parentBG->mLayers && parentBG->mLayerCount == (PRUint32)numLayers) {
+            layer->mPosXMode = parentBG->mLayers[0]->mPosXMode;
+            layer->mPosXEdge = parentBG->mLayers[0]->mPosXEdge;
+            layer->mPosX = parentBG->mLayers[0]->mPosX;
+          }
+          else {
+            layer->mPosXMode = (parentFlags & NS_STYLE_BG_X_POSITION_LENGTH) ? 1 : 0;
+            if (parentFlags & NS_STYLE_BG_X_POSITION_LENGTH) {
+              layer->mPosX.mCoord = parentBG->mBackgroundXPosition.mCoord;
+            }
+            else {
+              layer->mPosX.mFloat = parentBG->mBackgroundXPosition.mFloat;
+            }
+          }
+        }
+
+        /* y axis position */
+        if (RZIsEdgeOffsetPosition(py)) {
+          nsCSSValue::Array* arr = py.GetArrayValue();
+          layer->mPosYMode = 2;
+          layer->mPosYEdge = arr->Item(0).GetIntValue() ? 1 : 0;
+          layer->mPosY.mCoord = CalcLength(arr->Item(1), nsnull, aContext,
+                                           mPresContext, inherited);
+        }
+        else if (eCSSUnit_Percent == py.GetUnit()) {
+          layer->mPosYMode = 0;
+          layer->mPosY.mFloat = py.GetPercentValue();
+        }
+        else if (py.IsLengthUnit()) {
+          layer->mPosYMode = 1;
+          layer->mPosY.mCoord = CalcLength(py, nsnull, aContext,
+                                           mPresContext, inherited);
+        }
+        else if (eCSSUnit_Enumerated == py.GetUnit()) {
+          layer->mPosYMode = 0;
+          layer->mPosY.mFloat = (float)py.GetIntValue() / 100.0f;
+        }
+        else if (eCSSUnit_Inherit == py.GetUnit()) {
+          inherited = PR_TRUE;
+          if (parentBG->mLayers && parentBG->mLayerCount == (PRUint32)numLayers) {
+            layer->mPosYMode = parentBG->mLayers[0]->mPosYMode;
+            layer->mPosYEdge = parentBG->mLayers[0]->mPosYEdge;
+            layer->mPosY = parentBG->mLayers[0]->mPosY;
+          }
+          else {
+            layer->mPosYMode = (parentFlags & NS_STYLE_BG_Y_POSITION_LENGTH) ? 1 : 0;
+            if (parentFlags & NS_STYLE_BG_Y_POSITION_LENGTH) {
+              layer->mPosY.mCoord = parentBG->mBackgroundYPosition.mCoord;
+            }
+            else {
+              layer->mPosY.mFloat = parentBG->mBackgroundYPosition.mFloat;
+            }
+          }
+        }
+      }
+      if (! layersOk) {
+        for (li = 0; li < numLayers; li++) {
+          delete layers[li];
+        }
+        delete[] layers;
+        bg->Destroy(mPresContext);
+        return nsnull;
+      }
+      bg->mLayers = layers;
+      bg->mLayerCount = (PRUint32)numLayers;
+
+      /* mirror layer 0 into the classic members */
+      nsStyleBackgroundLayer* top = layers[0];
+      bg->mBackgroundImage = top->mImage;
+      bg->mBackGradient = top->mGradient;
+      if (top->mImage || eCSSUnit_Array == top->mGradient.GetUnit()) {
+        bg->mBackgroundFlags &= ~NS_STYLE_BG_IMAGE_NONE;
+      }
+      else {
+        bg->mBackgroundFlags |= NS_STYLE_BG_IMAGE_NONE;
+      }
+      bg->mBackSize = top->mSize;
+      bg->mBackgroundRepeat = top->mRepeat;
+      bg->mBackgroundAttachment = top->mAttachment;
+      bg->mBackgroundOrigin = top->mOrigin;
+      bg->mBackgroundClip = top->mClip;
+      if (1 == top->mPosXMode) {
+        bg->mBackgroundXPosition.mCoord = top->mPosX.mCoord;
+        bg->mBackgroundFlags |= NS_STYLE_BG_X_POSITION_LENGTH;
+        bg->mBackgroundFlags &= ~NS_STYLE_BG_X_POSITION_PERCENT;
+      }
+      else {
+        bg->mBackgroundXPosition.mFloat =
+          (2 == top->mPosXMode) ? (top->mPosXEdge ? 1.0f : 0.0f) : top->mPosX.mFloat;
+        bg->mBackgroundFlags |= NS_STYLE_BG_X_POSITION_PERCENT;
+        bg->mBackgroundFlags &= ~NS_STYLE_BG_X_POSITION_LENGTH;
+      }
+      if (1 == top->mPosYMode) {
+        bg->mBackgroundYPosition.mCoord = top->mPosY.mCoord;
+        bg->mBackgroundFlags |= NS_STYLE_BG_Y_POSITION_LENGTH;
+        bg->mBackgroundFlags &= ~NS_STYLE_BG_Y_POSITION_PERCENT;
+      }
+      else {
+        bg->mBackgroundYPosition.mFloat =
+          (2 == top->mPosYMode) ? (top->mPosYEdge ? 1.0f : 0.0f) : top->mPosY.mFloat;
+        bg->mBackgroundFlags |= NS_STYLE_BG_Y_POSITION_PERCENT;
+        bg->mBackgroundFlags &= ~NS_STYLE_BG_Y_POSITION_LENGTH;
+      }
+
+      /* background-color may only appear in the final layer */
+      const nsCSSValue& col =
+        RZBackgroundLayerValue(colorData.mBackColor, numLayers - 1);
+      if (eCSSUnit_Inherit != col.GetUnit()) {
+        if (SetColor(col, parentBG->mBackgroundColor, mPresContext, aContext,
+                     bg->mBackgroundColor, inherited)) {
+          bg->mBackgroundFlags &= ~NS_STYLE_BG_COLOR_TRANSPARENT;
+        }
+        else if (eCSSUnit_Enumerated == col.GetUnit() ||
+                 eCSSUnit_Initial == col.GetUnit()) {
+          bg->mBackgroundFlags |= NS_STYLE_BG_COLOR_TRANSPARENT;
+        }
+      }
+    }
   }
 
   if (inherited)

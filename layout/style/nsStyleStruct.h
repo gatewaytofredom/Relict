@@ -152,6 +152,39 @@ struct nsStyleColor : public nsStyleStruct {
   nscolor mColor;                 // [inherited]
 };
 
+/* RetroZilla: one entry per background layer for multi-layer backgrounds
+   (comma-separated "background" shorthand) and for 3/4-value edge-offset
+   background positions.  Layer 0 (the top-most layer) is mirrored into the
+   classic nsStyleBackground members below so existing consumers keep
+   working; when mLayers is non-null it holds all layers (mLayers[0] is the
+   top-most) and the painter renders them bottom-to-top.  All members are
+   deep-copied by the nsStyleBackground copy constructor. */
+struct nsStyleBackgroundLayer {
+  nsStyleBackgroundLayer();
+  nsStyleBackgroundLayer(const nsStyleBackgroundLayer& aOther);
+  ~nsStyleBackgroundLayer();
+
+  nsCOMPtr<imgIRequest> mImage;  // image layer; null for gradient/none
+  nsCSSValue mGradient;          // eCSSUnit_Array gradient, or Null
+  nsCSSValue mSize;              // background-size (Array or single), Null = auto
+  PRUint8 mRepeat;               // NS_STYLE_BG_REPEAT_*
+  PRUint8 mAttachment;           // NS_STYLE_BG_ATTACHMENT_*
+  PRUint8 mOrigin;               // NS_STYLE_BG_ORIGIN_*
+  PRUint8 mClip;                 // NS_STYLE_BG_CLIP_*
+
+  /* Resolved position per axis: mPosXMode/mPosYMode 0 = percent (mFloat),
+     1 = length (mCoord), 2 = edge offset (mCoord = offset from the edge
+     named by mPosXEdge/mPosYEdge: 0 = left/top, 1 = right/bottom). */
+  PRUint8 mPosXMode;
+  PRUint8 mPosYMode;
+  PRUint8 mPosXEdge;
+  PRUint8 mPosYEdge;
+  union {
+    nscoord mCoord;
+    float   mFloat;
+  } mPosX, mPosY;
+};
+
 struct nsStyleBackground : public nsStyleStruct {
   nsStyleBackground(nsPresContext* aPresContext);
   nsStyleBackground(const nsStyleBackground& aOther);
@@ -204,6 +237,13 @@ struct nsStyleBackground : public nsStyleStruct {
   nsCOMPtr<imgIRequest> mMaskImage;   // [reset] mask-image or null
   nsCSSValue mMaskSize;           // [reset] eCSSUnit_Array or Null
   nsCSSValue mMaskPosition;       // [reset] eCSSUnit_Array (1-2 items) or Null
+
+  /* RetroZilla: multi-layer backgrounds.  mLayers is a heap array of
+     mLayerCount layer objects (mLayers[0] = top-most layer) or null for a
+     classic single-layer background.  Owned by this struct: deep-copied by
+     the copy constructor and freed by the destructor. */
+  PRUint32 mLayerCount;              // [reset]
+  nsStyleBackgroundLayer** mLayers;  // [reset]
 
   PRBool IsTransparent() const
   {

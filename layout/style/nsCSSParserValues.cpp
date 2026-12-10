@@ -103,119 +103,610 @@ BackgroundPositionMaskToCSSValue(PRInt32 aMask, PRBool isX)
   return nsCSSValue(pct, eCSSUnit_Enumerated);
 }
 
+/* RetroZilla: feature gate for the modern background syntax: '/'
+   background-size in the shorthand, comma-separated multi-layer
+   backgrounds, and 3/4-value edge-offset background-position.  When the
+   pref is off the parsers below fall back to the legacy single-layer,
+   two-value behavior. */
+static PRBool
+RZBackgroundModernEnabled()
+{
+  return nsContentUtils::GetBoolPref("layout.css.background-modern.enabled",
+                                     PR_TRUE);
+}
+
+/* RetroZilla: free a list of per-layer value arrays built by
+   ParseBackground. */
+static void
+RZFreeBackgroundLayers(nsVoidArray& aLayers)
+{
+  PRInt32 i;
+  for (i = 0; i < aLayers.Count(); i++) {
+    delete[] NS_STATIC_CAST(nsCSSValue*, aLayers.ElementAt(i));
+  }
+  aLayers.Clear();
+}
+
+/* RetroZilla: parse one background-size value list (one or two of
+   cover/contain/auto/length/percent) as it appears after '/' inside the
+   background shorthand.  Unlike ParseSizeValue this does not require the
+   end of the property after each component. */
+PRBool
+CSSParserImpl::ParseBackgroundLayerSize(nsresult& aErrorCode, nsCSSValue& aValue)
+{
+  nsVoidArray items;
+  PRBool ok = PR_TRUE;
+  while (ok && items.Count() < 2) {
+    if (! GetToken(aErrorCode, PR_TRUE)) { // premature eof
+      ok = PR_FALSE;
+      break;
+    }
+    nsCSSValue* v = new nsCSSValue();
+    if (! v) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      ok = PR_FALSE;
+      break;
+    }
+    if (eCSSToken_Ident == mToken.mType) {
+      if (mToken.mIdent.LowerCaseEqualsLiteral("cover") ||
+          mToken.mIdent.LowerCaseEqualsLiteral("contain")) {
+        v->SetStringValue(mToken.mIdent, eCSSUnit_String);
+      }
+      else {
+        nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+        if (eCSSKeyword_auto == kw) {
+          v->SetIntValue(kw, eCSSUnit_Enumerated);
+        }
+        else {
+          delete v;
+          UngetToken();
+          break;
+        }
+      }
+    }
+    else if (eCSSToken_Number == mToken.mType ||
+             eCSSToken_Percentage == mToken.mType ||
+             eCSSToken_Dimension == mToken.mType) {
+      UngetToken();
+      if (! ParseVariant(aErrorCode, *v, VARIANT_LP, nsnull)) {
+        delete v;
+        ok = PR_FALSE;
+        break;
+      }
+    }
+    else {
+      delete v;
+      UngetToken();
+      break;
+    }
+    items.AppendElement(v);
+  }
+  if (! ok || 0 == items.Count()) {
+    PRInt32 j;
+    for (j = 0; j < items.Count(); j++) {
+      delete NS_STATIC_CAST(nsCSSValue*, items.ElementAt(j));
+    }
+    return PR_FALSE;
+  }
+  PRInt32 count = items.Count();
+  if (1 == count) {
+    nsCSSValue* v = NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+    aValue = *v;
+    delete v;
+  }
+  else {
+    nsCSSValue::Array* arr = nsCSSValue::Array::Create((PRUint16)count);
+    if (! arr) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      PRInt32 j;
+      for (j = 0; j < count; j++) {
+        delete NS_STATIC_CAST(nsCSSValue*, items.ElementAt(j));
+      }
+      return PR_FALSE;
+    }
+    PRInt32 i;
+    for (i = 0; i < count; i++) {
+      arr->Item((PRUint16)i) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(i));
+      delete NS_STATIC_CAST(nsCSSValue*, items.ElementAt(i));
+    }
+    aValue.SetArrayValue(arr, eCSSUnit_Array);
+  }
+  aErrorCode = NS_OK;
+  return PR_TRUE;
+}
+
+/* RetroZilla: parse a background-position value sequence of 1-4 components
+   (keywords left/center/right/top/bottom or lengths/percentages) into the
+   x/y subproperty values.  With the modern pref enabled, 3- and 4-value
+   forms encode edge offsets ("right 10px bottom 20px") as an
+   eCSSUnit_Array pair { Enumerated(0 or 100 edge keyword), offset } per
+   axis; 0/100 match kBackgroundXPositionKTable / kBackgroundYPositionKTable
+   so the value still serializes as "right 10px" etc. */
+PRBool
+CSSParserImpl::ParseBackgroundLayerPosition(nsresult& aErrorCode,
+                                            nsCSSValue& aX, nsCSSValue& aY)
+{
+  PRBool modern = RZBackgroundModernEnabled();
+  nsCSSValue comps[4];
+  PRInt32 masks[4] = { 0, 0, 0, 0 };
+  PRBool isKw[4] = { PR_FALSE, PR_FALSE, PR_FALSE, PR_FALSE };
+  PRInt32 count = 0;
+  while (count < 4) {
+    if (! GetToken(aErrorCode, PR_TRUE)) {
+      break; // eof ends the sequence
+    }
+    if (eCSSToken_Ident == mToken.mType) {
+      nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+      PRInt32 mask = 0;
+      if (eCSSKeyword_left == kw) mask = BG_LEFT;
+      else if (eCSSKeyword_right == kw) mask = BG_RIGHT;
+      else if (eCSSKeyword_top == kw) mask = BG_TOP;
+      else if (eCSSKeyword_bottom == kw) mask = BG_BOTTOM;
+      else if (eCSSKeyword_center == kw) mask = BG_CENTER;
+      if (0 == mask) {
+        UngetToken();
+        break;
+      }
+      masks[count] = mask;
+      isKw[count] = PR_TRUE;
+      count++;
+    }
+    else if (eCSSToken_Number == mToken.mType ||
+             eCSSToken_Percentage == mToken.mType ||
+             eCSSToken_Dimension == mToken.mType) {
+      UngetToken();
+      if (! ParseVariant(aErrorCode, comps[count], VARIANT_LP, nsnull)) {
+        return PR_FALSE;
+      }
+      isKw[count] = PR_FALSE;
+      count++;
+    }
+    else {
+      UngetToken();
+      break;
+    }
+  }
+  if (count < 1) {
+    return PR_FALSE;
+  }
+  if (! modern && count > 2) {
+    return PR_FALSE;
+  }
+
+  if (count <= 2) {
+    /* legacy 1-2 value forms */
+    if (1 == count && ! isKw[0]) {
+      // one length/percent: horizontal only, vertical defaults to 50%
+      aX = comps[0];
+      aY.SetPercentValue(0.5f);
+      return PR_TRUE;
+    }
+    if (isKw[0] && (1 == count || isKw[1])) {
+      PRInt32 mask = masks[0] | (2 == count ? masks[1] : 0);
+      if (2 == count) {
+        if ((mask & BG_LEFT) && (mask & BG_RIGHT)) return PR_FALSE;
+        if ((mask & BG_TOP) && (mask & BG_BOTTOM)) return PR_FALSE;
+      }
+      aX = BackgroundPositionMaskToCSSValue(mask, PR_TRUE);
+      aY = BackgroundPositionMaskToCSSValue(mask, PR_FALSE);
+      return PR_TRUE;
+    }
+    if (! isKw[0] && 2 == count && ! isKw[1]) {
+      aX = comps[0];
+      aY = comps[1];
+      return PR_TRUE;
+    }
+    if (isKw[0] && ! isKw[1]) {
+      // The keyword can only be 'center', 'left', or 'right'
+      if (! (masks[0] & BG_CLR)) return PR_FALSE;
+      aX = BackgroundPositionMaskToCSSValue(masks[0], PR_TRUE);
+      aY = comps[1];
+      return PR_TRUE;
+    }
+    // length/percentage followed by a keyword
+    if (! (masks[1] & BG_CTB)) return PR_FALSE;
+    aX = comps[0];
+    aY = BackgroundPositionMaskToCSSValue(masks[1], PR_FALSE);
+    return PR_TRUE;
+  }
+
+  /* modern 3-4 value forms with edge offsets */
+  PRInt32 xKw = 0, yKw = 0;        // plain keyword masks per axis
+  PRInt32 xEdge = -1, yEdge = -1;   // 0 = left/top edge, 1 = right/bottom edge
+  nsCSSValue xOff, yOff;
+  nsCSSValue xVal, yVal;
+  PRBool xValSet = PR_FALSE, yValSet = PR_FALSE;
+  PRInt32 i = 0;
+  while (i < count) {
+    if (isKw[i]) {
+      PRInt32 m = masks[i];
+      if (BG_CENTER == m) {
+        // 'center' applies to whichever axis is still free
+        if (! xKw && xEdge < 0 && ! xValSet) { xKw = m; }
+        else if (! yKw && yEdge < 0 && ! yValSet) { yKw = m; }
+        else return PR_FALSE;
+        i++;
+      }
+      else if (m & (BG_LEFT | BG_RIGHT)) {
+        if (xKw || xEdge >= 0 || xValSet) return PR_FALSE;
+        if ((i + 1 < count) && ! isKw[i + 1]) {
+          xEdge = (m & BG_RIGHT) ? 1 : 0;
+          xOff = comps[i + 1];
+          i += 2;
+        }
+        else {
+          xKw = m;
+          i++;
+        }
+      }
+      else {
+        if (yKw || yEdge >= 0 || yValSet) return PR_FALSE;
+        if ((i + 1 < count) && ! isKw[i + 1]) {
+          yEdge = (m & BG_BOTTOM) ? 1 : 0;
+          yOff = comps[i + 1];
+          i += 2;
+        }
+        else {
+          yKw = m;
+          i++;
+        }
+      }
+    }
+    else {
+      if (! xValSet && ! xKw && xEdge < 0) {
+        xVal = comps[i];
+        xValSet = PR_TRUE;
+      }
+      else if (! yValSet && ! yKw && yEdge < 0) {
+        yVal = comps[i];
+        yValSet = PR_TRUE;
+      }
+      else {
+        return PR_FALSE;
+      }
+      i++;
+    }
+  }
+
+  if (xEdge >= 0) {
+    nsCSSValue::Array* arr = nsCSSValue::Array::Create(2);
+    if (! arr) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    arr->Item(0).SetIntValue(xEdge ? 100 : 0, eCSSUnit_Enumerated);
+    arr->Item(1) = xOff;
+    aX.SetArrayValue(arr, eCSSUnit_Array);
+  }
+  else if (xKw) {
+    aX = BackgroundPositionMaskToCSSValue(xKw, PR_TRUE);
+  }
+  else if (xValSet) {
+    aX = xVal;
+  }
+  else {
+    aX.SetIntValue(50, eCSSUnit_Enumerated); // center
+  }
+
+  if (yEdge >= 0) {
+    nsCSSValue::Array* arr = nsCSSValue::Array::Create(2);
+    if (! arr) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    arr->Item(0).SetIntValue(yEdge ? 100 : 0, eCSSUnit_Enumerated);
+    arr->Item(1) = yOff;
+    aY.SetArrayValue(arr, eCSSUnit_Array);
+  }
+  else if (yKw) {
+    aY = BackgroundPositionMaskToCSSValue(yKw, PR_FALSE);
+  }
+  else if (yValSet) {
+    aY = yVal;
+  }
+  else {
+    aY.SetIntValue(50, eCSSUnit_Enumerated); // center
+  }
+  return PR_TRUE;
+}
+
 PRBool CSSParserImpl::ParseBackground(nsresult& aErrorCode)
 {
-  const PRInt32 numProps = 6;
+  const PRInt32 numProps = 9;
   static const nsCSSProperty kBackgroundIDs[numProps] = {
     eCSSProperty_background_color,
     eCSSProperty_background_image,
     eCSSProperty_background_repeat,
     eCSSProperty_background_attachment,
     eCSSProperty_background_x_position,
-    eCSSProperty_background_y_position
+    eCSSProperty_background_y_position,
+    eCSSProperty_background_size,
+    eCSSProperty__moz_background_origin,
+    eCSSProperty__moz_background_clip
   };
 
-  nsCSSValue  values[numProps];
-  PRInt32 found = ParseChoice(aErrorCode, values, kBackgroundIDs, numProps);
-  if ((found < 1) || (PR_FALSE == ExpectEndProperty(aErrorCode, PR_TRUE))) {
+  PRBool modern = RZBackgroundModernEnabled();
+
+  /* css-wide keywords apply to every subproperty */
+  {
+    nsresult kwErr = NS_OK;
+    if (GetToken(kwErr, PR_TRUE)) {
+      if (eCSSToken_Ident == mToken.mType) {
+        nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+        if (eCSSKeyword_inherit == kw || eCSSKeyword_initial == kw ||
+            eCSSKeyword__moz_initial == kw) {
+          if (eCSSKeyword_initial == kw) {
+            kw = eCSSKeyword__moz_initial;
+          }
+          if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
+            nsCSSValue wide;
+            wide.SetIntValue(kw, eCSSUnit_Enumerated);
+            PRInt32 wi;
+            for (wi = 0; wi < numProps; wi++) {
+              AppendValue(kBackgroundIDs[wi], wide);
+            }
+            nsCSSValue initial;
+            initial.SetInitialValue();
+            AppendValue(eCSSProperty__moz_background_inline_policy, initial);
+            aErrorCode = NS_OK;
+            return PR_TRUE;
+          }
+          return PR_FALSE;
+        }
+      }
+      UngetToken();
+    }
+    aErrorCode = NS_OK;
+  }
+
+  nsVoidArray layers;   // nsCSSValue[numProps] per layer
+  nsVoidArray founds;   // PRInt32 found-mask per layer
+  PRBool ok = PR_TRUE;
+  for (;;) {
+    nsCSSValue* vals = new nsCSSValue[numProps];
+    if (! vals) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      ok = PR_FALSE;
+      break;
+    }
+    PRInt32 found = 0;
+    PRBool layerDone = PR_FALSE;
+    SetParsingCompoundProperty(PR_TRUE);
+    while (! layerDone) {
+      if (! GetToken(aErrorCode, PR_TRUE)) {
+        layerDone = PR_TRUE; // eof ends the layer
+        break;
+      }
+      if (eCSSToken_Symbol == mToken.mType) {
+        if (',' == mToken.mSymbol) {
+          UngetToken();
+          layerDone = PR_TRUE;
+          break;
+        }
+        if (';' == mToken.mSymbol || '}' == mToken.mSymbol ||
+            '!' == mToken.mSymbol) {
+          /* end of the declaration: let ExpectEndProperty see it */
+          UngetToken();
+          layerDone = PR_TRUE;
+          break;
+        }
+        if ('/' == mToken.mSymbol && modern) {
+          if (found & 0x40) { // size may only appear once per layer
+            ok = PR_FALSE;
+            layerDone = PR_TRUE;
+            break;
+          }
+          if (! ParseBackgroundLayerSize(aErrorCode, vals[6])) {
+            ok = PR_FALSE;
+            layerDone = PR_TRUE;
+            break;
+          }
+          found |= 0x40;
+          continue;
+        }
+        ok = PR_FALSE;
+        layerDone = PR_TRUE;
+        break;
+      }
+      if (eCSSToken_Ident == mToken.mType) {
+        nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+        if (eCSSKeyword_left == kw || eCSSKeyword_right == kw ||
+            eCSSKeyword_top == kw || eCSSKeyword_bottom == kw ||
+            eCSSKeyword_center == kw) {
+          if (found & 0x30) { // position may only appear once per layer
+            ok = PR_FALSE;
+            layerDone = PR_TRUE;
+            break;
+          }
+          UngetToken();
+          if (! ParseBackgroundLayerPosition(aErrorCode, vals[4], vals[5])) {
+            ok = PR_FALSE;
+            layerDone = PR_TRUE;
+            break;
+          }
+          found |= 0x30;
+          continue;
+        }
+      }
+      if (eCSSToken_Number == mToken.mType ||
+          eCSSToken_Percentage == mToken.mType ||
+          eCSSToken_Dimension == mToken.mType) {
+        if (found & 0x30) {
+          ok = PR_FALSE;
+          layerDone = PR_TRUE;
+          break;
+        }
+        UngetToken();
+        if (! ParseBackgroundLayerPosition(aErrorCode, vals[4], vals[5])) {
+          ok = PR_FALSE;
+          layerDone = PR_TRUE;
+          break;
+        }
+        found |= 0x30;
+        continue;
+      }
+      /* everything else: try the remaining single-value subproperties */
+      UngetToken();
+      if (! (found & 0x02) &&
+          ParseSingleBackgroundImage(aErrorCode, vals[1])) {
+        found |= 0x02;
+        continue;
+      }
+      if (! (found & 0x04) &&
+          ParseSingleValueProperty(aErrorCode, vals[2],
+                                   eCSSProperty_background_repeat)) {
+        found |= 0x04;
+        continue;
+      }
+      if (! (found & 0x08) &&
+          ParseSingleValueProperty(aErrorCode, vals[3],
+                                   eCSSProperty_background_attachment)) {
+        found |= 0x08;
+        continue;
+      }
+      if (modern && ! (found & 0x80) &&
+          ParseSingleValueProperty(aErrorCode, vals[7],
+                                   eCSSProperty__moz_background_origin)) {
+        found |= 0x80;
+        /* the first <box> value also sets clip, but a second <box> value
+           may still override the clip (bit 0x200 marks a copied clip) */
+        if (! (found & 0x100)) {
+          vals[8] = vals[7];
+          found |= 0x100 | 0x200;
+        }
+        continue;
+      }
+      if (modern && ! (found & 0x100) &&
+          ParseSingleValueProperty(aErrorCode, vals[8],
+                                   eCSSProperty__moz_background_clip)) {
+        found |= 0x100;
+        continue;
+      }
+      if (modern && (found & 0x200) &&
+          ParseSingleValueProperty(aErrorCode, vals[8],
+                                   eCSSProperty__moz_background_clip)) {
+        /* second <box> value: overrides the copied clip with origin's */
+        found |= 0x100;
+        found &= ~0x200;
+        continue;
+      }
+      if (! (found & 0x01) &&
+          ParseSingleValueProperty(aErrorCode, vals[0],
+                                   eCSSProperty_background_color)) {
+        found |= 0x01;
+        continue;
+      }
+      ok = PR_FALSE;
+      layerDone = PR_TRUE;
+      break;
+    }
+    SetParsingCompoundProperty(PR_FALSE);
+    /* reject css-wide keywords mixed into a layer */
+    if (ok) {
+      PRInt32 ci;
+      for (ci = 0; ci < numProps; ci++) {
+        nsCSSUnit u = vals[ci].GetUnit();
+        if (eCSSUnit_Inherit == u || eCSSUnit_Initial == u) {
+          ok = PR_FALSE;
+          break;
+        }
+      }
+    }
+    if (! ok || found < 1) {
+      delete[] vals;
+      if (found < 1) ok = PR_FALSE;
+      break;
+    }
+    layers.AppendElement(vals);
+    founds.AppendElement((void*)(long)found);
+    if (! ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
+      break;
+    }
+    if (! modern) {
+      ok = PR_FALSE; // comma-separated layers need the modern pref
+      break;
+    }
+  }
+
+  PRInt32 nLayers = layers.Count();
+  if (! ok || nLayers < 1) {
+    RZFreeBackgroundLayers(layers);
     return PR_FALSE;
   }
 
-  if (0 != (found & 0x30)) {  // found one or more position values, validate them
-    if (0 == (found & 0x20)) {
-      if (eCSSUnit_Enumerated == values[4].GetUnit()) {
-        PRInt32 mask = values[4].GetIntValue();
-        values[4] = BackgroundPositionMaskToCSSValue(mask, PR_TRUE);
-        values[5] = BackgroundPositionMaskToCSSValue(mask, PR_FALSE);
-      }
-      else {
-        values[5].SetPercentValue(0.5f);
-      }
+  /* fill in per-layer defaults; background-color is only allowed in the
+     final (bottom-most) layer */
+  PRInt32 li;
+  for (li = 0; li < nLayers; li++) {
+    nsCSSValue* vals = NS_STATIC_CAST(nsCSSValue*, layers.ElementAt(li));
+    PRInt32 found = (PRInt32)(long)founds.ElementAt(li);
+    if ((found & 0x01) && li < nLayers - 1) {
+      RZFreeBackgroundLayers(layers);
+      return PR_FALSE;
     }
-    else { // both x & y values
-      nsCSSUnit xUnit = values[4].GetUnit();
-      nsCSSUnit yUnit = values[5].GetUnit();
-      if (eCSSUnit_Enumerated == xUnit) {
-        PRInt32 xValue = values[4].GetIntValue();
-        if (eCSSUnit_Enumerated == yUnit) {
-          PRInt32 yValue = values[5].GetIntValue();
-          if (0 != (xValue & (BG_LEFT | BG_RIGHT)) &&  // x is really an x value
-              0 != (yValue & (BG_LEFT | BG_RIGHT))) {  // y is also an x value
-            return PR_FALSE;
-          }
-          if (0 != (xValue & (BG_TOP | BG_BOTTOM)) &&  // x is really an y value
-              0 != (yValue & (BG_TOP | BG_BOTTOM))) {  // y is also an y value
-            return PR_FALSE;
-          }
-          if (0 != (xValue & (BG_TOP | BG_BOTTOM)) ||  // x is really a y value
-              0 != (yValue & (BG_LEFT | BG_RIGHT))) {  // or y is really an x value
-            PRInt32 holdXValue = xValue;
-            xValue = yValue;
-            yValue = holdXValue;
-          }
-          NS_ASSERTION(xValue & BG_CLR, "bad x value");
-          NS_ASSERTION(yValue & BG_CTB, "bad y value");
-          values[4] = BackgroundPositionMaskToCSSValue(xValue, PR_TRUE);
-          values[5] = BackgroundPositionMaskToCSSValue(yValue, PR_FALSE);
-        }
-        else {
-          if (!(xValue & BG_CLR)) {
-            // The first keyword can only be 'center', 'left', or 'right'
-            return PR_FALSE;
-          }
-          values[4] = BackgroundPositionMaskToCSSValue(xValue, PR_TRUE);
-        }
-      }
-      else {
-        if (eCSSUnit_Enumerated == yUnit) {
-          PRInt32 yValue = values[5].GetIntValue();
-          if (!(yValue & BG_CTB)) {
-            // The second keyword can only be 'center', 'top', or 'bottom'
-            return PR_FALSE;
-          }
-          values[5] = BackgroundPositionMaskToCSSValue(yValue, PR_FALSE);
-        }
-      }
+    if (0 == (found & 0x01)) {
+      vals[0].SetIntValue(NS_STYLE_BG_COLOR_TRANSPARENT, eCSSUnit_Enumerated);
+    }
+    if (0 == (found & 0x02)) {
+      vals[1].SetNoneValue();
+    }
+    if (0 == (found & 0x04)) {
+      vals[2].SetIntValue(NS_STYLE_BG_REPEAT_XY, eCSSUnit_Enumerated);
+    }
+    if (0 == (found & 0x08)) {
+      vals[3].SetIntValue(NS_STYLE_BG_ATTACHMENT_SCROLL, eCSSUnit_Enumerated);
+    }
+    if (0 == (found & 0x30)) {
+      vals[4].SetPercentValue(0.0f);
+      vals[5].SetPercentValue(0.0f);
+    }
+    if (0 == (found & 0x40)) {
+      vals[6].SetIntValue(eCSSKeyword_auto, eCSSUnit_Enumerated);
+    }
+    if (0 == (found & 0x80)) {
+      vals[7].SetIntValue(NS_STYLE_BG_ORIGIN_PADDING, eCSSUnit_Enumerated);
+    }
+    if (0 == (found & 0x100)) {
+      vals[8].SetIntValue(NS_STYLE_BG_CLIP_BORDER, eCSSUnit_Enumerated);
     }
   }
 
-  // Provide missing values
-  if ((found & 0x01) == 0) {
-    values[0].SetIntValue(NS_STYLE_BG_COLOR_TRANSPARENT, eCSSUnit_Enumerated);
+  if (1 == nLayers) {
+    nsCSSValue* vals = NS_STATIC_CAST(nsCSSValue*, layers.ElementAt(0));
+    PRInt32 pi;
+    for (pi = 0; pi < numProps; pi++) {
+      AppendValue(kBackgroundIDs[pi], vals[pi]);
+    }
   }
-  if ((found & 0x02) == 0) {
-    values[1].SetNoneValue();
+  else {
+    /* multi-layer: each subproperty becomes a tagged "layer-list" array
+       with one item per layer */
+    PRInt32 pi;
+    for (pi = 0; pi < numProps; pi++) {
+      nsCSSValue::Array* arr = nsCSSValue::Array::Create((PRUint16)(nLayers + 1));
+      if (! arr) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        RZFreeBackgroundLayers(layers);
+        return PR_FALSE;
+      }
+      arr->Item(0).SetStringValue(NS_LITERAL_STRING("layer-list"), eCSSUnit_String);
+      for (li = 0; li < nLayers; li++) {
+        arr->Item((PRUint16)(li + 1)) =
+          NS_STATIC_CAST(nsCSSValue*, layers.ElementAt(li))[pi];
+      }
+      nsCSSValue listValue;
+      listValue.SetArrayValue(arr, eCSSUnit_Array);
+      AppendValue(kBackgroundIDs[pi], listValue);
+    }
   }
-  if ((found & 0x04) == 0) {
-    values[2].SetIntValue(NS_STYLE_BG_REPEAT_XY, eCSSUnit_Enumerated);
-  }
-  if ((found & 0x08) == 0) {
-    values[3].SetIntValue(NS_STYLE_BG_ATTACHMENT_SCROLL, eCSSUnit_Enumerated);
-  }
-  if ((found & 0x30) == 0) {
-    values[4].SetPercentValue(0.0f);
-    values[5].SetPercentValue(0.0f);
-  }
+  RZFreeBackgroundLayers(layers);
 
-  PRInt32 index;
-  for (index = 0; index < numProps; ++index) {
-    AppendValue(kBackgroundIDs[index], values[index]);
-  }
-
-  // Background properties not settable from the shorthand get reset to their initial value
-  static const PRInt32 numResetProps = 3;
-  static const nsCSSProperty kBackgroundResetIDs[numResetProps] = {
-    eCSSProperty__moz_background_clip,
-    eCSSProperty__moz_background_inline_policy,
-    eCSSProperty__moz_background_origin
-  };
-
+  /* background-inline-policy is not settable from the shorthand: reset it */
   nsCSSValue initial;
   initial.SetInitialValue();
-  for (index = 0; index < numResetProps; ++index) {
-    AppendValue(kBackgroundResetIDs[index], initial);
-  }
+  AppendValue(eCSSProperty__moz_background_inline_policy, initial);
 
+  aErrorCode = NS_OK;
   return PR_TRUE;
 }
 
@@ -356,105 +847,41 @@ PRBool CSSParserImpl::ParseMask(nsresult& aErrorCode)
 
 PRBool CSSParserImpl::ParseBackgroundPosition(nsresult& aErrorCode)
 {
-  // First try a percentage or a length value
-  nsCSSValue xValue, yValue;
-  if (ParseVariant(aErrorCode, xValue, VARIANT_HLP, nsnull)) {
-    if (eCSSUnit_Inherit == xValue.GetUnit() ||
-        eCSSUnit_Initial == xValue.GetUnit()) {  // both are inherited or both are set to initial
-      if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-        AppendValue(eCSSProperty_background_x_position, xValue);
-        AppendValue(eCSSProperty_background_y_position, xValue);
-        return PR_TRUE;
-      }
-      return PR_FALSE;
-    }
-    // We have one percentage/length. Get the optional second
-    // percentage/length/keyword.
-    if (ParseVariant(aErrorCode, yValue, VARIANT_LP, nsnull)) {
-      // We have two numbers
-      if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-        AppendValue(eCSSProperty_background_x_position, xValue);
-        AppendValue(eCSSProperty_background_y_position, yValue);
-        return PR_TRUE;
-      }
-      return PR_FALSE;
-    }
-
-    if (ParseEnum(aErrorCode, yValue, kBackgroundXYPositionKTable)) {
-      PRInt32 yVal = yValue.GetIntValue();
-      if (!(yVal & BG_CTB)) {
-        // The second keyword can only be 'center', 'top', or 'bottom'
-        return PR_FALSE;
-      }
-      if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-        yValue = BackgroundPositionMaskToCSSValue(yVal, PR_FALSE);
-        AppendValue(eCSSProperty_background_x_position, xValue);
-        AppendValue(eCSSProperty_background_y_position, yValue);
-        return PR_TRUE;
-      }
-      return PR_FALSE;
-    }
-
-    // If only one percentage or length value is given, it sets the
-    // horizontal position only, and the vertical position will be 50%.
-    if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-      AppendValue(eCSSProperty_background_x_position, xValue);
-      AppendValue(eCSSProperty_background_y_position, nsCSSValue(0.5f, eCSSUnit_Percent));
-      return PR_TRUE;
-    }
-    return PR_FALSE;
-  }
-
-  // Now try keywords. We do this manually to allow for the first
-  // appearance of "center" to apply to the either the x or y
-  // position (it's ambiguous so we have to disambiguate). Each
-  // allowed keyword value is assigned it's own bit. We don't allow
-  // any duplicate keywords other than center. We try to get two
-  // keywords but it's okay if there is only one.
-  PRInt32 mask = 0;
-  if (ParseEnum(aErrorCode, xValue, kBackgroundXYPositionKTable)) {
-    PRInt32 bit = xValue.GetIntValue();
-    mask |= bit;
-    if (ParseEnum(aErrorCode, xValue, kBackgroundXYPositionKTable)) {
-      bit = xValue.GetIntValue();
-      if (mask & (bit & ~BG_CENTER)) {
-        // Only the 'center' keyword can be duplicated.
-        return PR_FALSE;
-      }
-      mask |= bit;
-    }
-    else {
-      // Only one keyword.  See if we have a length or percentage.
-      if (ParseVariant(aErrorCode, yValue, VARIANT_LP, nsnull)) {
-        if (!(mask & BG_CLR)) {
-          // The first keyword can only be 'center', 'left', or 'right'
-          return PR_FALSE;
+  /* RetroZilla: css-wide keywords apply to both position subproperties */
+  nsresult kwErr = NS_OK;
+  if (GetToken(kwErr, PR_TRUE)) {
+    if (eCSSToken_Ident == mToken.mType) {
+      nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+      if (eCSSKeyword_inherit == kw || eCSSKeyword_initial == kw ||
+          eCSSKeyword__moz_initial == kw) {
+        if (eCSSKeyword_initial == kw) {
+          kw = eCSSKeyword__moz_initial;
         }
-
         if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-          xValue = BackgroundPositionMaskToCSSValue(mask, PR_TRUE);
-          AppendValue(eCSSProperty_background_x_position, xValue);
-          AppendValue(eCSSProperty_background_y_position, yValue);
+          nsCSSValue wide;
+          wide.SetIntValue(kw, eCSSUnit_Enumerated);
+          AppendValue(eCSSProperty_background_x_position, wide);
+          AppendValue(eCSSProperty_background_y_position, wide);
+          aErrorCode = NS_OK;
           return PR_TRUE;
         }
         return PR_FALSE;
       }
     }
+    UngetToken();
   }
+  aErrorCode = NS_OK;
 
-  // Check for bad input. Bad input consists of no matching keywords,
-  // or pairs of x keywords or pairs of y keywords.
-  if ((mask == 0) || (mask == (BG_TOP | BG_BOTTOM)) ||
-      (mask == (BG_LEFT | BG_RIGHT))) {
+  /* RetroZilla: 1-4 value sequences, including 3/4-value edge offsets
+     ("right 10px bottom 20px") when the modern pref is enabled */
+  nsCSSValue xValue, yValue;
+  if (! ParseBackgroundLayerPosition(aErrorCode, xValue, yValue)) {
     return PR_FALSE;
   }
-
   if (ExpectEndProperty(aErrorCode, PR_TRUE)) {
-    // Create style values
-    xValue = BackgroundPositionMaskToCSSValue(mask, PR_TRUE);
-    yValue = BackgroundPositionMaskToCSSValue(mask, PR_FALSE);
     AppendValue(eCSSProperty_background_x_position, xValue);
     AppendValue(eCSSProperty_background_y_position, yValue);
+    aErrorCode = NS_OK;
     return PR_TRUE;
   }
   return PR_FALSE;

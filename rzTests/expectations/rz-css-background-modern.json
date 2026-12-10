@@ -1,0 +1,23 @@
+{
+  "file": "rz-css-background-modern.htm",
+  "min_pass": 14,
+  "proof": {
+    "prefs": {
+      "layout.css.background-modern.enabled": false
+    },
+    "expect_fail": [
+      "bg-slash-size-parse",
+      "bg-slash-size-computed",
+      "bg-slash-size-paint",
+      "bg-slash-size-origin-clip",
+      "bg-multilayer-parse",
+      "bg-multilayer-order",
+      "bg-multilayer-color",
+      "bg-multilayer-paint",
+      "bg-4val-pos-4",
+      "bg-4val-pos-3",
+      "bg-4val-pos-shorthand",
+      "bg-4val-pos-paint"
+    ]
+  }
+}
