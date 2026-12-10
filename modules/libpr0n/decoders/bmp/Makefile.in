@@ -52,8 +52,15 @@ LIBXUL_LIBRARY  = 1
 REQUIRES	= xpcom \
 		  gfx \
 		  imglib2 \
+		  $(PNG_REQUIRES) \
+		  $(ZLIB_REQUIRES) \
 		  $(NULL)
 
 CPPSRCS        = nsBMPDecoder.cpp nsICODecoder.cpp
 
 include $(topsrcdir)/config/rules.mk
+
+# nsICODecoder.cpp decodes PNG-encoded ICO entries with the in-tree libpng
+ifdef MOZ_IMG_DECODERS
+DEFINES		+= -DMOZ_PNG_READ
+endif

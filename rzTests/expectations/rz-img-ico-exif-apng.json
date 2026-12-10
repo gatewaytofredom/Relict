@@ -1,0 +1,16 @@
+{
+  "file": "rz-img-ico-exif-apng.htm",
+  "min_pass": 3,
+  "proof": {
+    "prefs": {
+      "image.ico.png.enabled": false,
+      "image.exif.orientation.enabled": false,
+      "image.apng.enabled": false
+    },
+    "expect_fail": [
+      "ico-png",
+      "jpeg-exif",
+      "apng"
+    ]
+  }
+}
