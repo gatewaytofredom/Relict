@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla requestAnimationFrame and ChildNode/ParentNode/ElementTraversal test</title>
+</head>
+<body>
+<h1>RetroZilla rAF + DOM tree traversal test</h1>
+<h2 id="raf">requestAnimationFrame / cancelAnimationFrame</h2>
+<h2 id="dom-tree">ChildNode / ParentNode / ElementTraversal / outerHTML</h2>
+<h2 id="nodelist">Node.contains / NodeList iteration</h2>
+<div id="fixture"></div>
+<div id="results">running...</div>
+<script type="text/javascript">
+	var failures = 0;
+	function check(id, name, cond) {
+		var div = document.getElementById('results');
+		var line = document.createElement('div');
+		line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+		div.appendChild(line);
+		if (!cond) failures++;
+	}
+	function section(id, name, fn) {
+		try {
+			fn();
+		} catch (ex) {
+			check(id, name + ' (exception: ' + ex + ')', false);
+		}
+	}
+	function mk() {
+		var d = document.createElement('div');
+		document.getElementById('fixture').appendChild(d);
+		return d;
+	}
+
+	/* ---------------- dom-tree: ChildNode ---------------- */
+	section('dom-tree-remove', 'Element.remove() detaches the node', function() {
+		var p = mk();
+		var el = document.createElement('span');
+		p.appendChild(el);
+		el.remove();
+		check('dom-tree-remove', 'remove() sets parentNode to null', el.parentNode === null && p.childNodes.length === 0);
+	});
+	section('dom-tree-before', 'Element.before() inserts siblings before the node', function() {
+		var p = mk();
+		var a = document.createElement('i');
+		var b = document.createElement('b');
+		p.appendChild(b);
+		b.before(a, 'txt');
+		check('dom-tree-before', 'before() inserted element and text before the node',
+			p.childNodes.length === 3 && p.childNodes[0] === a &&
+			p.childNodes[1].nodeType === 3 && p.childNodes[2] === b);
+	});
+	section('dom-tree-after', 'Element.after() inserts siblings after the node', function() {
+		var p = mk();
+		var a = document.createElement('i');
+		var b = document.createElement('b');
+		p.appendChild(a);
+		a.after(b);
+		check('dom-tree-after', 'after() inserted the element after the node',
+			p.childNodes.length === 2 && p.childNodes[0] === a && p.childNodes[1] === b);
+	});
+	section('dom-tree-replacewith', 'Element.replaceWith() swaps the node', function() {
+		var p = mk();
+		var old = document.createElement('i');
+		var fresh = document.createElement('u');
+		p.appendChild(old);
+		old.replaceWith(fresh, 'tail');
+		check('dom-tree-replacewith', 'replaceWith() replaced old with element + text',
+			p.childNodes.length === 2 && p.childNodes[0] === fresh &&
+			p.childNodes[1].nodeType === 3 && old.parentNode === null);
+	});
+
+	/* ---------------- dom-tree: ParentNode ---------------- */
+	section('dom-tree-append', 'ParentNode.append() appends nodes and strings', function() {
+		var p = mk();
+		var a = document.createElement('i');
+		var b = document.createElement('b');
+		p.append(a, 'txt', b);
+		check('dom-tree-append', 'append() added element, text and element in order',
+			p.childNodes.length === 3 && p.childNodes[0] === a &&
+			p.childNodes[1].nodeType === 3 && p.childNodes[1].nodeValue === 'txt' &&
+			p.childNodes[2] === b);
+	});
+	section('dom-tree-prepend', 'ParentNode.prepend() inserts at the start', function() {
+		var p = mk();
+		var a = document.createElement('i');
+		var b = document.createElement('b');
+		p.appendChild(b);
+		p.prepend(a);
+		check('dom-tree-prepend', 'prepend() inserted before existing children',
+			p.childNodes.length === 2 && p.childNodes[0] === a && p.childNodes[1] === b);
+	});
+	section('dom-tree-replacechildren', 'ParentNode.replaceChildren() replaces all children', function() {
+		var p = mk();
+		p.appendChild(document.createElement('i'));
+		p.appendChild(document.createTextNode('old'));
+		var a = document.createElement('b');
+		p.replaceChildren(a, 'new');
+		check('dom-tree-replacechildren', 'replaceChildren() left only the new children',
+			p.childNodes.length === 2 && p.childNodes[0] === a &&
+			p.childNodes[1].nodeType === 3 && p.childNodes[1].nodeValue === 'new');
+	});
+
+	/* ---------------- dom-tree: ElementTraversal ---------------- */
+	section('dom-tree-traversal', 'element traversal properties skip text nodes', function() {
+		var p = mk();
+		p.appendChild(document.createTextNode('t1'));
+		var c1 = document.createElement('i');
+		var c2 = document.createElement('b');
+		p.appendChild(c1);
+		p.appendChild(document.createTextNode('t2'));
+		p.appendChild(c2);
+		check('dom-tree-traversal', 'first/lastElementChild, childElementCount, next/previousElementSibling',
+			p.firstElementChild === c1 && p.lastElementChild === c2 &&
+			p.childElementCount === 2 &&
+			c1.nextElementSibling === c2 && c2.previousElementSibling === c1 &&
+			c2.nextElementSibling === null);
+	});
+
+	/* ---------------- dom-tree: insertAdjacent + outerHTML ---------------- */
+	section('dom-tree-insertadjacentelement', 'insertAdjacentElement honors all four positions', function() {
+		var p = mk();
+		var mid = document.createElement('i');
+		p.appendChild(mid);
+		var bb = document.createElement('b');
+		var ab = document.createElement('u');
+		var be = document.createElement('s');
+		var ae = document.createElement('em');
+		var r1 = mid.insertAdjacentElement('beforebegin', bb);
+		var r2 = mid.insertAdjacentElement('afterbegin', ab);
+		var r3 = mid.insertAdjacentElement('beforeend', be);
+		var r4 = mid.insertAdjacentElement('afterend', ae);
+		check('dom-tree-insertadjacentelement', 'all four positions inserted and returned the element',
+			p.childNodes[0] === bb && mid.childNodes[0] === ab &&
+			mid.childNodes[1] === be && p.childNodes[1] === mid &&
+			p.childNodes[2] === ae && r1 === bb && r4 === ae);
+	});
+	section('dom-tree-insertadjacenttext', 'insertAdjacentText inserts a text node', function() {
+		var p = mk();
+		var el = document.createElement('i');
+		p.appendChild(el);
+		el.insertAdjacentText('beforeend', 'hello');
+		el.insertAdjacentText('afterend', 'bye');
+		check('dom-tree-insertadjacenttext', 'text landed inside and after the element',
+			el.childNodes.length === 1 && el.childNodes[0].nodeValue === 'hello' &&
+			p.childNodes[1].nodeType === 3 && p.childNodes[1].nodeValue === 'bye');
+	});
+	section('dom-tree-outerhtml', 'outerHTML getter serializes and setter replaces', function() {
+		var p = mk();
+		var el = document.createElement('span');
+		el.id = 'oh-test';
+		el.appendChild(document.createTextNode('inner'));
+		p.appendChild(el);
+		var html = el.outerHTML;
+		var okGet = typeof html === 'string' && html.indexOf('<span') === 0 &&
+			html.indexOf('id="oh-test"') >= 0 && html.indexOf('inner') >= 0 &&
+			html.indexOf('</span>') > 0;
+		el.outerHTML = '<b id="oh-replaced">new</b>';
+		var rep = document.getElementById('oh-replaced');
+		check('dom-tree-outerhtml', 'outerHTML get/set round trip',
+			okGet && rep !== null && rep.tagName.toLowerCase() === 'b' &&
+			rep.parentNode === p && document.getElementById('oh-test') === null);
+	});
+
+	/* ---------------- nodelist: Node.contains ---------------- */
+	section('nodelist-contains', 'Node.contains works for self, descendants and strangers', function() {
+		var p = mk();
+		var c = document.createElement('i');
+		var g = document.createElement('b');
+		c.appendChild(g);
+		p.appendChild(c);
+		var stranger = document.createElement('u');
+		check('nodelist-contains', 'contains() true for self/child/grandchild, false for stranger',
+			p.contains(p) === true && p.contains(c) === true && p.contains(g) === true &&
+			c.contains(g) === true && p.contains(stranger) === false &&
+			g.contains(p) === false && p.contains(null) === false);
+	});
+
+	/* ---------------- nodelist: NodeList.forEach / for..of ---------------- */
+	section('nodelist-foreach', 'NodeList.forEach visits every item with index and list', function() {
+		var p = mk();
+		p.appendChild(document.createElement('i'));
+		p.appendChild(document.createElement('b'));
+		p.appendChild(document.createElement('u'));
+		var list = p.querySelectorAll('*');
+		var seen = [];
+		var idxs = [];
+		var self = null;
+		list.forEach(function(node, i, l) {
+			seen.push(node);
+			idxs.push(i);
+			self = l;
+		});
+		check('nodelist-foreach', 'forEach iterated all items in order with (node, index, list)',
+			seen.length === 3 && seen[0] === p.childNodes[0] &&
+			seen[2] === p.childNodes[2] && idxs.join(',') === '0,1,2' && self === list);
+	});
+	section('nodelist-forof', 'for..of iterates a NodeList via @@iterator', function() {
+		var p = mk();
+		var a = document.createElement('i');
+		var b = document.createElement('b');
+		p.appendChild(a);
+		p.appendChild(b);
+		var list = p.querySelectorAll('*');
+		var count = 0;
+		var first = null;
+		var second = null;
+		for (var node of list) {
+			if (count === 0) first = node;
+			if (count === 1) second = node;
+			count++;
+		}
+		check('nodelist-forof', 'for..of yielded each NodeList item in order',
+			count === 2 && first === a && second === b &&
+			typeof list[Symbol.iterator] === 'function');
+	});
+
+	/* ---------------- raf: requestAnimationFrame ---------------- */
+	function rafSuite() {
+		if (typeof window.requestAnimationFrame !== 'function' ||
+				typeof window.cancelAnimationFrame !== 'function') {
+			check('raf-handle', 'requestAnimationFrame/cancelAnimationFrame are functions', false);
+			check('raf-fire', 'callback fired', false);
+			check('raf-timestamp', 'numeric timestamp delivered', false);
+			check('raf-monotonic', 'monotonic timestamps', false);
+			check('raf-cancel', 'cancelAnimationFrame prevented firing', false);
+			return;
+		}
+		check('raf-handle', 'requestAnimationFrame returns a numeric handle',
+			typeof window.requestAnimationFrame(function() {}) === 'number');
+		var tsA = -1;
+		var tsB = -1;
+		var cancelledFired = false;
+		window.requestAnimationFrame(function(ts) {
+			tsA = ts;
+			window.requestAnimationFrame(function(ts2) { tsB = ts2; });
+		});
+		var idC = window.requestAnimationFrame(function() { cancelledFired = true; });
+		window.cancelAnimationFrame(idC);
+		window.setTimeout(function() {
+			check('raf-fire', 'requestAnimationFrame invoked the callback', tsA !== -1);
+			check('raf-timestamp', 'callback received a finite numeric timestamp >= 0',
+				typeof tsA === 'number' && isFinite(tsA) && tsA >= 0);
+			check('raf-monotonic', 'timestamp is monotonic (non-decreasing) across frames',
+				tsB >= tsA);
+			check('raf-cancel', 'cancelAnimationFrame prevented the cancelled callback',
+				cancelledFired === false);
+		}, 300);
+	}
+	window.setTimeout(rafSuite, 30);
+
+	window.setTimeout(function() {
+		var summary = document.createElement('div');
+		summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+		document.getElementById('results').appendChild(summary);
+	}, 700);
+</script>
+</body>
+</html>

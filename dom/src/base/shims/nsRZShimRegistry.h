@@ -123,6 +123,17 @@ PRBool RZInstallInnerTextShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 /* RetroZilla (card 154): defined in dom/src/base/shims/nsRZDOMMiscShim.cpp */
 PRBool RZInstallDOMMiscShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZDOMMiscShim.cpp: the eager ChildNode /
+   ParentNode / ElementTraversal / insertAdjacent / outerHTML /
+   Node.contains / NodeList-iteration prototype patches
+   (RZInstallDOMTreeShim), gated by the retrozilla.dom.tree.enabled pref. */
+PRBool RZInstallDOMTreeShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZRAFShim.cpp: the eager
+   requestAnimationFrame / cancelAnimationFrame window globals
+   (RZInstallRAFShim), gated by the retrozilla.dom.raf.enabled pref. */
+PRBool RZInstallRAFShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 052): defined in content/html/content/src/nsGenericHTMLElement.cpp */
 PRBool RZInstallDOMShims(nsGlobalWindow* aWin, JSObject* aGlobal);
 

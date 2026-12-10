@@ -101,6 +101,7 @@ SHIM_CPPSRCS = \
 	nsRZInnerTextShim.cpp \
 	nsRZDOMMiscShim.cpp \
 	nsRZEventShim.cpp \
+	nsRZRAFShim.cpp \
 	$(NULL)
 
 CPPSRCS =			\
