@@ -1,0 +1,18 @@
+{
+  "file": "rz-net-samesite-tls.htm",
+  "scheme": "https",
+  "min_pass": 10,
+  "proof": {
+    "scheme": "http",
+    "prefs": {
+      "network.cookie.samesiteEnabled": false
+    },
+    "expect_fail": [
+      "samesite-strict-cross",
+      "samesite-lax-cross",
+      "samesite-case-insensitive",
+      "tls-prefs-modern-on",
+      "tls-prefs-no-legacy"
+    ]
+  }
+}

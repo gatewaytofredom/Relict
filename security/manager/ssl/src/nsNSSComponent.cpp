@@ -1528,7 +1528,13 @@ nsNSSComponent::InitializeNSS(PRBool showWarningBox)
       PRBool enabled;
       SSL_OptionSetDefault(SSL_ENABLE_SSL2, PR_FALSE);
       SSL_OptionSetDefault(SSL_V2_COMPATIBLE_HELLO, PR_FALSE);
-      SSL_OptionSetDefault(SSL_ENABLE_SSL3, PR_FALSE);
+      // SSL 3.0 is disabled by default (security.enable_ssl3 defaults to
+      // false); the pref is honored here so it can be re-enabled if needed.
+      enabled = PR_FALSE;
+      if (NS_FAILED(mPrefBranch->GetBoolPref("security.enable_ssl3", &enabled))) {
+        enabled = PR_FALSE;
+      }
+      SSL_OptionSetDefault(SSL_ENABLE_SSL3, enabled);
       enabled = PR_TRUE;
       if (NS_FAILED(mPrefBranch->GetBoolPref("security.enable_tls", &enabled))) {
         enabled = PR_TRUE;
@@ -2052,7 +2058,11 @@ nsNSSComponent::Observe(nsISupports *aSubject, const char *aTopic,
       SSL_OptionSetDefault(SSL_ENABLE_SSL2, PR_FALSE);
       SSL_OptionSetDefault(SSL_V2_COMPATIBLE_HELLO, PR_FALSE);
     } else if (prefName.Equals("security.enable_ssl3")) {
-      SSL_OptionSetDefault(SSL_ENABLE_SSL3, PR_FALSE);
+      enabled = PR_FALSE;
+      if (NS_FAILED(mPrefBranch->GetBoolPref("security.enable_ssl3", &enabled))) {
+        enabled = PR_FALSE;
+      }
+      SSL_OptionSetDefault(SSL_ENABLE_SSL3, enabled);
     } else if (prefName.Equals("security.ssl.enable_session_tickets")) {
       PRBool sessionTickets = PR_TRUE;
       if (NS_FAILED(mPrefBranch->GetBoolPref("security.ssl.enable_session_tickets",

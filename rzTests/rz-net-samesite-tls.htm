@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla SameSite cookie attribute and TLS pref hygiene test</title>
+</head>
+<body>
+<div id="out"></div>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  // The runner serves this page at 127.0.0.1. SameSite filtering compares the
+  // target host against the first-party (document) URI, so cross-site requests
+  // to 127.0.0.1 must come from a document on another host: a localhost iframe
+  // performs the kind=cross request, this top document performs kind=same.
+  // Both instances read the shared server observation log and emit the same
+  // assertion set, so whichever report is collected last is complete.
+  var isTop = (location.hostname === "127.0.0.1");
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;
+  var peerOrigin = (isTop ? location.protocol + "//localhost:" + location.port
+                           : location.protocol + "//127.0.0.1:" + location.port);
+
+  function xhrGet(url) {
+    var x = new XMLHttpRequest();
+    try {
+      x.open("GET", url, false);
+      x.send(null);
+      return x.responseText;
+    } catch (e) {
+      return "";
+    }
+  }
+
+  // fire a subresource request; image loads always send the request (with the
+  // document as first-party URI) even across origins
+  function fireRequest(url) {
+    var img = document.createElement("img");
+    img.src = url;
+    document.body.appendChild(img);
+  }
+
+  function cookieHeaderFor(kind) {
+    var text = xhrGet(origin + "/__rz/log?__rz_token=" + token);
+    var data = null;
+    try { data = JSON.parse(text); } catch (e) { return null; }
+    if (!data || !data.requests) { return null; }
+    var i, j, r, h, cookie = null;
+    for (i = 0; i < data.requests.length; i++) {
+      r = data.requests[i];
+      if (!r || !r.path || r.path.indexOf("/__rz/echo") !== 0) { continue; }
+      if (r.path.indexOf("kind=" + kind) === -1) { continue; }
+      for (j = 0; j < r.headers.length; j++) {
+        h = r.headers[j];
+        if (h && String(h[0]).toLowerCase() === "cookie") {
+          cookie = h[1];
+        }
+      }
+    }
+    return cookie;
+  }
+
+  function logHasBothKinds() {
+    var text = xhrGet(origin + "/__rz/log?__rz_token=" + token);
+    return text.indexOf("kind=same") !== -1 && text.indexOf("kind=cross") !== -1;
+  }
+
+  function tlsObservations() {
+    var text = xhrGet(origin + "/__rz/log?__rz_token=" + token);
+    var data = null;
+    try { data = JSON.parse(text); } catch (e) { return null; }
+    return data;
+  }
+
+  function run() {
+    if (isTop) {
+      // plant SameSite cookies for 127.0.0.1 via the cookie parser
+      document.cookie = "strictc=1; path=/; samesite=Strict";
+      document.cookie = "laxc=1; path=/; samesite=Lax";
+      document.cookie = "nonec=1; path=/; samesite=None";
+      document.cookie = "nsc=1; path=/; secure; samesite=None";
+      document.cookie = "bogus=1; path=/; samesite=Bogus";
+      document.cookie = "casec=1; path=/; samesite=STRICT";
+      // same-site request: first-party == target host
+      fireRequest(origin + "/__rz/echo?__rz_token=" + token + "&kind=same");
+      // spawn the cross-site document on localhost
+      var f = document.createElement("iframe");
+      f.src = peerOrigin + "/rz-net-samesite-tls.htm?__rz_token=" + token + "&iframe=1";
+      f.style.display = "none";
+      document.body.appendChild(f);
+    } else {
+      // cross-site request to 127.0.0.1: first-party is localhost
+      fireRequest(peerOrigin + "/__rz/echo?__rz_token=" + token + "&kind=cross");
+    }
+
+    // wait until both kinds of echo requests are in the log (the peer instance
+    // provides the other kind); poll on a timer so slow iframe loads still win
+    pollUntilReady(0);
+  }
+
+  function pollUntilReady(n) {
+    if (logHasBothKinds() || n >= 100) {
+      emitAssertions();
+      return;
+    }
+    window.setTimeout(function() { pollUntilReady(n + 1); }, 150);
+  }
+
+  function emitAssertions() {
+    var sameCookie = cookieHeaderFor("same");
+    var crossCookie = cookieHeaderFor("cross");
+    var sameStr = sameCookie === null ? "" : String(sameCookie);
+    var crossStr = crossCookie === null ? "" : String(crossCookie);
+
+    check(sameStr.indexOf("strictc=1") !== -1,
+          "samesite-strict-samesite",
+          "SameSite=Strict cookie sent on same-site request (cookie=" + sameStr + ")");
+    check(crossStr.indexOf("strictc=1") === -1,
+          "samesite-strict-cross",
+          "SameSite=Strict cookie withheld on cross-site request (cookie=" + crossStr + ")");
+
+    check(sameStr.indexOf("laxc=1") !== -1,
+          "samesite-lax-samesite",
+          "SameSite=Lax cookie sent on same-site request");
+    check(crossStr.indexOf("laxc=1") === -1,
+          "samesite-lax-cross",
+          "SameSite=Lax cookie withheld on cross-site request");
+
+    check(sameStr.indexOf("nonec=1") === -1,
+          "samesite-none-needs-secure",
+          "SameSite=None without Secure is rejected at set time");
+
+    check(crossStr.indexOf("nsc=1") !== -1,
+          "samesite-none-cross-allowed",
+          "SameSite=None with Secure sent on cross-site https request");
+
+    check(crossStr.indexOf("bogus=1") !== -1,
+          "samesite-invalid-unset",
+          "unknown SameSite value leaves the cookie unrestricted");
+
+    check(crossStr.indexOf("casec=1") === -1,
+          "samesite-case-insensitive",
+          "samesite=STRICT (mixed case) enforced as Strict");
+
+    // TLS hygiene: inspect the recorded handshakes of this test token
+    var data = tlsObservations();
+    var conns = (data && data.connections) ? data.connections : [];
+    var modern = false, legacy = false, sawTls = false, i, c;
+    for (i = 0; i < conns.length; i++) {
+      c = conns[i];
+      if (!c || !c.tls) { continue; }
+      sawTls = true;
+      var v = String(c.tls_version || "");
+      var cip = String(c.cipher || "");
+      if (v === "TLSv1.2" || v === "TLSv1.3") {
+        if (/GCM|CHACHA20/i.test(cip)) { modern = true; }
+      }
+      if (/^SSL/i.test(v) || v === "TLSv1" || v === "TLSv1.1" ||
+          /RC4|DES|3DES|NULL|MD5/i.test(cip)) {
+        legacy = true;
+      }
+    }
+    check(modern,
+          "tls-prefs-modern-on",
+          "TLS 1.2/1.3 handshake with AES-GCM or CHACHA20-Poly1305 observed (conns=" + conns.length + ")");
+    check(sawTls && !legacy,
+          "tls-prefs-no-legacy",
+          "no SSL 3.0 / RC4 / 3DES handshake observed over " + conns.length + " TLS connections");
+  }
+
+  try {
+    run();
+  } catch (e) {
+    check(false, "samesite-strict-samesite", "unexpected exception: " + e);
+    check(false, "samesite-strict-cross", "unexpected exception: " + e);
+    check(false, "samesite-lax-samesite", "unexpected exception: " + e);
+    check(false, "samesite-lax-cross", "unexpected exception: " + e);
+    check(false, "samesite-none-needs-secure", "unexpected exception: " + e);
+    check(false, "samesite-none-cross-allowed", "unexpected exception: " + e);
+    check(false, "samesite-invalid-unset", "unexpected exception: " + e);
+    check(false, "samesite-case-insensitive", "unexpected exception: " + e);
+    check(false, "tls-prefs-modern-on", "unexpected exception: " + e);
+    check(false, "tls-prefs-no-legacy", "unexpected exception: " + e);
+  }
+})();
+</script>
+</body>
+</html>
