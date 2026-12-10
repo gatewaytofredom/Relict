@@ -1251,17 +1251,17 @@ public:
     *aResult = nsnull;
     return NS_ERROR_NO_INTERFACE;
   }
-  NS_IMETHODIMP_(PRUint32) AddRef()
+  NS_IMETHODIMP_(nsrefcnt) AddRef()
   {
-    return (PRUint32)PR_AtomicIncrement(&mRefCnt);
+    return (nsrefcnt)PR_AtomicIncrement(&mRefCnt);
   }
-  NS_IMETHODIMP_(PRUint32) Release()
+  NS_IMETHODIMP_(nsrefcnt) Release()
   {
     PRInt32 c = PR_AtomicDecrement(&mRefCnt);
     if (c == 0) {
       delete this;
     }
-    return (PRUint32)c;
+    return (nsrefcnt)c;
   }
 
   NS_IMETHOD OnStartRequest(nsIRequest* aRequest, nsISupports* aCtxt)
