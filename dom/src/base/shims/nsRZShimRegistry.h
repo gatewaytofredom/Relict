@@ -141,6 +141,13 @@ PRBool RZInstallFetchShims(nsGlobalWindow* aWin, JSObject* aGlobal);
 
 PRBool RZInstallCSSShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZEventShim.cpp: the eager
+   addEventListener/removeEventListener/dispatchEvent options wrapper
+   (RZInstallEventShim) and the lazy event constructor / EventTarget
+   builtins (RZInstallEventBuiltins). */
+PRBool RZInstallEventShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+PRBool RZInstallEventBuiltins(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 098): defined in content/base/src/nsRZDataset.cpp */
 nsresult RZDefineDatasetFactory(JSContext* aCx, JSObject* aGlobal);
 

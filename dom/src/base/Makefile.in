@@ -100,6 +100,7 @@ SHIM_CPPSRCS = \
 	nsRZWebComponentsShim.cpp \
 	nsRZInnerTextShim.cpp \
 	nsRZDOMMiscShim.cpp \
+	nsRZEventShim.cpp \
 	$(NULL)
 
 CPPSRCS =			\
