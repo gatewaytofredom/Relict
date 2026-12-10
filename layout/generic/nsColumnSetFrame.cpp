@@ -47,6 +47,7 @@
 #include "nsStyleConsts.h"
 #include "nsCOMPtr.h"
 #include "nsReflowPath.h"
+#include "nsContentUtils.h"
 
 class nsColumnSetFrame : public nsHTMLContainerFrame {
 public:
@@ -224,19 +225,64 @@ nsColumnSetFrame::ChooseColumnStrategy(const nsHTMLReflowState& aReflowState)
     colHeight = aReflowState.mComputedHeight;
   }
 
+  /* RetroZilla (card 343): the unprefixed column-gap property is parsed
+     into the position struct's flex/grid side table (not nsStyleColumn),
+     so honor it here when present; it overrides -moz-column-gap.  Gated
+     behind a pref so the old behavior can be restored for proof runs.
+     Relative lengths were already resolved to pixels by nsRuleNode.
+     The column set frame may carry an anonymous pseudo context (e.g.
+     :-moz-scrolled-content behind overflow) whose position struct lost
+     the side table, so walk up through frames of the same element. */
   nscoord colGap = 0;
-  switch (colStyle->mColumnGap.GetUnit()) {
-    case eStyleUnit_Coord:
-      colGap = colStyle->mColumnGap.GetCoordValue();
-      break;
-    case eStyleUnit_Percent:
-      if (availContentWidth != NS_INTRINSICSIZE) {
-        colGap = NSToCoordRound(colStyle->mColumnGap.GetPercentValue()*availContentWidth);
+  const nsCSSValue* unprefixedGap = nsnull;
+  if (nsContentUtils::GetBoolPref("layout.css.unprefixed-column-gap.enabled",
+                                  PR_TRUE)) {
+    nsIContent* colContent = GetContent();
+    nsIFrame* gapFrame;
+    for (gapFrame = this; gapFrame; gapFrame = gapFrame->GetParent()) {
+      if (gapFrame->GetContent() != colContent) break;
+      const nsCSSValue& v =
+        gapFrame->GetStylePosition()->FlexGrid()->mColumnGap;
+      if (eCSSUnit_Null != v.GetUnit() && eCSSUnit_Inherit != v.GetUnit()) {
+        unprefixedGap = &v;
+        break;
       }
-      break;
-    default:
-      NS_NOTREACHED("Unknown gap type");
-      break;
+    }
+  }
+  if (unprefixedGap) {
+    switch (unprefixedGap->GetUnit()) {
+      case eCSSUnit_Pixel:
+        colGap = NSToCoordRound(unprefixedGap->GetFloatValue() *
+                                GetPresContext()->ScaledPixelsToTwips());
+        break;
+      case eCSSUnit_Percent:
+        if (availContentWidth != NS_INTRINSICSIZE) {
+          colGap = NSToCoordRound(unprefixedGap->GetPercentValue()*(float)availContentWidth);
+        }
+        break;
+      case eCSSUnit_Enumerated:
+        colGap = 0; /* normal */
+        break;
+      default:
+        if (unprefixedGap->IsFixedLengthUnit()) {
+          colGap = unprefixedGap->GetLengthTwips();
+        }
+        break;
+    }
+  } else {
+    switch (colStyle->mColumnGap.GetUnit()) {
+      case eStyleUnit_Coord:
+        colGap = colStyle->mColumnGap.GetCoordValue();
+        break;
+      case eStyleUnit_Percent:
+        if (availContentWidth != NS_INTRINSICSIZE) {
+          colGap = NSToCoordRound(colStyle->mColumnGap.GetPercentValue()*availContentWidth);
+        }
+        break;
+      default:
+        NS_NOTREACHED("Unknown gap type");
+        break;
+    }
   }
 
   PRInt32 numColumns = colStyle->mColumnCount;

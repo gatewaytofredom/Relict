@@ -958,6 +958,14 @@ static void RZAffineTransformPoint(const RZAffine& m, float x, float y,
   oy = m.b * x + m.d * y + m.f;
 }
 
+/* NaN check without C99 isfinite(): a NaN is the only float that does not
+   compare equal to itself. */
+static PRBool RZAffineIsFinite(const RZAffine& m)
+{
+  return m.a == m.a && m.b == m.b && m.c == m.c &&
+         m.d == m.d && m.e == m.e && m.f == m.f;
+}
+
 /* Resolve one transform argument to app units (twips).  Percentages are
    relative to aRef. */
 static float RZTransformArg(const nsCSSValue& aValue,
@@ -1093,6 +1101,12 @@ RZComputeTransform(const nsIFrame* aFrame, nsPresContext* aPresContext,
     else if (eCSSKeyword_bottom == kw) oy = h;
   }
 
+  /* RetroZilla (card 343): 3D transform functions are projected to their
+     2D affine part; gate behind a pref so the old drop behavior can be
+     restored for comparison/negative-control runs. */
+  PRBool allow3d = nsContentUtils::GetBoolPref("layout.css.transform-3d.enabled",
+                                               PR_TRUE);
+
   RZAffine m;
   RZAffineIdentity(m);
   RZAffine t;
@@ -1153,8 +1167,43 @@ RZComputeTransform(const nsIFrame* aFrame, nsPresContext* aPresContext,
       f.e = RZTransformArg(fn->Item(5), aFrame, aPresContext, w, scale);
       f.f = RZTransformArg(fn->Item(6), aFrame, aPresContext, h, scale);
     }
+    else if (allow3d && name.EqualsLiteral("translate3d") && argc >= 2) {
+      /* 2D affine part of translate3d(x, y, z); z needs perspective, which
+         this engine does not have, so it is dropped. */
+      f.e = RZTransformArg(fn->Item(1), aFrame, aPresContext, w, scale);
+      f.f = RZTransformArg(fn->Item(2), aFrame, aPresContext, h, scale);
+    }
+    else if (allow3d && name.EqualsLiteral("translateZ") && argc >= 1) {
+      /* pure z translation has no 2D affine effect: identity */
+    }
+    else if (allow3d && name.EqualsLiteral("scale3d") && argc >= 2) {
+      /* 2D affine part of scale3d(sx, sy, sz); sz is dropped. */
+      f.a = RZTransformArg(fn->Item(1), aFrame, aPresContext, 0.0f, 1.0f);
+      f.d = RZTransformArg(fn->Item(2), aFrame, aPresContext, 0.0f, 1.0f);
+    }
+    else if (allow3d && name.EqualsLiteral("rotateZ") && argc >= 1) {
+      /* rotateZ(a) is the 2D rotation rotate(a). */
+      float rad = RZAngleToRadians(fn->Item(1));
+      float cosv = (float)cos(rad), sinv = (float)sin(rad);
+      f.a = cosv; f.b = sinv; f.c = -sinv; f.d = cosv;
+    }
+    else if (allow3d && name.EqualsLiteral("matrix3d") && argc >= 16) {
+      /* Column-major 4x4; keep the 2D affine block m11 m12 m21 m22 m41 m42.
+         The m41/m42 translation components are <number> (px) per spec. */
+      f.a = RZTransformArg(fn->Item(1), aFrame, aPresContext, 0.0f, 1.0f);
+      f.b = RZTransformArg(fn->Item(2), aFrame, aPresContext, 0.0f, 1.0f);
+      f.c = RZTransformArg(fn->Item(5), aFrame, aPresContext, 0.0f, 1.0f);
+      f.d = RZTransformArg(fn->Item(6), aFrame, aPresContext, 0.0f, 1.0f);
+      f.e = RZTransformArg(fn->Item(13), aFrame, aPresContext, w, scale);
+      f.f = RZTransformArg(fn->Item(14), aFrame, aPresContext, h, scale);
+      if (eCSSUnit_Number == fn->Item(13).GetUnit()) f.e *= scale;
+      if (eCSSUnit_Number == fn->Item(14).GetUnit()) f.f *= scale;
+    }
     else {
       continue;
+    }
+    if (!RZAffineIsFinite(f)) {
+      RZAffineIdentity(f);
     }
     RZAffineMultiply(m, f);
   }

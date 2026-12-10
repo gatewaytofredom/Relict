@@ -1,0 +1,17 @@
+{
+  "file": "rz-css-transform3d-columngap.htm",
+  "min_pass": 9,
+  "proof": {
+    "prefs": {
+      "layout.css.transform-3d.enabled": false,
+      "layout.css.unprefixed-column-gap.enabled": false
+    },
+    "expect_fail": [
+      "transform3d-translate3d",
+      "transform3d-scale3d",
+      "transform3d-rotatez",
+      "transform3d-matrix3d",
+      "columngap-layout"
+    ]
+  }
+}
