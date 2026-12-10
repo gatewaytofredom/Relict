@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>rz-css-supports-nested</title>
+<style>
+  .base { color: rgb(1, 1, 1); }
+
+  /* value validation: supported values must be accepted, unsupported
+     values on known properties and unknown properties must be rejected */
+  @supports (display: grid) { #v-grid { color: rgb(10, 0, 0); } }
+  @supports (display: block) { #v-block { color: rgb(11, 0, 0); } }
+  @supports (display: subgrid) { #v-subgrid { color: rgb(12, 0, 0); } }
+  @supports (filter: blur(5px)) { #v-blur { color: rgb(13, 0, 0); } }
+  @supports (filter: brightness(50%)) { #v-bright { color: rgb(14, 0, 0); } }
+  @supports (filter: notafilter(3px)) { #v-badfilter { color: rgb(15, 0, 0); } }
+  @supports (bogus-prop-xyz: 1) { #v-unknown { color: rgb(16, 0, 0); } }
+  @supports (width: calc(100% - 10px)) { #v-calc { color: rgb(17, 0, 0); } }
+
+  /* nested parenthesized conditions and not/and/or combinations */
+  @supports ((display: grid) and (color: red)) { #n-and { color: rgb(20, 0, 0); } }
+  @supports ((display: subgrid) and (color: red)) { #n-and-bad { color: rgb(21, 0, 0); } }
+  @supports not ((display: subgrid)) { #n-not { color: rgb(22, 0, 0); } }
+  @supports (display: grid) and ((color: red) or (display: subgrid)) { #n-mixed { color: rgb(23, 0, 0); } }
+  @supports ((display: subgrid) or (bogus-prop-xyz: 1)) { #n-or-bad { color: rgb(24, 0, 0); } }
+  @supports not (display: subgrid) and (display: grid) { #n-notand { color: rgb(25, 0, 0); } }
+  @supports (((display: grid))) { #n-deep { color: rgb(26, 0, 0); } }
+  @supports ((display: grid) or (display: subgrid)) and (color: red) { #n-orand { color: rgb(27, 0, 0); } }
+
+  /* selector() queries */
+  @supports selector(:has(*)) { #s-has { color: rgb(30, 0, 0); } }
+  @supports selector(div > .foo) { #s-valid { color: rgb(31, 0, 0); } }
+  @supports selector(::bogus-pseudo-xyz) { #s-invalid { color: rgb(32, 0, 0); } }
+  @supports not selector(::bogus-pseudo-xyz) { #s-not-invalid { color: rgb(33, 0, 0); } }
+</style>
+</head>
+<body>
+  <div id="v-grid" class="base"></div>
+  <div id="v-block" class="base"></div>
+  <div id="v-subgrid" class="base"></div>
+  <div id="v-blur" class="base"></div>
+  <div id="v-bright" class="base"></div>
+  <div id="v-badfilter" class="base"></div>
+  <div id="v-unknown" class="base"></div>
+  <div id="v-calc" class="base"></div>
+
+  <div id="n-and" class="base"></div>
+  <div id="n-and-bad" class="base"></div>
+  <div id="n-not" class="base"></div>
+  <div id="n-mixed" class="base"></div>
+  <div id="n-or-bad" class="base"></div>
+  <div id="n-notand" class="base"></div>
+  <div id="n-deep" class="base"></div>
+  <div id="n-orand" class="base"></div>
+
+  <div id="s-has" class="base"></div>
+  <div id="s-valid" class="base"></div>
+  <div id="s-invalid" class="base"></div>
+  <div id="s-not-invalid" class="base"></div>
+
+  <pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function colorOf(id) {
+    return getComputedStyle(document.getElementById(id), null).color;
+  }
+  var BASE = "rgb(1, 1, 1)";
+
+  try {
+    assert("value-check",
+           colorOf("v-grid") === "rgb(10, 0, 0)" &&
+           colorOf("v-block") === "rgb(11, 0, 0)" &&
+           colorOf("v-subgrid") === BASE &&
+           colorOf("v-blur") === BASE &&
+           colorOf("v-bright") === "rgb(14, 0, 0)" &&
+           colorOf("v-badfilter") === BASE &&
+           colorOf("v-unknown") === BASE &&
+           colorOf("v-calc") === "rgb(17, 0, 0)",
+           "@supports validates values: display:grid/block and filter:brightness(50%) and width:calc() accepted; display:subgrid, filter:blur(5px), filter:notafilter(3px) and unknown property rejected");
+
+    assert("nested",
+           colorOf("n-and") === "rgb(20, 0, 0)" &&
+           colorOf("n-and-bad") === BASE &&
+           colorOf("n-not") === "rgb(22, 0, 0)" &&
+           colorOf("n-mixed") === "rgb(23, 0, 0)" &&
+           colorOf("n-or-bad") === BASE &&
+           colorOf("n-notand") === "rgb(25, 0, 0)" &&
+           colorOf("n-deep") === "rgb(26, 0, 0)" &&
+           colorOf("n-orand") === "rgb(27, 0, 0)",
+           "nested parenthesized conditions and not/and/or combinations evaluate accurately");
+
+    assert("selector-has",
+           colorOf("s-has") === "rgb(30, 0, 0)",
+           "@supports selector(:has(*)) evaluates true");
+
+    assert("selector",
+           colorOf("s-valid") === "rgb(31, 0, 0)" &&
+           colorOf("s-invalid") === BASE &&
+           colorOf("s-not-invalid") === "rgb(33, 0, 0)",
+           "@supports selector(div > .foo) true, invalid selector() false, not selector(invalid) true");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

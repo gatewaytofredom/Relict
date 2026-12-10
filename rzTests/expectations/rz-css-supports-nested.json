@@ -1,0 +1,12 @@
+{
+  "file": "rz-css-supports-nested.htm",
+  "min_pass": 4,
+  "proof": {
+    "prefs": {
+      "layout.css.has-selector.enabled": false
+    },
+    "expect_fail": [
+      "selector-has"
+    ]
+  }
+}
