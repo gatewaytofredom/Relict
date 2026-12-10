@@ -473,28 +473,386 @@ math_toSource(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 }
 #endif
 
+/*
+ * RetroZilla (ES6): helpers for the Math extensions below.  All of them are
+ * built from the C89 <math.h> functions (pow/log/exp/sqrt/fabs/floor) so the
+ * file keeps compiling with VC6 SP5, which lacks the C99 helpers cbrt,
+ * log2, log1p, expm1, hypot and the hyperbolic functions.
+ */
+
+/* log(1 + x) computed accurately for small x (C89, no log1p). */
+static jsdouble
+rz_log1p(JSContext *cx, jsdouble x)
+{
+    jsdouble term, sum;
+    int n;
+
+    if (x != x)
+        return x;                       /* NaN */
+    if (x == 0)
+        return x;                       /* preserves -0 */
+    if (x == -1)
+        return *cx->runtime->jsNegativeInfinity;
+    if (x < -1)
+        return *cx->runtime->jsNaN;
+    if (x - x != 0)
+        return x;                       /* +Inf */
+    if (fd_fabs(x) > 0.5)
+        return fd_log(1 + x);
+    /* Taylor series: log(1+x) = x - x^2/2 + x^3/3 - ... */
+    sum = x;
+    term = x;
+    for (n = 2; n < 200; n++) {
+        term *= -x;
+        sum += term / n;
+        if (fd_fabs(term / n) <= 1e-18 * fd_fabs(sum))
+            break;
+    }
+    return sum;
+}
+
+/* exp(x) - 1 computed accurately for small x (C89, no expm1). */
+static jsdouble
+rz_expm1(JSContext *cx, jsdouble x)
+{
+    jsdouble term, sum;
+    int n;
+
+    if (x != x)
+        return x;                       /* NaN */
+    if (x == 0)
+        return x;                       /* preserves -0 */
+    if (x - x != 0)
+        return (x > 0) ? x : -1;        /* +Inf -> +Inf, -Inf -> -1 */
+    if (fd_fabs(x) > 0.5)
+        return fd_exp(x) - 1;
+    /* Taylor series: expm1(x) = x + x^2/2! + x^3/3! + ... */
+    sum = x;
+    term = x;
+    for (n = 2; n < 200; n++) {
+        term *= x / n;
+        sum += term;
+        if (fd_fabs(term) <= 1e-18 * fd_fabs(sum))
+            break;
+    }
+    return sum;
+}
+
+/* cube root via C89 pow plus one Newton refinement step. */
+static jsdouble
+rz_cbrt(jsdouble x)
+{
+    jsdouble y, ax;
+
+    if (x != x || x == 0 || x - x != 0)
+        return x;                       /* NaN, +-0, +-Inf pass through */
+    ax = fd_fabs(x);
+    y = fd_pow(ax, 1.0 / 3.0);
+    /* Newton: y = (2y + a/y^2) / 3 */
+    y = (2 * y + ax / (y * y)) / 3;
+    return (x < 0) ? -y : y;
+}
+
+static JSBool
+math_trunc(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(x))
+        z = x;
+    else if (x == 0)
+        z = x;                          /* preserves -0 */
+    else
+        z = (x > 0) ? fd_floor(x) : -fd_floor(-x);
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_sign(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x != x)
+        z = x;                          /* NaN */
+    else if (x > 0)
+        z = 1;
+    else if (x < 0)
+        z = -1;
+    else
+        z = x;                          /* +-0 */
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_imul(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    int32 a, b;
+    jsdouble z;
+    uint32 p;
+
+    if (!JS_ValueToECMAInt32(cx, argv[0], &a))
+        return JS_FALSE;
+    if (!JS_ValueToECMAInt32(cx, argv[1], &b))
+        return JS_FALSE;
+    /* 32x32 -> 32 bit multiply wrapping mod 2^32; do it in double to stay
+     * portable on platforms where uint32 is wider than 16 bits. */
+    p = (uint32)((uint32)a * (uint32)b);
+    z = (jsdouble)p;
+    if (z >= 2147483648.0)
+        z -= 4294967296.0;
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_clz32(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    uint32 x;
+    int n;
+
+    if (!JS_ValueToECMAUint32(cx, argv[0], &x))
+        return JS_FALSE;
+    n = 0;
+    if (x == 0) {
+        n = 32;
+    } else {
+        while ((x & 0x80000000) == 0) {
+            x <<= 1;
+            n++;
+        }
+    }
+    *rval = INT_TO_JSVAL(n);
+    return JS_TRUE;
+}
+
+static JSBool
+math_hypot(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, q, r, z;
+    uintN i;
+
+    /* sqrt(sum of squares) with scaling to avoid overflow/underflow. */
+    z = 0;
+    for (i = 0; i < argc; i++) {
+        if (!js_ValueToNumber(cx, argv[i], &x))
+            return JS_FALSE;
+        if (x != x)
+            return js_NewNumberValue(cx, x, rval);  /* NaN wins */
+        if (x - x != 0)
+            return js_NewNumberValue(cx, x, rval);  /* +-Inf */
+        x = fd_fabs(x);
+        if (x > z)
+            z = x;
+    }
+    if (z == 0) {
+        *rval = JSVAL_ZERO;             /* all args were +-0 */
+        return JS_TRUE;
+    }
+    r = 0;
+    for (i = 0; i < argc; i++) {
+        if (!js_ValueToNumber(cx, argv[i], &x))
+            return JS_FALSE;
+        q = fd_fabs(x) / z;
+        r += q * q;
+    }
+    return js_NewNumberValue(cx, z * fd_sqrt(r), rval);
+}
+
+static JSBool
+math_cbrt(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    return js_NewNumberValue(cx, rz_cbrt(x), rval);
+}
+
+static JSBool
+math_log2(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x == 1)
+        return js_NewNumberValue(cx, 0, rval);
+    return js_NewNumberValue(cx, fd_log(x) / M_LN2, rval);
+}
+
+static JSBool
+math_log10(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x == 1)
+        return js_NewNumberValue(cx, 0, rval);
+    /* log10 is C89, so call it directly for exact results (log10(1000)==3). */
+    return js_NewNumberValue(cx, log10(x), rval);
+}
+
+static JSBool
+math_log1p(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    return js_NewNumberValue(cx, rz_log1p(cx, x), rval);
+}
+
+static JSBool
+math_expm1(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    return js_NewNumberValue(cx, rz_expm1(cx, x), rval);
+}
+
+static JSBool
+math_sinh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, e, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(x))
+        return js_NewNumberValue(cx, x, rval);
+    if (fd_fabs(x) > 710)
+        return js_NewNumberValue(cx, (x > 0) ? x : -x, rval); /* +-Inf */
+    e = fd_exp(x);
+    z = (e - 1 / e) / 2;
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_cosh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, e, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x != x)
+        return js_NewNumberValue(cx, x, rval);
+    if (fd_fabs(x) > 710)
+        return js_NewNumberValue(cx, fd_fabs(x) + fd_fabs(x), rval); /* +Inf */
+    e = fd_exp(fd_fabs(x));
+    z = (e + 1 / e) / 2;
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_tanh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, e, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x != x)
+        return js_NewNumberValue(cx, x, rval);
+    if (x - x != 0)
+        return js_NewNumberValue(cx, (x > 0) ? 1 : -1, rval); /* +-Inf -> +-1 */
+    if (fd_fabs(x) > 20)
+        return js_NewNumberValue(cx, (x > 0) ? 1 : -1, rval);
+    e = fd_exp(2 * x);
+    z = (e - 1) / (e + 1);
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_asinh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(x))
+        return js_NewNumberValue(cx, x, rval);
+    if (fd_fabs(x) < 1e-8)
+        z = x;                          /* asinh(x) ~ x for tiny x */
+    else
+        z = fd_log(x + fd_sqrt(x * x + 1));
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_acosh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x < 1)
+        return js_NewNumberValue(cx, *cx->runtime->jsNaN, rval);
+    z = fd_log(x + fd_sqrt((x - 1) * (x + 1)));
+    return js_NewNumberValue(cx, z, rval);
+}
+
+static JSBool
+math_atanh(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsdouble x, z;
+
+    if (!js_ValueToNumber(cx, argv[0], &x))
+        return JS_FALSE;
+    if (x != x)
+        return js_NewNumberValue(cx, x, rval);
+    if (x == 1)
+        return js_NewNumberValue(cx, *cx->runtime->jsPositiveInfinity, rval);
+    if (x == -1)
+        return js_NewNumberValue(cx, *cx->runtime->jsNegativeInfinity, rval);
+    if (fd_fabs(x) > 1)
+        return js_NewNumberValue(cx, *cx->runtime->jsNaN, rval);
+    /* 0.5 * log((1+x)/(1-x)) computed as 0.5 * log1p(2x/(1-x)). */
+    z = 0.5 * rz_log1p(cx, 2 * x / (1 - x));
+    return js_NewNumberValue(cx, z, rval);
+}
+
 static JSFunctionSpec math_static_methods[] = {
 #if JS_HAS_TOSOURCE
     {js_toSource_str,   math_toSource,          0, 0, 0},
 #endif
     {"abs",             math_abs,               1, 0, 0},
     {"acos",            math_acos,              1, 0, 0},
+    {"acosh",           math_acosh,             1, 0, 0},
     {"asin",            math_asin,              1, 0, 0},
+    {"asinh",           math_asinh,             1, 0, 0},
     {"atan",            math_atan,              1, 0, 0},
     {"atan2",           math_atan2,             2, 0, 0},
+    {"atanh",           math_atanh,             1, 0, 0},
+    {"cbrt",            math_cbrt,              1, 0, 0},
     {"ceil",            math_ceil,              1, 0, 0},
+    {"clz32",           math_clz32,             1, 0, 0},
     {"cos",             math_cos,               1, 0, 0},
+    {"cosh",            math_cosh,              1, 0, 0},
     {"exp",             math_exp,               1, 0, 0},
+    {"expm1",           math_expm1,             1, 0, 0},
     {"floor",           math_floor,             1, 0, 0},
+    {"hypot",           math_hypot,             2, 0, 0},
+    {"imul",            math_imul,              2, 0, 0},
     {"log",             math_log,               1, 0, 0},
+    {"log10",           math_log10,             1, 0, 0},
+    {"log1p",           math_log1p,             1, 0, 0},
+    {"log2",            math_log2,              1, 0, 0},
     {"max",             math_max,               2, 0, 0},
     {"min",             math_min,               2, 0, 0},
     {"pow",             math_pow,               2, 0, 0},
     {"random",          math_random,            0, 0, 0},
     {"round",           math_round,             1, 0, 0},
+    {"sign",            math_sign,              1, 0, 0},
     {"sin",             math_sin,               1, 0, 0},
-    {"sqrt",            math_sqrt,              1, 0, 0},
+    {"sinh",            math_sinh,              1, 0, 0},
+    {"sqrt",            math_sqrt,             1, 0, 0},
     {"tan",             math_tan,               1, 0, 0},
+    {"tanh",            math_tanh,              1, 0, 0},
+    {"trunc",           math_trunc,             1, 0, 0},
     {0,0,0,0,0}
 };
 

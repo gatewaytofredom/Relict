@@ -161,6 +161,96 @@ static JSFunctionSpec number_functions[] = {
     {0,0,0,0,0}
 };
 
+/*
+ * RetroZilla (ES6): Number statics.  Unlike the global isNaN/isFinite above,
+ * these do NOT coerce their argument to a number (ES6 20.1.2.2/20.1.2.3).
+ */
+static JSBool
+num_static_isNaN(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval)
+{
+    JSBool isnan;
+
+    isnan = JS_FALSE;
+    if (argc > 0 && JSVAL_IS_NUMBER(argv[0])) {
+        if (JSVAL_IS_INT(argv[0]))
+            isnan = JS_FALSE;
+        else
+            isnan = JSDOUBLE_IS_NaN(*JSVAL_TO_DOUBLE(argv[0]));
+    }
+    *rval = BOOLEAN_TO_JSVAL(isnan);
+    return JS_TRUE;
+}
+
+static JSBool
+num_static_isFinite(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                    jsval *rval)
+{
+    JSBool isfinite;
+
+    isfinite = JS_FALSE;
+    if (argc > 0 && JSVAL_IS_NUMBER(argv[0])) {
+        if (JSVAL_IS_INT(argv[0]))
+            isfinite = JS_TRUE;
+        else
+            isfinite = JSDOUBLE_IS_FINITE(*JSVAL_TO_DOUBLE(argv[0]));
+    }
+    *rval = BOOLEAN_TO_JSVAL(isfinite);
+    return JS_TRUE;
+}
+
+/* ES6 20.1.2.4 Number.isInteger: no coercion, finite, floor(x) == x. */
+static JSBool
+num_static_isInteger(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                     jsval *rval)
+{
+    jsdouble x;
+    JSBool isint;
+
+    isint = JS_FALSE;
+    if (argc > 0 && JSVAL_IS_NUMBER(argv[0])) {
+        if (JSVAL_IS_INT(argv[0])) {
+            isint = JS_TRUE;
+        } else {
+            x = *JSVAL_TO_DOUBLE(argv[0]);
+            isint = JSDOUBLE_IS_FINITE(x) && floor(x) == x;
+        }
+    }
+    *rval = BOOLEAN_TO_JSVAL(isint);
+    return JS_TRUE;
+}
+
+/* ES6 20.1.2.5 Number.isSafeInteger: isInteger and |x| <= 2^53 - 1. */
+static JSBool
+num_static_isSafeInteger(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                         jsval *rval)
+{
+    jsdouble x;
+    JSBool safe;
+
+    safe = JS_FALSE;
+    if (argc > 0 && JSVAL_IS_NUMBER(argv[0])) {
+        if (JSVAL_IS_INT(argv[0])) {
+            x = (jsdouble)JSVAL_TO_INT(argv[0]);
+            safe = fabs(x) <= 9007199254740991.0;
+        } else {
+            x = *JSVAL_TO_DOUBLE(argv[0]);
+            safe = JSDOUBLE_IS_FINITE(x) && floor(x) == x &&
+                   fabs(x) <= 9007199254740991.0;
+        }
+    }
+    *rval = BOOLEAN_TO_JSVAL(safe);
+    return JS_TRUE;
+}
+
+static JSFunctionSpec number_static_functions[] = {
+    {js_isNaN_str,          num_static_isNaN,         1,0,0},
+    {js_isFinite_str,       num_static_isFinite,      1,0,0},
+    {"isInteger",           num_static_isInteger,     1,0,0},
+    {"isSafeInteger",       num_static_isSafeInteger, 1,0,0},
+    {0,0,0,0,0}
+};
+
 JSClass js_NumberClass = {
     js_Number_str,
     JSCLASS_HAS_PRIVATE | JSCLASS_HAS_CACHED_PROTO(JSProto_Number),
@@ -509,13 +599,16 @@ enum nc_slot {
     NC_NEGATIVE_INFINITY,
     NC_MAX_VALUE,
     NC_MIN_VALUE,
+    NC_MAX_SAFE_INTEGER,
+    NC_EPSILON,
     NC_LIMIT
 };
 
 /*
  * Some to most C compilers forbid spelling these at compile time, or barf
  * if you try, so all but MAX_VALUE are set up by js_InitRuntimeNumberState
- * using union jsdpun.
+ * using union jsdpun.  MAX_SAFE_INTEGER (2^53 - 1) and EPSILON (2^-52) are
+ * exactly representable as doubles, so they are spelled at compile time.
  */
 static JSConstDoubleSpec number_constants[] = {
     {0,                         js_NaN_str,          0,{0,0,0}},
@@ -523,6 +616,8 @@ static JSConstDoubleSpec number_constants[] = {
     {0,                         "NEGATIVE_INFINITY", 0,{0,0,0}},
     {1.7976931348623157E+308,   "MAX_VALUE",         0,{0,0,0}},
     {0,                         "MIN_VALUE",         0,{0,0,0}},
+    {9007199254740991,          "MAX_SAFE_INTEGER",  0,{0,0,0}},
+    {2.220446049250313E-16,     "EPSILON",           0,{0,0,0}},
     {0,0,0,{0,0,0}}
 };
 
@@ -631,6 +726,9 @@ js_InitNumberClass(JSContext *cx, JSObject *obj)
         return NULL;
     OBJ_SET_SLOT(cx, proto, JSSLOT_PRIVATE, JSVAL_ZERO);
     if (!JS_DefineConstDoubles(cx, ctor, number_constants))
+        return NULL;
+    /* RetroZilla (ES6): Number statics on the constructor (20.1.2). */
+    if (!JS_DefineFunctions(cx, ctor, number_static_functions))
         return NULL;
 
     /* ECMA 15.1.1.1 */

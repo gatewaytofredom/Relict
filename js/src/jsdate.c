@@ -64,6 +64,7 @@
 #include "jsconfig.h"
 #include "jscntxt.h"
 #include "jsdate.h"
+#include "jsexn.h"
 #include "jsinterp.h"
 #include "jsnum.h"
 #include "jsobj.h"
@@ -1901,6 +1902,110 @@ date_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return date_format(cx, *date, FORMATSPEC_FULL, rval);
 }
 
+/*
+ * RetroZilla (ES6): raise a RangeError with the given message without
+ * needing a js.msg entry (js.msg is owned by another subsystem).  The error
+ * object gets the RangeError prototype, so `e instanceof RangeError` and
+ * e.name === "RangeError" both hold.
+ */
+static JSBool
+date_throwRangeError(JSContext *cx, JSObject *obj, const char *message)
+{
+    JSObject *ctor, *errObj;
+    jsval pv;
+    JSString *str;
+
+    if (!JS_GetClassObject(cx, obj, JSProto_RangeError, &ctor) || !ctor) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    if (!JS_GetProperty(cx, ctor, "prototype", &pv) || !JSVAL_IS_OBJECT(pv)) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    errObj = js_NewObject(cx, &js_ErrorClass, JSVAL_TO_OBJECT(pv), NULL);
+    if (!errObj)
+        return JS_FALSE;
+    str = JS_NewStringCopyZ(cx, message);
+    if (!str)
+        return JS_FALSE;
+    if (!JS_DefineProperty(cx, errObj, "message", STRING_TO_JSVAL(str),
+                           NULL, NULL, JSPROP_ENUMERATE))
+        return JS_FALSE;
+    JS_SetPendingException(cx, OBJECT_TO_JSVAL(errObj));
+    return JS_FALSE;
+}
+
+/*
+ * RetroZilla (ES6 20.3.4.36): Date.prototype.toISOString.
+ * Formats the UTC time value as an ISO-8601 string:
+ *   YYYY-MM-DDTHH:mm:ss.sssZ   (years 0..9999, zero padded to 4 digits)
+ *   +YYYYYY-... / -YYYYYY-...  (expanded years, sign plus 6 digits)
+ * Throws RangeError on an invalid (NaN) time value.
+ */
+static JSBool
+date_toISOString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval)
+{
+    char buf[40];
+    char yearbuf[8];
+    JSString *str;
+    jsdouble t;
+    jsint year;
+    long ay;
+    jsdouble *date = date_getProlog(cx, obj, argv);
+
+    if (!date)
+        return JS_FALSE;
+    t = *date;
+    if (!JSDOUBLE_IS_FINITE(t))
+        return date_throwRangeError(cx, obj, "Invalid Date");
+    year = YearFromTime(t);
+    if (year >= 0 && year <= 9999) {
+        JS_snprintf(yearbuf, sizeof yearbuf, "%.4d", year);
+    } else {
+        /* Expanded year: sign plus at least 6 digits (ECMA 20.3.4.36). */
+        ay = (long)year;
+        if (ay < 0)
+            ay = -ay;
+        JS_snprintf(yearbuf, sizeof yearbuf, "%c%.6ld", (year < 0) ? '-' : '+',
+                    ay);
+    }
+    JS_snprintf(buf, sizeof buf, "%s-%.2d-%.2dT%.2d:%.2d:%.2d.%.3dZ",
+                yearbuf,
+                MonthFromTime(t) + 1,
+                DateFromTime(t),
+                HourFromTime(t),
+                MinFromTime(t),
+                SecFromTime(t),
+                msFromTime(t));
+    str = JS_NewStringCopyZ(cx, buf);
+    if (!str)
+        return JS_FALSE;
+    *rval = STRING_TO_JSVAL(str);
+    return JS_TRUE;
+}
+
+/*
+ * RetroZilla (ES6 20.3.4.35): Date.prototype.toJSON.
+ * Returns null for an invalid date, else the toISOString() string.
+ * JSON.stringify picks this up through its toJSON hook.
+ */
+static JSBool
+date_toJSON(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+            jsval *rval)
+{
+    jsdouble *date = date_getProlog(cx, obj, argv);
+
+    if (!date)
+        return JS_FALSE;
+    if (!JSDOUBLE_IS_FINITE(*date)) {
+        *rval = JSVAL_NULL;
+        return JS_TRUE;
+    }
+    return date_toISOString(cx, obj, argc, argv, rval);
+}
+
 static JSBool
 date_valueOf(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
              jsval *rval)
@@ -1977,6 +2082,8 @@ static JSFunctionSpec date_methods[] = {
     {"setMilliseconds",     date_setMilliseconds,   1,0,0 },
     {"setUTCMilliseconds",  date_setUTCMilliseconds,1,0,0 },
     {"toUTCString",         date_toGMTString,       0,0,0 },
+    {"toISOString",         date_toISOString,       0,0,0 },
+    {"toJSON",              date_toJSON,            1,0,0 },
     {js_toLocaleString_str, date_toLocaleString,    0,0,0 },
     {"toLocaleDateString",  date_toLocaleDateString,0,0,0 },
     {"toLocaleTimeString",  date_toLocaleTimeString,0,0,0 },
