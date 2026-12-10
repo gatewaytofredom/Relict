@@ -264,6 +264,12 @@ CSS_PROP_DISPLAY(transform, transform, Transform, Display, mTransform, eCSSType_
 CSS_PROP_DISPLAY(transform-origin, transform_origin, TransformOrigin, Display, mTransformOrigin, eCSSType_Value, nsnull)
 /* RetroZilla (card 036) */
 CSS_PROP_DISPLAY(object-fit, object_fit, ObjectFit, Display, mObjectFit, eCSSType_Value, nsnull)
+/* RetroZilla: object-position (aligns object-fit images inside the content
+   box).  Stored as an nsCSSValue array of 1-2 position components.
+   Excluded from the CSS2 tearoff like the other internal props. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_DISPLAY(object-position, object_position, ObjectPosition, Display, mObjectPosition, eCSSType_Value, nsnull)
+#endif /* !defined(CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_SHORTHAND(-moz-border-radius, _moz_border_radius, MozBorderRadius)
 CSS_PROP_BORDER(-moz-border-radius-topleft, _moz_border_radius_topLeft, MozBorderRadiusTopleft, Margin, mBorderRadius.mTop, eCSSType_Value, nsnull)
 CSS_PROP_BORDER(-moz-border-radius-topright, _moz_border_radius_topRight, MozBorderRadiusTopright, Margin, mBorderRadius.mRight, eCSSType_Value, nsnull)
@@ -467,6 +473,17 @@ CSS_PROP_POSITION(grid-template-columns, grid_template_columns, GridTemplateColu
 CSS_PROP_POSITION(grid-template-rows, grid_template_rows, GridTemplateRows, Position, mGridTemplateRows, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(grid-column, grid_column, GridColumn, Position, mGridColumn, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(grid-row, grid_row, GridRow, Position, mGridRow, eCSSType_Value, nsnull)
+/* RetroZilla: grid placement longhands (grid-column-start/end,
+   grid-row-start/end).  Stored like grid-column/grid-row as nsCSSValue
+   line values; nsGridContainerFrame combines them (falling back to the
+   grid-column/grid-row shorthand values when a longhand is unset).
+   Excluded from the CSS2 tearoff like the other internal grid props. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_POSITION(grid-column-start, grid_column_start, GridColumnStart, Position, mGridColumnStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-column-end, grid_column_end, GridColumnEnd, Position, mGridColumnEnd, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-row-start, grid_row_start, GridRowStart, Position, mGridRowStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-row-end, grid_row_end, GridRowEnd, Position, mGridRowEnd, eCSSType_Value, nsnull)
+#endif /* !defined(CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_POSITION(grid-gap, grid_gap, GridGap, Position, mGridGap, eCSSType_Value, nsnull)
 /* RetroZilla (card 145): CSS Grid named areas + grid-area placement +
    grid-template shorthand.  Values are stored as nsCSSValue (String for a

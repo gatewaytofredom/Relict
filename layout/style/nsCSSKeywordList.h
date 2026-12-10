@@ -604,6 +604,13 @@ CSS_KEY(step-start, step_start)
 CSS_KEY(steps, steps)
 CSS_KEY(to, to)
 
+/* RetroZilla: unprefixed CSS3 UI cursor keywords (grab/grabbing/zoom-in/
+   zoom-out, previously only available with a -moz- prefix) */
+CSS_KEY(grab, grab)
+CSS_KEY(grabbing, grabbing)
+CSS_KEY(zoom-in, zoom_in)
+CSS_KEY(zoom-out, zoom_out)
+
 #ifdef MOZ_SVG
 //CSS_KEY(all, all)
 CSS_KEY(alphabetic, alphabetic)

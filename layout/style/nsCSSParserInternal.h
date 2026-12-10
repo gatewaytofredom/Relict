@@ -391,6 +391,13 @@ protected:
   PRBool ParseGridArea(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseGridTemplate(nsresult& aErrorCode);
   PRBool ParseGridAutoFlow(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: grid placement longhands (grid-column/row-start/end);
+     pref-gated, implemented in nsCSSParserGrid.cpp */
+  PRBool ParseGridLineLonghand(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: object-position (aligns object-fit images); pref-gated */
+  PRBool ParseObjectPosition(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: clip-path, extended with inset() for HTML elements */
+  PRBool ParseClipPath(nsresult& aErrorCode, nsCSSProperty aPropID);
   /* RetroZilla (card 035): transform / transform-origin */
   PRBool ParseTransformList(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseTransformOrigin(nsresult& aErrorCode, nsCSSProperty aPropID);

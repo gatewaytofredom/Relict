@@ -891,6 +891,7 @@ nsStyleSVGReset::nsStyleSVGReset()
     mStopColor.mType         = eStyleSVGPaintType_Color;
     mStopColor.mPaint.mColor = NS_RGB(0,0,0);
     mClipPath                = nsnull;
+    mClipPathInset           = nsCSSValue();
     mStopOpacity             = 1.0f;
     mDominantBaseline        = NS_STYLE_DOMINANT_BASELINE_AUTO;
 }
@@ -903,6 +904,7 @@ nsStyleSVGReset::nsStyleSVGReset(const nsStyleSVGReset& aSource)
 {
   mStopColor = aSource.mStopColor;
   mClipPath = aSource.mClipPath;
+  mClipPathInset = aSource.mClipPathInset;
   mStopOpacity = aSource.mStopOpacity;
   mDominantBaseline = aSource.mDominantBaseline;
 }
@@ -911,10 +913,11 @@ nsChangeHint nsStyleSVGReset::CalcDifference(const nsStyleSVGReset& aOther) cons
 {
   if (mStopColor             != aOther.mStopColor   ||
       !EqualURIs(mClipPath, aOther.mClipPath)       ||
+      !(mClipPathInset == aOther.mClipPathInset)    ||
       mStopOpacity           != aOther.mStopOpacity ||
       mDominantBaseline != aOther.mDominantBaseline)
     return NS_STYLE_HINT_VISUAL;
-  
+
   return NS_STYLE_HINT_NONE;
 }
 
@@ -984,6 +987,10 @@ nsRZFlexGridData::nsRZFlexGridData(const nsRZFlexGridData& aOther)
     mGridTemplateRows(aOther.mGridTemplateRows),
     mGridColumn(aOther.mGridColumn),
     mGridRow(aOther.mGridRow),
+    mGridColumnStart(aOther.mGridColumnStart),
+    mGridColumnEnd(aOther.mGridColumnEnd),
+    mGridRowStart(aOther.mGridRowStart),
+    mGridRowEnd(aOther.mGridRowEnd),
     mGridGap(aOther.mGridGap),
     mGridTemplateAreas(aOther.mGridTemplateAreas),
     mGridArea(aOther.mGridArea),
@@ -1101,6 +1108,10 @@ nsChangeHint nsStylePosition::CalcDifference(const nsStylePosition& aOther) cons
       !(fg->mGridTemplateRows != otherFg->mGridTemplateRows) &&
       !(fg->mGridColumn != otherFg->mGridColumn) &&
       !(fg->mGridRow != otherFg->mGridRow) &&
+      !(fg->mGridColumnStart != otherFg->mGridColumnStart) &&
+      !(fg->mGridColumnEnd != otherFg->mGridColumnEnd) &&
+      !(fg->mGridRowStart != otherFg->mGridRowStart) &&
+      !(fg->mGridRowEnd != otherFg->mGridRowEnd) &&
       !(fg->mGridArea != otherFg->mGridArea) &&
       (fg->mFlexDirection == otherFg->mFlexDirection) &&
       (fg->mFlexWrap == otherFg->mFlexWrap) &&
@@ -1399,6 +1410,8 @@ nsStyleDisplay::nsStyleDisplay(const nsStyleDisplay& aSource)
   mTransformOrigin = aSource.mTransformOrigin;
   /* RetroZilla (card 036) */
   mObjectFit = aSource.mObjectFit;
+  /* RetroZilla: object-position */
+  mObjectPosition = aSource.mObjectPosition;
   /* RetroZilla (card 214) */
   mFilter = aSource.mFilter;
   mAnimData = aSource.mAnimData;
@@ -1443,10 +1456,12 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
   if (!(mFilter == aOther.mFilter))
     NS_UpdateHint(hint, NS_CombineHint(nsChangeHint_SyncFrameView, nsChangeHint_RepaintFrame));
 
-  /* RetroZilla (card 035/036): transform/object-fit changes only need a repaint */
+  /* RetroZilla (card 035/036): transform/object-fit/object-position changes
+     only need a repaint */
   if (!(mTransform == aOther.mTransform)
       || !(mTransformOrigin == aOther.mTransformOrigin)
-      || !(mObjectFit == aOther.mObjectFit))
+      || !(mObjectFit == aOther.mObjectFit)
+      || !(mObjectPosition == aOther.mObjectPosition))
     NS_UpdateHint(hint, nsChangeHint_RepaintFrame);
 
   return hint;

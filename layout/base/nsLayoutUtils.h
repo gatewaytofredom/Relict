@@ -306,6 +306,12 @@ public:
    */
   static PRBool IsVisibleForHitTesting(nsIFrame* aFrame);
 
+  /**
+   * RetroZilla: return PR_TRUE if aPt (in aFrame's coordinate space) falls
+   * inside the frame's clip-path: inset() shape, if any.
+   */
+  static PRBool PointInClipPathInset(nsIFrame* aFrame, const nsPoint& aPt);
+
 };
 
 #endif // nsLayoutUtils_h__

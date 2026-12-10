@@ -667,6 +667,12 @@ const PRInt32 nsCSSProps::kCursorKTable[] = {
   eCSSKeyword__moz_alias, NS_STYLE_CURSOR_ALIAS,
   eCSSKeyword__moz_context_menu, NS_STYLE_CURSOR_CONTEXT_MENU,
   eCSSKeyword__moz_cell, NS_STYLE_CURSOR_CELL,
+  // RetroZilla: unprefixed CSS3 UI cursors (listed before the -moz- aliases
+  // so value serialization returns the unprefixed keyword)
+  eCSSKeyword_grab, NS_STYLE_CURSOR_GRAB,
+  eCSSKeyword_grabbing, NS_STYLE_CURSOR_GRABBING,
+  eCSSKeyword_zoom_in, NS_STYLE_CURSOR_MOZ_ZOOM_IN,
+  eCSSKeyword_zoom_out, NS_STYLE_CURSOR_MOZ_ZOOM_OUT,
   // -moz- prefixed vendor specific
   eCSSKeyword__moz_grab, NS_STYLE_CURSOR_GRAB,
   eCSSKeyword__moz_grabbing, NS_STYLE_CURSOR_GRABBING,

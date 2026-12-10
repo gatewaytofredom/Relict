@@ -3872,6 +3872,12 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
   case eCSSProperty_grid_column:
   case eCSSProperty_grid_row:
     return ParseGridLineList(aErrorCode, aPropID);
+  /* RetroZilla: grid placement longhands (pref-gated) */
+  case eCSSProperty_grid_column_start:
+  case eCSSProperty_grid_column_end:
+  case eCSSProperty_grid_row_start:
+  case eCSSProperty_grid_row_end:
+    return ParseGridLineLonghand(aErrorCode, aPropID);
   case eCSSProperty_gap:
   case eCSSProperty_grid_gap:
     return ParseGridGap(aErrorCode, aPropID);
@@ -3924,6 +3930,8 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
     return ParseBackgroundSize(aErrorCode, aPropID);
   case eCSSProperty_object_fit:
     return ParseObjectFit(aErrorCode, aPropID);
+  case eCSSProperty_object_position:
+    return ParseObjectPosition(aErrorCode, aPropID);
   /* RetroZilla (card 086): CSS Flexbox shorthands */
   case eCSSProperty_flex:
     return ParseFlex(aErrorCode);
@@ -4014,6 +4022,9 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
     return ParseDasharray(aErrorCode);
   case eCSSProperty_marker:
     return ParseMarker(aErrorCode);
+  /* RetroZilla: clip-path url()/none plus inset() for HTML elements */
+  case eCSSProperty_clip_path:
+    return ParseClipPath(aErrorCode, aPropID);
 #endif
 
   // Strip out properties we use internally. These properties are used
@@ -4115,6 +4126,11 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_grid_auto_flow:
   case eCSSProperty_grid_column:
   case eCSSProperty_grid_row:
+  case eCSSProperty_grid_column_start:
+  case eCSSProperty_grid_column_end:
+  case eCSSProperty_grid_row_start:
+  case eCSSProperty_grid_row_end:
+  case eCSSProperty_object_position:
   case eCSSProperty_gap:
   case eCSSProperty_grid_gap:
   case eCSSProperty_grid_template_areas:
@@ -4169,6 +4185,7 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
 #ifdef MOZ_SVG
   case eCSSProperty_stroke_dasharray:
   case eCSSProperty_marker:
+  case eCSSProperty_clip_path:
 #endif
     NS_ERROR("not a single value property");
     return PR_FALSE;
@@ -4310,8 +4327,6 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_box_ordinal_group:
     return ParseVariant(aErrorCode, aValue, VARIANT_INTEGER, nsnull);
 #ifdef MOZ_SVG
-  case eCSSProperty_clip_path:
-    return ParseVariant(aErrorCode, aValue, VARIANT_HUO, nsnull);
   case eCSSProperty_clip_rule:
     return ParseVariant(aErrorCode, aValue, VARIANT_HK,
                         nsCSSProps::kFillRuleKTable);
@@ -4815,6 +4830,19 @@ PRBool CSSParserImpl::ParseCursor(nsresult& aErrorCode)
                       (cur == list) ? VARIANT_AHUK : VARIANT_AUK,
                       nsCSSProps::kCursorKTable)) {
       break;
+    }
+    /* RetroZilla: the unprefixed CSS3 UI cursors (grab, grabbing, zoom-in,
+       zoom-out) are gated by a pref so they can be disabled wholesale.
+       ParseVariant stores the mapped style value, not the keyword enum. */
+    if (eCSSUnit_Enumerated == cur->mValue.GetUnit() &&
+        !nsContentUtils::GetBoolPref("layout.css.unprefixed-cursors.enabled",
+                                     PR_TRUE)) {
+      PRInt32 kw = cur->mValue.GetIntValue();
+      if (NS_STYLE_CURSOR_GRAB == kw || NS_STYLE_CURSOR_GRABBING == kw ||
+          NS_STYLE_CURSOR_MOZ_ZOOM_IN == kw ||
+          NS_STYLE_CURSOR_MOZ_ZOOM_OUT == kw) {
+        break;
+      }
     }
     if (cur->mValue.GetUnit() != eCSSUnit_URL) {
       if (!ExpectEndProperty(aErrorCode, PR_TRUE)) {
