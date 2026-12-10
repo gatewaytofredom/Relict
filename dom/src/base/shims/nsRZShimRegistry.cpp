@@ -83,6 +83,12 @@ static const char* const kRZMatchMediaShimGlobals[] = {
 static const char* const kRZMessagingShimGlobals[] = {
   "postMessage", "MessageChannel", "MessagePort", nsnull
 };
+static const char* const kRZEncodingShimGlobals[] = {
+  "TextEncoder", "TextDecoder", nsnull
+};
+static const char* const kRZIntlShimGlobals[] = {
+  "Intl", nsnull
+};
 
 static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-console-shim", kRZConsoleShimGlobals,
@@ -109,6 +115,10 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
     NS_ARRAY_LENGTH(kRZMatchMediaShimGlobals) - 1, RZInstallMatchMediaShim },
   { "rz-dom-messaging-shim", kRZMessagingShimGlobals,
     NS_ARRAY_LENGTH(kRZMessagingShimGlobals) - 1, RZInstallMessagingShim },
+  { "rz-dom-encoding-shim", kRZEncodingShimGlobals,
+    NS_ARRAY_LENGTH(kRZEncodingShimGlobals) - 1, RZInstallEncodingShim },
+  { "rz-dom-intl-shim", kRZIntlShimGlobals,
+    NS_ARRAY_LENGTH(kRZIntlShimGlobals) - 1, RZInstallIntlShim },
   { nsnull, nsnull, 0, nsnull }
 };
 

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla TextEncoder / TextDecoder / Intl test</title>
+</head>
+<body>
+<h1>RetroZilla TextEncoder / TextDecoder / Intl test</h1>
+<h2 id="text-codec">TextEncoder / TextDecoder</h2>
+<h2 id="intl-basic">Intl.DateTimeFormat / NumberFormat / Collator</h2>
+<div id="results">running...</div>
+<script type="text/javascript">
+	var failures = 0;
+	function check(id, name, cond) {
+		var div = document.getElementById('results');
+		var line = document.createElement('div');
+		line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+		div.appendChild(line);
+		if (!cond) failures++;
+	}
+	function section(id, name, fn) {
+		try {
+			fn();
+		} catch (ex) {
+			check(id, name + ' (exception: ' + ex + ')', false);
+		}
+	}
+	function bytesOf(u8) {
+		var a = [];
+		for (var i = 0; i < u8.length; i++) a.push(u8[i]);
+		return a;
+	}
+	function bytesEq(u8, arr) {
+		if (u8.length !== arr.length) return false;
+		for (var i = 0; i < arr.length; i++) if (u8[i] !== arr[i]) return false;
+		return true;
+	}
+
+	/* ---------------- text-codec ---------------- */
+	section('text-codec-api', 'TextEncoder/TextDecoder exist with utf-8 encoding', function() {
+		var enc = new TextEncoder();
+		var dec = new TextDecoder();
+		check('text-codec-api', 'constructors, encoding props and methods',
+			typeof window.TextEncoder === 'function' &&
+			typeof window.TextDecoder === 'function' &&
+			enc.encoding === 'utf-8' && dec.encoding === 'utf-8' &&
+			typeof enc.encode === 'function' && typeof dec.decode === 'function');
+	});
+	section('text-codec-ascii-roundtrip', 'ASCII encode bytes and decode round-trip', function() {
+		var s = 'Hello, World! 123';
+		var enc = new TextEncoder();
+		var u8 = enc.encode(s);
+		var asciiOk = (u8 instanceof Uint8Array) && u8.length === s.length;
+		for (var i = 0; i < s.length && asciiOk; i++) asciiOk = (u8[i] === s.charCodeAt(i));
+		check('text-codec-ascii-roundtrip', 'encode("' + s + '") is a Uint8Array of ASCII codes and decodes back',
+			asciiOk && new TextDecoder().decode(u8) === s);
+	});
+	section('text-codec-utf8-bytes', 'multi-byte UTF-8 encodes to the exact byte sequence', function() {
+		var u8 = new TextEncoder().encode('é☃€😀');
+		check('text-codec-utf8-bytes', 'é=E9? no: C3 A9, ☃=E2 98 83, €=E2 82 AC, 😀=F0 9F 98 80',
+			bytesEq(u8, [0xC3, 0xA9, 0xE2, 0x98, 0x83, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80]));
+	});
+	section('text-codec-utf8-roundtrip', 'multi-byte string round-trips through encode/decode', function() {
+		var s = 'héllo wörld — ☃ € 😀 mixed 123 ñ';
+		var u8 = new TextEncoder().encode(s);
+		check('text-codec-utf8-roundtrip', 'decode(encode(s)) === s (' + u8.length + ' bytes)',
+			new TextDecoder().decode(u8) === s);
+	});
+	section('text-codec-lone-surrogate', 'lone surrogate encodes as U+FFFD', function() {
+		var u8 = new TextEncoder().encode('\uD800');
+		check('text-codec-lone-surrogate', 'encode("\\uD800") === EF BF BD and decodes to U+FFFD',
+			bytesEq(u8, [0xEF, 0xBF, 0xBD]) && new TextDecoder().decode(u8) === '\uFFFD');
+	});
+	section('text-codec-invalid-bytes', 'invalid byte sequences decode to U+FFFD', function() {
+		var dec = new TextDecoder();
+		var r1 = dec.decode(new Uint8Array([0xFF, 0x41]));
+		var r2 = dec.decode(new Uint8Array([0xC3, 0x28]));
+		check('text-codec-invalid-bytes', '0xFF -> U+FFFD, bad continuation -> U+FFFD + "("',
+			r1 === '\uFFFD' + 'A' && r2 === '\uFFFD' + '(');
+	});
+	section('text-codec-fatal', 'fatal decoder throws on invalid input', function() {
+		var threw = false;
+		try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xFF])); }
+		catch (ex) { threw = true; }
+		var okNonFatal = true;
+		try { new TextDecoder().decode(new Uint8Array([0xFF])); } catch (ex2) { okNonFatal = false; }
+		check('text-codec-fatal', 'fatal:true throws, default does not', threw && okNonFatal);
+	});
+	section('text-codec-stream', 'stream:true reassembles a split multi-byte sequence', function() {
+		var dec = new TextDecoder();
+		var p1 = dec.decode(new Uint8Array([0xE2, 0x98]), { stream: true });
+		var p2 = dec.decode(new Uint8Array([0x83]), { stream: true });
+		var p3 = dec.decode();
+		check('text-codec-stream', 'split E2 98 | 83 decodes to ☃ across calls',
+			p1 === '' && p2 === '☃' && p3 === '');
+	});
+	section('text-codec-bom', 'UTF-8 BOM is stripped unless ignoreBOM', function() {
+		var bom = new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]);
+		var stripped = new TextDecoder().decode(bom);
+		var kept = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bom);
+		check('text-codec-bom', 'BOM stripped by default, kept with ignoreBOM',
+			stripped === 'A' && kept.length === 2 && kept.charCodeAt(0) === 0xFEFF && kept.charAt(1) === 'A');
+	});
+	section('text-codec-bad-label', 'non-UTF-8 labels throw, UTF-8 labels normalize', function() {
+		var t1 = false, t2 = false, ok = false;
+		try { new TextEncoder('ascii'); } catch (ex) { t1 = true; }
+		try { new TextDecoder('utf-16'); } catch (ex2) { t2 = true; }
+		try { ok = new TextDecoder('UTF_8').encoding === 'utf-8'; } catch (ex3) {}
+		check('text-codec-bad-label', 'ascii/utf-16 throw, UTF_8 accepted', t1 && t2 && ok);
+	});
+
+	/* ---------------- intl-basic ---------------- */
+	section('intl-basic-api', 'Intl object exposes the three constructors', function() {
+		check('intl-basic-api', 'Intl.DateTimeFormat/NumberFormat/Collator are functions',
+			typeof window.Intl === 'object' && window.Intl !== null &&
+			typeof Intl.DateTimeFormat === 'function' &&
+			typeof Intl.NumberFormat === 'function' &&
+			typeof Intl.Collator === 'function');
+	});
+	section('intl-basic-dtf-default', 'DateTimeFormat default parts format M/D/YYYY (UTC)', function() {
+		var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });
+		check('intl-basic-dtf-default', '2026-12-10 -> "12/10/2026"',
+			f.format(new Date(Date.UTC(2026, 11, 10))) === '12/10/2026');
+	});
+	section('intl-basic-dtf-2digit', '2-digit parts format date and time', function() {
+		var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric',
+			month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+		check('intl-basic-dtf-2digit', '2026-12-10T15:04:05Z -> "12/10/2026, 15:04:05"',
+			f.format(new Date(Date.UTC(2026, 11, 10, 15, 4, 5))) === '12/10/2026, 15:04:05');
+	});
+	section('intl-basic-dtf-monthname', 'long month name and weekday', function() {
+		var d = new Date(Date.UTC(2026, 11, 10));
+		var days = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+		var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long',
+			year: 'numeric', month: 'long', day: 'numeric' });
+		var expect = days[d.getUTCDay()] + ', December/10/2026';
+		check('intl-basic-dtf-monthname', 'format -> "' + expect + '"',
+			f.format(d) === expect);
+	});
+	section('intl-basic-dtf-hour12', 'hour12 renders AM/PM', function() {
+		var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric',
+			minute: 'numeric', second: 'numeric', hour12: true });
+		check('intl-basic-dtf-hour12', '15:04:05 -> "3:04:05 PM", 00:30:00 -> "12:30:00 AM"',
+			f.format(new Date(Date.UTC(2026, 11, 10, 15, 4, 5))) === '3:04:05 PM' &&
+			f.format(new Date(Date.UTC(2026, 11, 10, 0, 30, 0))) === '12:30:00 AM');
+	});
+	section('intl-basic-dtf-datestyle', 'dateStyle medium maps to short month', function() {
+		var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'medium' });
+		check('intl-basic-dtf-datestyle', 'dateStyle:medium -> "Dec/10/2026"',
+			f.format(new Date(Date.UTC(2026, 11, 10))) === 'Dec/10/2026');
+	});
+	section('intl-basic-dtf-resolved', 'DateTimeFormat.resolvedOptions reports locale/options', function() {
+		var r = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric',
+			month: '2-digit', day: '2-digit' }).resolvedOptions();
+		check('intl-basic-dtf-resolved', 'locale en-US, timeZone UTC, month 2-digit',
+			r.locale === 'en-US' && r.timeZone === 'UTC' && r.year === 'numeric' &&
+			r.month === '2-digit' && r.day === '2-digit' && r.calendar === 'gregory');
+	});
+	section('intl-basic-dtf-supported', 'DateTimeFormat.supportedLocalesOf echoes requests', function() {
+		var l = Intl.DateTimeFormat.supportedLocalesOf(['en-US', 'de-DE']);
+		check('intl-basic-dtf-supported', 'supportedLocalesOf([en-US, de-DE]) -> both',
+			l.length === 2 && l[0] === 'en-US' && l[1] === 'de-DE');
+	});
+	section('intl-basic-nf-decimal', 'NumberFormat default groups thousands with up to 3 fraction digits', function() {
+		var f = new Intl.NumberFormat('en-US');
+		check('intl-basic-nf-decimal', '1234567.891 -> "1,234,567.891", 42 -> "42"',
+			f.format(1234567.891) === '1,234,567.891' && f.format(42) === '42');
+	});
+	section('intl-basic-nf-fraction', 'fraction digit options clamp and pad', function() {
+		var f = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+		check('intl-basic-nf-fraction', '3.14159 -> "3.14", 3 -> "3.00", 2.5 -> "2.50"',
+			f.format(3.14159) === '3.14' && f.format(3) === '3.00' && f.format(2.5) === '2.50');
+	});
+	section('intl-basic-nf-nogrouping', 'useGrouping:false disables separators', function() {
+		var f = new Intl.NumberFormat('en-US', { useGrouping: false });
+		check('intl-basic-nf-nogrouping', '1234567.5 -> "1234567.5"',
+			f.format(1234567.5) === '1234567.5');
+	});
+	section('intl-basic-nf-percent', 'percent style multiplies by 100 and appends %', function() {
+		var f = new Intl.NumberFormat('en-US', { style: 'percent' });
+		check('intl-basic-nf-percent', '0.25 -> "25%", 0.1234 -> "12.34%"',
+			f.format(0.25) === '25%' && f.format(0.1234) === '12.34%');
+	});
+	section('intl-basic-nf-currency', 'currency style uses symbol prefixes', function() {
+		var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+		var eur = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' });
+		check('intl-basic-nf-currency', 'USD 1234.5 -> "$1,234.5", EUR -> "€1,234.5"',
+			usd.format(1234.5) === '$1,234.5' && eur.format(1234.5) === '\u20AC1,234.5');
+	});
+	section('intl-basic-nf-nan', 'NaN and negatives format cleanly', function() {
+		var f = new Intl.NumberFormat('en-US');
+		check('intl-basic-nf-nan', 'NaN -> "NaN", -5 -> "-5"',
+			f.format(NaN) === 'NaN' && f.format(-5) === '-5');
+	});
+	section('intl-basic-nf-resolved', 'NumberFormat.resolvedOptions reports style/digits', function() {
+		var r = new Intl.NumberFormat('en-US').resolvedOptions();
+		check('intl-basic-nf-resolved', 'style decimal, min 0 max 3, grouping on',
+			r.locale === 'en-US' && r.style === 'decimal' &&
+			r.minimumFractionDigits === 0 && r.maximumFractionDigits === 3 && r.useGrouping === true);
+	});
+	section('intl-basic-collator-compare', 'Collator.compare returns -1/0/1', function() {
+		var c = new Intl.Collator('en-US');
+		check('intl-basic-collator-compare', 'a<b -> -1, b>a -> 1, a==a -> 0',
+			c.compare('a', 'b') === -1 && c.compare('b', 'a') === 1 && c.compare('a', 'a') === 0);
+	});
+	section('intl-basic-collator-sort', 'compare works as an Array.sort comparator', function() {
+		var c = new Intl.Collator('en-US');
+		var arr = ['banana', 'apple', 'cherry'].sort(function(a, b) { return c.compare(a, b); });
+		check('intl-basic-collator-sort', 'sort -> apple,banana,cherry',
+			arr.join(',') === 'apple,banana,cherry');
+	});
+	section('intl-basic-collator-numeric', 'numeric:true compares digit runs as numbers', function() {
+		var c = new Intl.Collator('en-US', { numeric: true });
+		var arr = ['item10', 'item2', 'item1'].sort(function(a, b) { return c.compare(a, b); });
+		check('intl-basic-collator-numeric', 'item2 < item10, sort -> item1,item2,item10',
+			c.compare('item2', 'item10') === -1 && arr.join(',') === 'item1,item2,item10');
+	});
+	section('intl-basic-collator-base', 'sensitivity:base ignores case', function() {
+		var c = new Intl.Collator('en-US', { sensitivity: 'base' });
+		check('intl-basic-collator-base', 'compare("ABC","abc") === 0',
+			c.compare('ABC', 'abc') === 0 && c.compare('a', 'b') === -1);
+	});
+	section('intl-basic-collator-resolved', 'Collator.resolvedOptions reports locale/options', function() {
+		var r = new Intl.Collator('en-US', { numeric: true }).resolvedOptions();
+		check('intl-basic-collator-resolved', 'locale en-US, numeric true, usage sort',
+			r.locale === 'en-US' && r.numeric === true && r.usage === 'sort');
+	});
+	section('intl-basic-supported', 'NumberFormat/Collator supportedLocalesOf', function() {
+		var n = Intl.NumberFormat.supportedLocalesOf('de');
+		var c = Intl.Collator.supportedLocalesOf([]);
+		check('intl-basic-supported', '"de" -> [de], [] -> []',
+			n.length === 1 && n[0] === 'de' && c.length === 0);
+	});
+
+	var summary = document.createElement('div');
+	summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+	document.getElementById('results').appendChild(summary);
+</script>
+</body>
+</html>

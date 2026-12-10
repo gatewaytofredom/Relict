@@ -1,0 +1,43 @@
+{
+  "file": "rz-dom-encoding-intl.htm",
+  "min_pass": 31,
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.encoding.enabled": false,
+      "retrozilla.dom.intl.enabled": false
+    },
+    "expect_fail": [
+      "text-codec-api",
+      "text-codec-ascii-roundtrip",
+      "text-codec-utf8-bytes",
+      "text-codec-utf8-roundtrip",
+      "text-codec-lone-surrogate",
+      "text-codec-invalid-bytes",
+      "text-codec-fatal",
+      "text-codec-stream",
+      "text-codec-bom",
+      "text-codec-bad-label",
+      "intl-basic-api",
+      "intl-basic-dtf-default",
+      "intl-basic-dtf-2digit",
+      "intl-basic-dtf-monthname",
+      "intl-basic-dtf-hour12",
+      "intl-basic-dtf-datestyle",
+      "intl-basic-dtf-resolved",
+      "intl-basic-dtf-supported",
+      "intl-basic-nf-decimal",
+      "intl-basic-nf-fraction",
+      "intl-basic-nf-nogrouping",
+      "intl-basic-nf-percent",
+      "intl-basic-nf-currency",
+      "intl-basic-nf-nan",
+      "intl-basic-nf-resolved",
+      "intl-basic-collator-compare",
+      "intl-basic-collator-sort",
+      "intl-basic-collator-numeric",
+      "intl-basic-collator-base",
+      "intl-basic-collator-resolved",
+      "intl-basic-supported"
+    ]
+  }
+}

@@ -170,6 +170,17 @@ PRBool RZInstallMatchMediaShim(nsGlobalWindow* aWin, JSObject* aGlobal);
    pref. */
 PRBool RZInstallMessagingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZEncodingShim.cpp: the lazy
+   window.TextEncoder / TextDecoder UTF-8 codecs over Uint8Array
+   (RZInstallEncodingShim), gated by the retrozilla.dom.encoding.enabled
+   pref. */
+PRBool RZInstallEncodingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZIntlShim.cpp: the lazy window.Intl
+   DateTimeFormat / NumberFormat / Collator builtins (RZInstallIntlShim),
+   gated by the retrozilla.dom.intl.enabled pref. */
+PRBool RZInstallIntlShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 098): defined in content/base/src/nsRZDataset.cpp */
 nsresult RZDefineDatasetFactory(JSContext* aCx, JSObject* aGlobal);
 

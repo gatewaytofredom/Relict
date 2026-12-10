@@ -12,6 +12,8 @@ Strict VC6-safe C++98, 2-space indent. Every embedded JS string literal MUST be 
 - `shims/nsRZRAFShim.cpp`: Eager `requestAnimationFrame` / `cancelAnimationFrame` window globals (bounded 16 ms timeout per pending frame, cancelled on cancel and on window unload).
 - `shims/nsRZMatchMediaShim.cpp`: Lazy `window.matchMedia` / `MediaQueryList` (matches, media, addListener/removeListener, addEventListener('change'), re-evaluated on window resize), mirroring the layout media query evaluator in `layout/style/nsCSSStyleSheet.cpp`.
 - `shims/nsRZMessageChannelShim.cpp`: Lazy `window.postMessage` (targetOrigin check + async MessageEvent) and `MessageChannel` / `MessagePort`.
+- `shims/nsRZEncodingShim.cpp`: Lazy `TextEncoder` / `TextDecoder` UTF-8 codecs over `Uint8Array`, gated by the `retrozilla.dom.encoding.enabled` pref.
+- `shims/nsRZIntlShim.cpp`: Lazy `Intl.DateTimeFormat` / `Intl.NumberFormat` / `Intl.Collator`, gated by the `retrozilla.dom.intl.enabled` pref.
 - `shims/nsRZEventShim.cpp`: Eager `addEventListener` options wrapper (`{capture, once, passive}`) plus lazy `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/`UIEvent`/`FocusEvent`/`InputEvent`/`MessageEvent`/`EventTarget` constructors.
 - `nsDOMURL.cpp`: `window.URL` and `URLSearchParams` (`nsDOMURL::InstallBuiltins`).
 - `nsDOMClassInfo.cpp` (~10.2K LOC): XPConnect DOM wrappers, `sClassInfoData[]`, `nsWindowSH::GlobalResolve`, `nsWindowSH::NewResolve`.
