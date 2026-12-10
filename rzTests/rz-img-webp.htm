@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla WebP (image/webp) decoder test</title>
+  <style type="text/css">
+    .pass { color: green; }
+    .fail { color: red; font-weight: bold; }
+    #cssbg {
+      width: 16px; height: 16px;
+      background-image: url("rz-img-webp-lossy.webp");
+      background-repeat: no-repeat;
+    }
+  </style>
+</head>
+<body>
+  <h1>RetroZilla WebP (image/webp) decoder test</h1>
+  <div id="cssbg"></div>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, desc, cond) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.className = cond ? 'pass' : 'fail';
+      line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + desc));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+
+    /* Same-origin fixtures (Gecko 1.8.1 taints canvas for data: URLs). */
+    var LOSSY16 = 'rz-img-webp-lossy.webp';
+    var LOSSLESS8 = 'rz-img-webp-lossless.webp';
+    var ALPHA8 = 'rz-img-webp-alpha.webp';
+    var LOSSYALPHA16 = 'rz-img-webp-lossyalpha.webp';
+    var TRUNC = 'rz-img-webp-trunc.webp';
+    var GARBAGE = 'rz-img-webp-garbage.webp';
+    var TRUNCL = 'rz-img-webp-truncl.webp';
+    var OVERSIZE = 'rz-img-webp-oversize.webp';
+
+    function loadImg(src, onload, onerror) {
+      var img = new Image();
+      img.onload = function() { onload(img); };
+      img.onerror = function() { onerror(); };
+      img.src = src;
+    }
+
+    function canvasPixel(img, x, y) {
+      var c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      var ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      var d = ctx.getImageData(x, y, 1, 1).data;
+      return [d[0], d[1], d[2], d[3]]; /* r, g, b, a */
+    }
+
+    function near(a, b, tol) { return Math.abs(a - b) <= tol; }
+
+    var pending = 8;
+    function done() {
+      pending--;
+      if (pending > 0) return;
+      var summary = document.createElement('div');
+      summary.appendChild(document.createTextNode(
+        failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'
+      ));
+      document.getElementById('results').appendChild(summary);
+    }
+
+    /* 1. lossy VP8 decodes and renders in <img> with correct dimensions */
+    loadImg(LOSSY16, function(img) {
+      var ok = img.naturalWidth === 16 && img.naturalHeight === 16;
+      var p = ok ? canvasPixel(img, 15, 15) : [0,0,0,0];
+      /* lossy: bottom-right should be near (240,240,240) */
+      ok = ok && near(p[0], 240, 24) && near(p[1], 240, 24) && near(p[2], 240, 24) && p[3] === 255;
+      check('webp-decode-lossy', 'lossy VP8 image/webp decodes in <img> (16x16, pixel(15,15)=rgba(' + p.join(',') + '))', ok);
+      done();
+    }, function() { check('webp-decode-lossy', 'lossy VP8 image/webp decodes in <img>', false); done(); });
+
+    /* 2. lossless VP8L decodes pixel-exact */
+    loadImg(LOSSLESS8, function(img) {
+      var ok = img.naturalWidth === 8 && img.naturalHeight === 8;
+      var p00 = ok ? canvasPixel(img, 0, 0) : [0,0,0,0];
+      var p10 = ok ? canvasPixel(img, 1, 0) : [0,0,0,0];
+      /* source pixels: (0,0)=(255,0,0), (1,0)=(0,30,0) */
+      ok = ok && p00[0] === 255 && p00[1] === 0 && p00[2] === 0 && p00[3] === 255 &&
+                p10[0] === 0 && p10[1] === 30 && p10[2] === 0 && p10[3] === 255;
+      check('webp-decode-lossless', 'lossless VP8L image/webp decodes pixel-exact in <img> (p(0,0)=rgba(' + p00.join(',') + '), p(1,0)=rgba(' + p10.join(',') + '))', ok);
+      done();
+    }, function() { check('webp-decode-lossless', 'lossless VP8L image/webp decodes in <img>', false); done(); });
+
+    /* 3. alpha (ALPH + VP8L) decodes with correct alpha channel */
+    loadImg(ALPHA8, function(img) {
+      var ok = img.naturalWidth === 8 && img.naturalHeight === 8;
+      var pL = ok ? canvasPixel(img, 0, 0) : [0,0,0,0];
+      var pR = ok ? canvasPixel(img, 7, 0) : [0,0,0,0];
+      /* left half opaque (200,100,50,255), right half transparent */
+      ok = ok && pL[3] === 255 && near(pL[0], 200, 8) && near(pL[1], 100, 8) && near(pL[2], 50, 8) &&
+                pR[3] < 10;
+      check('webp-decode-alpha', 'alpha (ALPH) image/webp decodes in <img> (p(0,0)=rgba(' + pL.join(',') + '), p(7,0)=rgba(' + pR.join(',') + '))', ok);
+      done();
+    }, function() { check('webp-decode-alpha', 'alpha image/webp decodes in <img>', false); done(); });
+
+    /* 4. lossy + alpha (ALPH + VP8) */
+    loadImg(LOSSYALPHA16, function(img) {
+      var ok = img.naturalWidth === 16 && img.naturalHeight === 16;
+      var pA = ok ? canvasPixel(img, 0, 0) : [0,0,0,0];
+      var pB = ok ? canvasPixel(img, 12, 0) : [0,0,0,0];
+      ok = ok && pA[3] > 200 && pB[3] < 100; /* alpha bands differ */
+      check('webp-decode-lossy-alpha', 'lossy+alpha image/webp decodes in <img> (p(0,0)a=' + pA[3] + ', p(12,0)a=' + pB[3] + ')', ok);
+      done();
+    }, function() { check('webp-decode-lossy-alpha', 'lossy+alpha image/webp decodes in <img>', false); done(); });
+
+    /* 5. CSS background-image with image/webp */
+    (function() {
+      var el = document.getElementById('cssbg');
+      var cs = document.defaultView.getComputedStyle(el, null);
+      var bgimg = cs ? cs.backgroundImage : '';
+      loadImg(LOSSY16, function(img) {
+        var ok = img.naturalWidth === 16 && bgimg.indexOf('rz-img-webp-lossy.webp') !== -1;
+        check('webp-decode-css-bg', 'CSS background-image with image/webp applied (computed=' + (bgimg.length > 40 ? bgimg.substring(0, 40) + '...' : bgimg) + ')', ok);
+        done();
+      }, function() { check('webp-decode-css-bg', 'CSS background-image with image/webp', false); done(); });
+    })();
+
+    /* 6. truncated lossy file fails cleanly with onerror */
+    loadImg(TRUNC, function(img) {
+      check('webp-malformed-truncated-lossy', 'truncated lossy WebP rejected (unexpected load ' + img.naturalWidth + 'x' + img.naturalHeight + ')', false);
+      done();
+    }, function() { check('webp-malformed-truncated-lossy', 'truncated lossy WebP fires onerror, no crash', true); done(); });
+
+    /* 7. garbage payload with WebP header fails cleanly */
+    loadImg(GARBAGE, function(img) {
+      check('webp-malformed-garbage', 'garbage VP8 payload rejected (unexpected load)', false);
+      done();
+    }, function() { check('webp-malformed-garbage', 'garbage VP8 payload fires onerror, no crash', true); done(); });
+
+    /* 8. truncated lossless + oversize canvas fail cleanly */
+    loadImg(TRUNCL, function(img) {
+      check('webp-malformed-truncated-lossless', 'truncated VP8L rejected (unexpected load)', false);
+      done();
+    }, function() {
+      check('webp-malformed-truncated-lossless', 'truncated VP8L fires onerror, no crash', true);
+      loadImg(OVERSIZE, function(img2) {
+        check('webp-malformed-oversize', 'oversize canvas VP8X rejected (unexpected load)', false);
+        done();
+      }, function() {
+        check('webp-malformed-oversize', 'oversize 16383x16383 VP8X fires onerror, no crash', true);
+        done();
+      });
+    });
+  </script>
+</body>
+</html>
