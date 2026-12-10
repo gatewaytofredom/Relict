@@ -9,6 +9,7 @@ Strict VC6-safe C++98, 2-space indent. Every embedded JS string literal MUST be 
 - `shims/nsRZWebSocketShim.cpp`: Native RFC 6455 `WebSocket` implementation.
 - `shims/nsRZWebComponentsShim.cpp`: Custom Elements & Shadow DOM shim.
 - `shims/nsRZDOMMiscShim.cpp` / `shims/nsRZInnerTextShim.cpp`: Modern DOM convenience helpers.
+- `shims/nsRZEventShim.cpp`: Eager `addEventListener` options wrapper (`{capture, once, passive}`) plus lazy `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/`UIEvent`/`FocusEvent`/`InputEvent`/`MessageEvent`/`EventTarget` constructors.
 - `nsDOMURL.cpp`: `window.URL` and `URLSearchParams` (`nsDOMURL::InstallBuiltins`).
 - `nsDOMClassInfo.cpp` (~10.2K LOC): XPConnect DOM wrappers, `sClassInfoData[]`, `nsWindowSH::GlobalResolve`, `nsWindowSH::NewResolve`.
 - `nsGlobalWindow.cpp` (~8.6K LOC): Inner/outer window lifecycle (`SetNewDocument`, `FreeInnerObjects`, `SetDocShell`).

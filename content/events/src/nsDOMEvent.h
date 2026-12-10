@@ -208,10 +208,6 @@ public:
 
   static nsresult Create(nsIDOMCustomEvent** aResult);
 
-  /* RetroZilla (card 051): install the Event / CustomEvent constructors
-     and the addEventListener options wrapper on a window global object. */
-  static PRBool InstallEventConstructors(nsGlobalWindow* aWin, JSObject* aGlobal);
-
 protected:
   nsCOMPtr<nsISupports> mDetail;
 };

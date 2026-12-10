@@ -42,7 +42,6 @@
 #include "nsIScriptObjectPrincipal.h"
 #include "nsString.h"
 #include "nsDOMURL.h"
-#include "nsDOMEvent.h"
 #include "nsDOMClassInfo.h"
 
 /* RetroZilla (card 192): runtime-shared precompiled shim bytecode cache
@@ -68,7 +67,10 @@ static JSRuntime* sShimCacheRT = nsnull;
 static const char* const kRZConsoleShimGlobals[] = { "console", nsnull };
 static const char* const kRZPerformanceShimGlobals[] = { "performance", nsnull };
 static const char* const kRZURLShimGlobals[] = { "URL", "URLSearchParams", nsnull };
-static const char* const kRZEventShimGlobals[] = { "CustomEvent", nsnull };
+static const char* const kRZEventShimGlobals[] = {
+  "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "UIEvent",
+  "FocusEvent", "InputEvent", "MessageEvent", "EventTarget", nsnull
+};
 static const char* const kRZBlobShimGlobals[] = { "Blob", "FileReader", "AbortController", "AbortSignal", nsnull };
 static const char* const kRZFormDataShimGlobals[] = { "FormData", nsnull };
 static const char* const kRZFetchShimGlobals[] = { "fetch", "Headers", "Request", "Response", nsnull };
@@ -84,7 +86,7 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-url", kRZURLShimGlobals,
     NS_ARRAY_LENGTH(kRZURLShimGlobals) - 1, nsDOMURL::InstallBuiltins },
   { "rz-dom-event-builtins", kRZEventShimGlobals,
-    NS_ARRAY_LENGTH(kRZEventShimGlobals) - 1, nsDOMCustomEvent::InstallEventConstructors },
+    NS_ARRAY_LENGTH(kRZEventShimGlobals) - 1, RZInstallEventBuiltins },
   { "rz-dom-blob-shims", kRZBlobShimGlobals,
     NS_ARRAY_LENGTH(kRZBlobShimGlobals) - 1, RZInstallBlobShims },
   { "rz-dom-formdata-shim", kRZFormDataShimGlobals,
@@ -298,6 +300,10 @@ RZInstallWindowShims(nsGlobalWindow *aWin)
     }
   }
   RZInstallWebSocketShim(aWin, g);
+  /* The addEventListener options wrapper ({capture, once, passive}) is
+     installed eagerly: pages call addEventListener directly on fresh
+     windows without touching any constructor global first. */
+  RZInstallEventShim(aWin, g);
   /* RetroZilla (card 192): WebComponents stays eager: attachShadow /
      shadowRoot (incl. declarative shadow DOM at parse time) are prototype
      patches that must exist before any script or parser upgrade runs. */
