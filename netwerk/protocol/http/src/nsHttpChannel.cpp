@@ -53,6 +53,7 @@
 #include "nsISupportsPrimitives.h"
 #include "nsIURL.h"
 #include "nsIScriptSecurityManager.h"
+#include "nsIPrincipal.h"
 #include "nsIIDNService.h"
 #include "nsIStreamListenerTee.h"
 #include "nsISeekableStream.h"
@@ -3467,6 +3468,51 @@ nsHttpChannel::AsyncOpen(nsIStreamListener *listener, nsISupports *context)
 
     // fetch cookies, and add them to the request header
     AddCookiesToRequest();
+
+    /* RetroZilla (CORS): attach an Origin header to cross-origin
+       requests when the channel carries a content owner principal
+       (XMLHttpRequest sets it in open()).  The value is the owner's
+       "scheme://host[:port]" origin; same-origin requests get none. */
+    {
+      nsCOMPtr<nsIPrincipal> owner;
+      GetOwner(getter_AddRefs(owner));
+      if (owner) {
+        nsCOMPtr<nsIScriptSecurityManager> secMan =
+          do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID, &rv);
+        if (NS_SUCCEEDED(rv) && secMan) {
+          nsCOMPtr<nsIPrincipal> systemPrincipal;
+          rv = secMan->GetSystemPrincipal(getter_AddRefs(systemPrincipal));
+          if (NS_SUCCEEDED(rv) && owner != systemPrincipal) {
+            nsCOMPtr<nsIURI> ownerURI;
+            if (NS_SUCCEEDED(owner->GetURI(getter_AddRefs(ownerURI))) &&
+                ownerURI) {
+              if (NS_FAILED(secMan->CheckSameOriginURI(ownerURI, mURI))) {
+                nsCAutoString scheme, host;
+                PRInt32 ownerPort = -1;
+                if (NS_SUCCEEDED(ownerURI->GetScheme(scheme)) &&
+                    NS_SUCCEEDED(ownerURI->GetHost(host)) &&
+                    !host.IsEmpty() &&
+                    NS_SUCCEEDED(ownerURI->GetPort(&ownerPort))) {
+                  nsCAutoString origin(scheme);
+                  origin.Append("://");
+                  origin.Append(host);
+                  if (ownerPort > 0 &&
+                      !((scheme.EqualsLiteral("http") && ownerPort == 80) ||
+                        (scheme.EqualsLiteral("https") && ownerPort == 443))) {
+                    char portBuf[16];
+                    PR_snprintf(portBuf, sizeof(portBuf), "%d", ownerPort);
+                    origin.AppendLiteral(":");
+                    origin.Append(portBuf);
+                  }
+                  SetRequestHeader(NS_LITERAL_CSTRING("Origin"), origin,
+                                   PR_FALSE);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
 
     // notify "http-on-modify-request" observers
     gHttpHandler->OnModifyRequest(this);

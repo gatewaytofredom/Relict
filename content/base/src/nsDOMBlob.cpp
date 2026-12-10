@@ -35,11 +35,12 @@
  *
  * ***** END LICENSE BLOCK ***** */
 
-/* RetroZilla (card 053): Blob / FileReader / AbortController / AbortSignal
-   window builtins, installed via JS_EvaluateScript.  This tree's JS engine
-   has no Promise or ArrayBuffer, so Blob.text() returns the string directly
-   and FileReader supports readAsText / readAsDataURL (fired asynchronously
-   via setTimeout so the UI thread is not blocked). */
+/* RetroZilla (card 053, blob: URL work): Blob / FileReader /
+   AbortController / AbortSignal window builtins, installed via
+   JS_EvaluateScript.  Blob.text() returns a native Promise (the engine
+   provides Promise since card 089); FileReader supports readAsText /
+   readAsDataURL (fired asynchronously via setTimeout so the UI thread
+   is not blocked). */
 
 #include "nsDOMBlob.h"
 #include "shims/nsRZShimRegistry.h"
@@ -80,8 +81,10 @@ static const char* const kRZBlobShimsJSChunks[] = {
   "    if (b < a) b = a;",
   "    return new RZBlob([s.substring(a, b)], { type: type || '' });",
   "  };",
-  "  RZBlob.prototype.text = function(){ return this.__data; };",
+  "  RZBlob.prototype.text = function(){ return w.Promise.resolve(this.__data); };",
   "  w.Blob = RZBlob;",
+  /* used by XMLHttpRequest responseType='blob' to build a Blob from a string */
+  "  w.__rzBlobFromString = function(s, type){ return new RZBlob([s], { type: type || '' }); };",
   /* FileReader (async via setTimeout) */
   "  function RZFileReader(){",
   "    this.result = null;",
@@ -158,6 +161,32 @@ static const char* const kRZBlobShimsJSChunks[] = {
   "        x.__signal = sig;",
   "      });",
   "      x.__defineGetter__('signal', function(){ return x.__signal; });",
+  /* XHR Level 2: upgrade response per responseType (json -> parsed
+     object, blob -> Blob).  The native getter returns the response
+     text for these types because this engine cannot pass arbitrary JS
+     objects through nsIVariant to content. */
+  "      try {",
+  "        var origResponse = x.__lookupGetter__('response');",
+  "        if (origResponse) {",
+  "          x.__defineGetter__('response', function(){",
+  "            var rt = x.responseType;",
+  "            var v = origResponse.call(x);",
+  "            if (rt == 'json') {",
+  "              if (typeof v == 'string') {",
+  "                try { return JSON.parse(v); } catch (e) { return null; }",
+  "              }",
+  "              return v;",
+  "            }",
+  "            if (rt == 'blob') {",
+  "              if (v && typeof v == 'object' && v.__data !== undefined) return v;",
+  "              var ct = '';",
+  "              try { ct = x.getResponseHeader('Content-Type') || ''; } catch (e) {}",
+  "              return w.__rzBlobFromString(typeof v == 'string' ? v : '', ct);",
+  "            }",
+  "            return v;",
+  "          });",
+  "        }",
+  "      } catch (e) {}",
   "      return x;",
   "    };",
   "    w.XMLHttpRequest.prototype = RZXHR.prototype;",
