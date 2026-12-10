@@ -672,6 +672,10 @@ CSS_PROP_DISPLAY(filter, filter, Filter, Display, mFilter, eCSSType_Value, nsnul
    of the list so existing eCSSProperty_* enums do not shift. */
 #ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
 CSS_PROP_TEXTRESET(text-overflow, text_overflow, TextOverflow, Text, mTextOverflow, eCSSType_Value, kTextOverflowKTable)
+/* RetroZilla: -webkit-line-clamp (multi-line ellipsis clamp count).
+   Appended at the END of the list so existing eCSSProperty_* enums do not
+   shift. */
+CSS_PROP_TEXTRESET(-webkit-line-clamp, _webkit_line_clamp, WebkitLineClamp, Text, mWebkitLineClamp, eCSSType_Value, nsnull)
 /* RetroZilla: CSS Grid auto-flow, auto-tracks, and independent
    justify-items / justify-self. Appended at the END so existing
    eCSSProperty_* enums do not shift. */

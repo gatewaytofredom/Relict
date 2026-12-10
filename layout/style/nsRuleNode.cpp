@@ -2402,6 +2402,18 @@ nsRuleNode::ComputeTextResetData(nsStyleStruct* aStartData,
     text->mTextOverflow = parentText->mTextOverflow;
   }
 
+  // -webkit-line-clamp: integer, none (0), initial, inherit
+  if (eCSSUnit_Integer == textData.mWebkitLineClamp.GetUnit()) {
+    text->mWebkitLineClamp = textData.mWebkitLineClamp.GetIntValue();
+  }
+  else if (eCSSUnit_Initial == textData.mWebkitLineClamp.GetUnit()) {
+    text->mWebkitLineClamp = 0;
+  }
+  else if (eCSSUnit_Inherit == textData.mWebkitLineClamp.GetUnit()) {
+    inherited = PR_TRUE;
+    text->mWebkitLineClamp = parentText->mWebkitLineClamp;
+  }
+
   if (inherited)
     // We inherited, and therefore can't be cached in the rule node.  We have to be put right on the
     // style context.

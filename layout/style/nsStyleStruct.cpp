@@ -1876,6 +1876,7 @@ nsStyleTextReset::nsStyleTextReset(void)
   mTextDecoration = NS_STYLE_TEXT_DECORATION_NONE;
   mUnicodeBidi = NS_STYLE_UNICODE_BIDI_NORMAL;
   mTextOverflow = NS_STYLE_TEXT_OVERFLOW_CLIP;
+  mWebkitLineClamp = 0;
 }
 
 nsStyleTextReset::nsStyleTextReset(const nsStyleTextReset& aSource) 
@@ -1899,7 +1900,10 @@ nsChangeHint nsStyleTextReset::CalcDifference(const nsStyleTextReset& aOther) co
     if (mTextOverflow != aOther.mTextOverflow) {
       return NS_STYLE_HINT_VISUAL;
     }
-    
+    if (mWebkitLineClamp != aOther.mWebkitLineClamp) {
+      return NS_STYLE_HINT_REFLOW;
+    }
+
     return NS_STYLE_HINT_NONE;
   }
   return NS_STYLE_HINT_REFLOW;

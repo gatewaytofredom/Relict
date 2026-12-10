@@ -427,6 +427,8 @@ protected:
   PRBool ParseTransitionShorthand(nsresult& aErrorCode);
   /* RetroZilla (card 214): CSS filter */
   PRBool ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: -webkit-line-clamp */
+  PRBool ParseWebkitLineClamp(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseContainerTypeOrName(nsresult& aErrorCode, nsCSSProperty aPropID,
                                   nsCSSValue& aValue);
   PRBool ParseContainer(nsresult& aErrorCode);

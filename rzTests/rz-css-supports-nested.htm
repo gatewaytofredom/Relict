@@ -75,12 +75,12 @@
            colorOf("v-grid") === "rgb(10, 0, 0)" &&
            colorOf("v-block") === "rgb(11, 0, 0)" &&
            colorOf("v-subgrid") === BASE &&
-           colorOf("v-blur") === BASE &&
+           colorOf("v-blur") === "rgb(13, 0, 0)" &&
            colorOf("v-bright") === "rgb(14, 0, 0)" &&
            colorOf("v-badfilter") === BASE &&
            colorOf("v-unknown") === BASE &&
            colorOf("v-calc") === "rgb(17, 0, 0)",
-           "@supports validates values: display:grid/block and filter:brightness(50%) and width:calc() accepted; display:subgrid, filter:blur(5px), filter:notafilter(3px) and unknown property rejected");
+           "@supports validates values: display:grid/block, filter:brightness(50%)/blur(5px) and width:calc() accepted; display:subgrid, filter:notafilter(3px) and unknown property rejected");
 
     assert("nested",
            colorOf("n-and") === "rgb(20, 0, 0)" &&

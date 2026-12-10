@@ -273,6 +273,7 @@ private:
   nsresult GetTextDecoration(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextIndent(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextOverflow(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetWebkitLineClamp(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextShadow(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextTransform(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetLetterSpacing(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
