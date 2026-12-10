@@ -39,6 +39,7 @@
 #define _USE_MATH_DEFINES
 #endif
 #include <math.h>
+#include <stdlib.h>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -449,10 +450,17 @@ protected:
     // state stack handling
     class ContextState {
     public:
-        ContextState() : globalAlpha(1.0) { }
+        ContextState()
+            : globalAlpha(1.0),
+              font(NS_LITERAL_STRING("10px sans-serif")),
+              textAlign(NS_LITERAL_STRING("start")),
+              textBaseline(NS_LITERAL_STRING("alphabetic")) { }
 
         ContextState(const ContextState& other)
-            : globalAlpha(other.globalAlpha)
+            : globalAlpha(other.globalAlpha),
+              font(other.font),
+              textAlign(other.textAlign),
+              textBaseline(other.textBaseline)
         {
             for (int i = 0; i < STYLE_MAX; i++) {
                 colorStyles[i] = other.colorStyles[i];
@@ -481,6 +489,9 @@ protected:
         nscolor colorStyles[STYLE_MAX];
         nsCOMPtr<nsCanvasGradient> gradientStyles[STYLE_MAX];
         nsCOMPtr<nsCanvasPattern> patternStyles[STYLE_MAX];
+        nsString font;
+        nsString textAlign;
+        nsString textBaseline;
     };
 
     nsTArray<ContextState> mStyleStack;
@@ -512,6 +523,16 @@ protected:
                                 nsIDrawingSurface* aWhiteSurface,
                                 const nsIntSize& aSurfaceSize,
                                 nsIRenderingContext* aBlackContext);
+
+    // text rendering helpers
+    void ApplyFontToCairo();
+    nsresult ExtractTextArgs(JSContext* aCtx, PRUint32 aArgc, jsval* aArgv,
+                             nsAString& aText, double* aX, double* aY,
+                             double* aMaxWidth, PRBool* aHasMaxWidth);
+    nsresult DrawTextCommon(const nsAString& aText, double aX, double aY,
+                            PRBool aStroke, double aMaxWidth, PRBool aHasMaxWidth);
+    nsresult MakeImageDataObject(JSContext* aCtx, PRInt32 aW, PRInt32 aH,
+                                 jsval* aRetval);
 };
 
 NS_IMPL_ADDREF(nsCanvasRenderingContext2D)
@@ -3579,5 +3600,544 @@ nsCanvasRenderingContext2D::StrokePath(nsIDOMPath2D *aPath)
     cairo_append_path(mCairo, path);
     cairo_stroke(mCairo);
     cairo_path_destroy(path);
+    return NS_OK;
+}
+
+//
+// text rendering, matrix transforms, and createImageData
+//
+
+/* Feature pref so the new APIs can be disabled for negative-control
+ * proof runs.  Defaults to enabled. */
+static PRBool
+nsCanvasModernFeatureEnabled()
+{
+    return nsContentUtils::GetBoolPref("canvas.2d.text-transform.enabled",
+                                       PR_TRUE);
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::Transform(float a, float b, float c, float d,
+                                      float e, float f)
+{
+    if (!nsCanvasModernFeatureEnabled())
+        return NS_OK;
+    if (!FloatValidate(a, b, c, d, e, f))
+        return NS_ERROR_DOM_SYNTAX_ERR;
+
+    cairo_matrix_t m;
+    cairo_matrix_init(&m, a, b, c, d, e, f);
+    cairo_transform(mCairo, &m);
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::SetTransform(float a, float b, float c, float d,
+                                         float e, float f)
+{
+    if (!nsCanvasModernFeatureEnabled())
+        return NS_OK;
+    if (!FloatValidate(a, b, c, d, e, f))
+        return NS_ERROR_DOM_SYNTAX_ERR;
+
+    cairo_matrix_t m;
+    cairo_matrix_init(&m, a, b, c, d, e, f);
+    cairo_set_matrix(mCairo, &m);
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::SetFont(const nsAString& aFont)
+{
+    if (!aFont.IsEmpty())
+        CurrentState().font = aFont;
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::GetFont(nsAString& aRet)
+{
+    aRet = CurrentState().font;
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::SetTextAlign(const nsAString& aAlign)
+{
+    if (aAlign.EqualsLiteral("start") || aAlign.EqualsLiteral("end") ||
+        aAlign.EqualsLiteral("left") || aAlign.EqualsLiteral("right") ||
+        aAlign.EqualsLiteral("center"))
+        CurrentState().textAlign = aAlign;
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::GetTextAlign(nsAString& aRet)
+{
+    aRet = CurrentState().textAlign;
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::SetTextBaseline(const nsAString& aBaseline)
+{
+    if (aBaseline.EqualsLiteral("top") || aBaseline.EqualsLiteral("hanging") ||
+        aBaseline.EqualsLiteral("middle") || aBaseline.EqualsLiteral("alphabetic") ||
+        aBaseline.EqualsLiteral("ideographic") || aBaseline.EqualsLiteral("bottom"))
+        CurrentState().textBaseline = aBaseline;
+    return NS_OK;
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::GetTextBaseline(nsAString& aRet)
+{
+    aRet = CurrentState().textBaseline;
+    return NS_OK;
+}
+
+/* Parse the CSS font shorthand in the current state and apply it to cairo.
+ * Understands "[style] [weight] <size> <family>" with px/pt/em/%%/unitless
+ * sizes; anything unparsable falls back to the 10px sans-serif default. */
+void
+nsCanvasRenderingContext2D::ApplyFontToCairo()
+{
+    double size = 10.0;
+    PRBool haveSize = PR_FALSE;
+    cairo_font_slant_t slant = CAIRO_FONT_SLANT_NORMAL;
+    cairo_font_weight_t weight = CAIRO_FONT_WEIGHT_NORMAL;
+    nsAutoString family;
+
+    PRInt32 j, k;
+    nsAutoString fontStr(CurrentState().font);
+    PRInt32 len = fontStr.Length();
+    PRInt32 i = 0;
+    while (i < len) {
+        while (i < len && fontStr.CharAt(i) == PRUnichar(' '))
+            i++;
+        PRInt32 start = i;
+        while (i < len && fontStr.CharAt(i) != PRUnichar(' '))
+            i++;
+        if (i == start)
+            break;
+        nsAutoString tok;
+        fontStr.Mid(tok, start, i - start);
+        if (!haveSize) {
+            if (tok.EqualsLiteral("italic") || tok.EqualsLiteral("oblique")) {
+                slant = CAIRO_FONT_SLANT_ITALIC;
+                continue;
+            }
+            if (tok.EqualsLiteral("bold") || tok.EqualsLiteral("bolder")) {
+                weight = CAIRO_FONT_WEIGHT_BOLD;
+                continue;
+            }
+            PRBool allDigits = tok.Length() > 0;
+            for (j = 0; j < (PRInt32)tok.Length(); j++) {
+                PRUnichar c = tok.CharAt(j);
+                if (c < PRUnichar('0') || c > PRUnichar('9')) {
+                    allDigits = PR_FALSE;
+                    break;
+                }
+            }
+            if (allDigits) {
+                nsCAutoString num = NS_ConvertUTF16toUTF8(tok);
+                if (atoi(num.get()) >= 600)
+                    weight = CAIRO_FONT_WEIGHT_BOLD;
+                continue;
+            }
+            if (tok.EqualsLiteral("normal") || tok.EqualsLiteral("lighter") ||
+                tok.EqualsLiteral("small-caps"))
+                continue;
+            PRInt32 tl = tok.Length();
+            PRBool hasDigit = PR_FALSE;
+            for (j = 0; j < tl; j++) {
+                PRUnichar c = tok.CharAt(j);
+                if (c >= PRUnichar('0') && c <= PRUnichar('9'))
+                    hasDigit = PR_TRUE;
+            }
+            if (hasDigit) {
+                PRInt32 numLen = tl;
+                double mult = 1.0;
+                PRUnichar c1 = tok.CharAt(tl - 1);
+                PRUnichar c2 = (tl >= 2) ? tok.CharAt(tl - 2) : PRUnichar(0);
+                if (c1 == PRUnichar('x') && c2 == PRUnichar('p')) {
+                    numLen = tl - 2;
+                } else if (c1 == PRUnichar('t') && c2 == PRUnichar('p')) {
+                    numLen = tl - 2;
+                    mult = 96.0 / 72.0;
+                } else if (c1 == PRUnichar('m') && c2 == PRUnichar('e')) {
+                    numLen = tl - 2;
+                    mult = 10.0;
+                } else if (c1 == PRUnichar('%')) {
+                    numLen = tl - 1;
+                    mult = 0.10;
+                }
+                nsCAutoString num;
+                for (j = 0; j < numLen; j++) {
+                    PRUnichar c = tok.CharAt(j);
+                    if ((c >= PRUnichar('0') && c <= PRUnichar('9')) ||
+                        c == PRUnichar('.'))
+                        num.Append(char(c));
+                }
+                if (num.Length() > 0) {
+                    double v = atof(num.get()) * mult;
+                    if (v > 0.0) {
+                        size = v;
+                        haveSize = PR_TRUE;
+                    }
+                }
+                continue;
+            }
+            /* unknown token before the size; skip it */
+        } else {
+            if (family.Length() > 0)
+                family.Append(PRUnichar(' '));
+            family.Append(tok);
+        }
+    }
+
+    nsAutoString famClean;
+    for (k = 0; k < (PRInt32)family.Length(); k++) {
+        PRUnichar c = family.CharAt(k);
+        if (c != PRUnichar('"') && c != PRUnichar('\''))
+            famClean.Append(c);
+    }
+    nsCAutoString famUTF8;
+    if (famClean.Length() > 0)
+        famUTF8 = NS_ConvertUTF16toUTF8(famClean);
+    if (famUTF8.Length() == 0)
+        famUTF8 = NS_LITERAL_CSTRING("sans-serif");
+
+    cairo_select_font_face(mCairo, famUTF8.get(), slant, weight);
+    cairo_set_font_size(mCairo, size);
+}
+
+nsresult
+nsCanvasRenderingContext2D::ExtractTextArgs(JSContext* aCtx, PRUint32 aArgc,
+                                            jsval* aArgv, nsAString& aText,
+                                            double* aX, double* aY,
+                                            double* aMaxWidth,
+                                            PRBool* aHasMaxWidth)
+{
+    JSString* str = nsnull;
+    double x = 0.0, y = 0.0;
+    if (!JS_ConvertArguments(aCtx, aArgc, aArgv, "Sdd", &str, &x, &y))
+        return NS_ERROR_DOM_SYNTAX_ERR;
+    if (!str)
+        return NS_ERROR_DOM_SYNTAX_ERR;
+    aText = NS_REINTERPRET_CAST(const PRUnichar*, JS_GetStringChars(str));
+
+    double mw = 0.0;
+    PRBool hasMax = PR_FALSE;
+    if (aArgc >= 4) {
+        jsdouble d = 0.0;
+        if (!JS_ValueToNumber(aCtx, aArgv[3], &d))
+            return NS_ERROR_DOM_SYNTAX_ERR;
+        mw = d;
+        hasMax = PR_TRUE;
+    }
+    if (!FloatValidate(x, y))
+        return NS_ERROR_DOM_SYNTAX_ERR;
+    if (hasMax && !FloatValidate(mw))
+        return NS_ERROR_DOM_SYNTAX_ERR;
+
+    *aX = x;
+    *aY = y;
+    *aMaxWidth = mw;
+    *aHasMaxWidth = hasMax;
+    return NS_OK;
+}
+
+nsresult
+nsCanvasRenderingContext2D::DrawTextCommon(const nsAString& aText, double aX,
+                                           double aY, PRBool aStroke,
+                                           double aMaxWidth, PRBool aHasMaxWidth)
+{
+    if (!mCairo)
+        return NS_ERROR_FAILURE;
+
+    ApplyFontToCairo();
+    ApplyStyle(aStroke ? STYLE_STROKE : STYLE_FILL);
+
+    NS_ConvertUTF16toUTF8 utf8(aText);
+    if (!utf8.get() || utf8.Length() == 0)
+        return NS_OK; /* empty string: nothing to draw */
+
+    cairo_text_extents_t te;
+    cairo_font_extents_t fe;
+    cairo_text_extents(mCairo, utf8.get(), &te);
+    cairo_font_extents(mCairo, &fe);
+
+    double dx = aX;
+    const nsAString& align = CurrentState().textAlign;
+    if (align.EqualsLiteral("center"))
+        dx -= te.width / 2.0;
+    else if (align.EqualsLiteral("right") || align.EqualsLiteral("end"))
+        dx -= te.width;
+    /* "left", "start", and anything else: no horizontal offset */
+
+    double dy = aY;
+    const nsAString& base = CurrentState().textBaseline;
+    if (base.EqualsLiteral("top") || base.EqualsLiteral("hanging"))
+        dy += fe.ascent;
+    else if (base.EqualsLiteral("middle"))
+        dy += (fe.ascent - fe.descent) / 2.0;
+    else if (base.EqualsLiteral("bottom"))
+        dy -= fe.descent;
+    /* "alphabetic" and "ideographic": no vertical offset */
+
+    cairo_save(mCairo);
+    if (aHasMaxWidth && aMaxWidth >= 0.0 && te.width > 0.0 &&
+        te.width > aMaxWidth) {
+        cairo_translate(mCairo, dx, dy);
+        cairo_scale(mCairo, aMaxWidth / te.width, 1.0);
+        cairo_move_to(mCairo, 0.0, 0.0);
+    } else {
+        cairo_move_to(mCairo, dx, dy);
+    }
+    if (aStroke) {
+        cairo_text_path(mCairo, utf8.get());
+        cairo_stroke(mCairo);
+    } else {
+        cairo_show_text(mCairo, utf8.get());
+    }
+    cairo_restore(mCairo);
+    return Redraw();
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::FillText()
+{
+    if (!nsCanvasModernFeatureEnabled())
+        return NS_OK;
+
+    nsCOMPtr<nsIXPCNativeCallContext> ncc;
+    nsresult rv = nsContentUtils::XPConnect()->
+        GetCurrentNativeCallContext(getter_AddRefs(ncc));
+    NS_ENSURE_SUCCESS(rv, rv);
+    if (!ncc)
+        return NS_ERROR_FAILURE;
+
+    JSContext* ctx = nsnull;
+    rv = ncc->GetJSContext(&ctx);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    PRUint32 argc = 0;
+    jsval* argv = nsnull;
+    ncc->GetArgc(&argc);
+    ncc->GetArgvPtr(&argv);
+
+    nsAutoString text;
+    double x, y, mw;
+    PRBool hasMax;
+    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    return DrawTextCommon(text, x, y, PR_FALSE, mw, hasMax);
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::StrokeText()
+{
+    if (!nsCanvasModernFeatureEnabled())
+        return NS_OK;
+
+    nsCOMPtr<nsIXPCNativeCallContext> ncc;
+    nsresult rv = nsContentUtils::XPConnect()->
+        GetCurrentNativeCallContext(getter_AddRefs(ncc));
+    NS_ENSURE_SUCCESS(rv, rv);
+    if (!ncc)
+        return NS_ERROR_FAILURE;
+
+    JSContext* ctx = nsnull;
+    rv = ncc->GetJSContext(&ctx);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    PRUint32 argc = 0;
+    jsval* argv = nsnull;
+    ncc->GetArgc(&argc);
+    ncc->GetArgvPtr(&argv);
+
+    nsAutoString text;
+    double x, y, mw;
+    PRBool hasMax;
+    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    return DrawTextCommon(text, x, y, PR_TRUE, mw, hasMax);
+}
+
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::MeasureText()
+{
+    nsresult rv;
+
+    nsCOMPtr<nsIXPCNativeCallContext> ncc;
+    rv = nsContentUtils::XPConnect()->
+        GetCurrentNativeCallContext(getter_AddRefs(ncc));
+    NS_ENSURE_SUCCESS(rv, rv);
+    if (!ncc)
+        return NS_ERROR_FAILURE;
+
+    JSContext* ctx = nsnull;
+    rv = ncc->GetJSContext(&ctx);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    PRUint32 argc = 0;
+    jsval* argv = nsnull;
+    ncc->GetArgc(&argc);
+    ncc->GetArgvPtr(&argv);
+
+    JSString* str = nsnull;
+    if (!JS_ConvertArguments(ctx, argc, argv, "S", &str) || !str)
+        return NS_ERROR_DOM_SYNTAX_ERR;
+    nsAutoString text(NS_REINTERPRET_CAST(const PRUnichar*,
+                                          JS_GetStringChars(str)));
+
+    double width = 0.0, abLeft = 0.0, abRight = 0.0;
+    double abAscent = 0.0, abDescent = 0.0;
+    if (nsCanvasModernFeatureEnabled() && mCairo) {
+        ApplyFontToCairo();
+        NS_ConvertUTF16toUTF8 utf8(text);
+        if (utf8.get() && utf8.Length() > 0) {
+            cairo_text_extents_t te;
+            cairo_text_extents(mCairo, utf8.get(), &te);
+            width = te.width;
+            abLeft = -te.x_bearing;
+            abRight = te.x_bearing + te.width;
+            abAscent = -te.y_bearing;
+            abDescent = te.y_bearing + te.height;
+        }
+    }
+
+    /* In this JS version doubles are tagged pointers to GC'ed jsdouble
+     * cells, so allocate each one with JS_NewDouble and root the jsvals
+     * until they are stored on the result object. */
+    jsval vWidth = DOUBLE_TO_JSVAL(JS_NewDouble(ctx, width));
+    jsval vLeft = DOUBLE_TO_JSVAL(JS_NewDouble(ctx, abLeft));
+    jsval vRight = DOUBLE_TO_JSVAL(JS_NewDouble(ctx, abRight));
+    jsval vAscent = DOUBLE_TO_JSVAL(JS_NewDouble(ctx, abAscent));
+    jsval vDescent = DOUBLE_TO_JSVAL(JS_NewDouble(ctx, abDescent));
+    if (JSVAL_IS_GCTHING(vWidth) && !JSVAL_TO_GCTHING(vWidth))
+        return NS_ERROR_OUT_OF_MEMORY;
+    nsAutoGCRoot rootWidth(&vWidth, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+    nsAutoGCRoot rootLeft(&vLeft, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+    nsAutoGCRoot rootRight(&vRight, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+    nsAutoGCRoot rootAscent(&vAscent, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+    nsAutoGCRoot rootDescent(&vDescent, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    JSObject* result = JS_NewObject(ctx, NULL, NULL, NULL);
+    if (!result)
+        return NS_ERROR_OUT_OF_MEMORY;
+    nsAutoGCRoot resultRoot(&result, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    if (!JS_DefineProperty(ctx, result, "width", vWidth, NULL, NULL, 0) ||
+        !JS_DefineProperty(ctx, result, "actualBoundingBoxLeft", vLeft, NULL, NULL, 0) ||
+        !JS_DefineProperty(ctx, result, "actualBoundingBoxRight", vRight, NULL, NULL, 0) ||
+        !JS_DefineProperty(ctx, result, "actualBoundingBoxAscent", vAscent, NULL, NULL, 0) ||
+        !JS_DefineProperty(ctx, result, "actualBoundingBoxDescent", vDescent, NULL, NULL, 0))
+        return NS_ERROR_FAILURE;
+
+    jsval* retvalPtr;
+    ncc->GetRetValPtr(&retvalPtr);
+    *retvalPtr = OBJECT_TO_JSVAL(result);
+    ncc->SetReturnValueWasSet(PR_TRUE);
+
+    return NS_OK;
+}
+
+nsresult
+nsCanvasRenderingContext2D::MakeImageDataObject(JSContext* aCtx, PRInt32 aW,
+                                                PRInt32 aH, jsval* aRetval)
+{
+    nsresult rv;
+    PRUint32 count = (PRUint32)aW * (PRUint32)aH * 4;
+    nsAutoArrayPtr<jsval> jsvector(new jsval[count]);
+    if (!jsvector)
+        return NS_ERROR_OUT_OF_MEMORY;
+    PRUint32 i;
+    for (i = 0; i < count; i++)
+        jsvector[i] = INT_TO_JSVAL(0);
+
+    JSObject* dataArray = JS_NewArrayObject(aCtx, count, jsvector.get());
+    if (!dataArray)
+        return NS_ERROR_OUT_OF_MEMORY;
+    nsAutoGCRoot arrayRoot(&dataArray, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    JSObject* result = JS_NewObject(aCtx, NULL, NULL, NULL);
+    if (!result)
+        return NS_ERROR_OUT_OF_MEMORY;
+    nsAutoGCRoot resultRoot(&result, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    if (!JS_DefineProperty(aCtx, result, "width", INT_TO_JSVAL(aW), NULL, NULL, 0) ||
+        !JS_DefineProperty(aCtx, result, "height", INT_TO_JSVAL(aH), NULL, NULL, 0) ||
+        !JS_DefineProperty(aCtx, result, "data", OBJECT_TO_JSVAL(dataArray), NULL, NULL, 0))
+        return NS_ERROR_FAILURE;
+
+    *aRetval = OBJECT_TO_JSVAL(result);
+    return NS_OK;
+}
+
+// ImageData createImageData(in float w, in float h) or
+// createImageData(in ImageData imagedata)
+NS_IMETHODIMP
+nsCanvasRenderingContext2D::CreateImageData()
+{
+    if (!mCairo)
+        return NS_ERROR_FAILURE;
+
+    nsCOMPtr<nsIXPCNativeCallContext> ncc;
+    nsresult rv = nsContentUtils::XPConnect()->
+        GetCurrentNativeCallContext(getter_AddRefs(ncc));
+    NS_ENSURE_SUCCESS(rv, rv);
+    if (!ncc)
+        return NS_ERROR_FAILURE;
+
+    JSContext* ctx = nsnull;
+    rv = ncc->GetJSContext(&ctx);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    PRUint32 argc = 0;
+    jsval* argv = nsnull;
+    ncc->GetArgc(&argc);
+    ncc->GetArgvPtr(&argv);
+
+    if (!nsCanvasModernFeatureEnabled())
+        return NS_ERROR_DOM_INVALID_STATE_ERR;
+
+    int32 w = 0, h = 0;
+    if (argc >= 2) {
+        if (!JS_ConvertArguments(ctx, argc, argv, "jj", &w, &h))
+            return NS_ERROR_DOM_SYNTAX_ERR;
+    } else if (argc == 1 && JSVAL_IS_OBJECT(argv[0]) &&
+               !JSVAL_IS_NULL(argv[0])) {
+        JSObject* imgData = JSVAL_TO_OBJECT(argv[0]);
+        jsval v;
+        if (!JS_GetProperty(ctx, imgData, "width", &v) ||
+            !JS_ValueToInt32(ctx, v, &w) ||
+            !JS_GetProperty(ctx, imgData, "height", &v) ||
+            !JS_ValueToInt32(ctx, v, &h))
+            return NS_ERROR_DOM_SYNTAX_ERR;
+    } else {
+        return NS_ERROR_DOM_SYNTAX_ERR;
+    }
+
+    if (w <= 0 || h <= 0)
+        return NS_ERROR_DOM_INDEX_SIZE_ERR;
+    if (((PRUint32)w * (PRUint32)h * 4) > (((PRUint32)0xfff00000)/sizeof(jsval)))
+        return NS_ERROR_INVALID_ARG;
+
+    jsval* retvalPtr;
+    ncc->GetRetValPtr(&retvalPtr);
+    rv = MakeImageDataObject(ctx, w, h, retvalPtr);
+    NS_ENSURE_SUCCESS(rv, rv);
+    ncc->SetReturnValueWasSet(PR_TRUE);
     return NS_OK;
 }
