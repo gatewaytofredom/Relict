@@ -55,6 +55,16 @@
  * implementation
  ******************************************************************************/
 
+// SameSite attribute values for the cookie (draft-ietf-httpbis-cookie-same-site).
+// nsICookie2 is a frozen interface, so this enum is internal to the cookie
+// implementation and not exposed through xpcom.
+enum nsCookieSameSite {
+  SAMESITE_UNSET  = 0,
+  SAMESITE_LAX    = 1,
+  SAMESITE_STRICT = 2,
+  SAMESITE_NONE   = 3
+};
+
 class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
 {
   // break up the NS_DECL_ISUPPORTS macro, since we use a bitfield refcount member
@@ -83,7 +93,8 @@ class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
              PRBool          aIsSecure,
              PRBool          aIsHttpOnly,
              nsCookieStatus  aStatus,
-             nsCookiePolicy  aPolicy)
+             nsCookiePolicy  aPolicy,
+             nsCookieSameSite aSameSite)
      : mNext(nsnull)
      , mName(aName)
      , mValue(aValue)
@@ -99,6 +110,7 @@ class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
      , mIsHttpOnly(aIsHttpOnly != PR_FALSE)
      , mStatus(aStatus)
      , mPolicy(aPolicy)
+     , mSameSite(aSameSite)
     {
     }
 
@@ -115,7 +127,8 @@ class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
                              PRBool            aIsSecure,
                              PRBool            aIsHttpOnly,
                              nsCookieStatus    aStatus,
-                             nsCookiePolicy    aPolicy);
+                             nsCookiePolicy    aPolicy,
+                             nsCookieSameSite  aSameSite);
 
     virtual ~nsCookie() {};
 
@@ -134,6 +147,7 @@ class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
     inline PRBool IsHttpOnly()              const { return mIsHttpOnly; }
     inline nsCookieStatus Status()          const { return mStatus; }
     inline nsCookiePolicy Policy()          const { return mPolicy; }
+    inline nsCookieSameSite SameSite()      const { return NS_STATIC_CAST(nsCookieSameSite, mSameSite); }
 
     // setters
     inline void SetLastAccessed(nsInt64 aLastAccessed) { mLastAccessed = aLastAccessed; }
@@ -166,6 +180,7 @@ class nsCookie : public nsICookie2_MOZILLA_1_8_BRANCH
     PRUint32    mIsHttpOnly: 1;
     PRUint32    mStatus    : 3;
     PRUint32    mPolicy    : 3;
+    PRUint32    mSameSite  : 2;
 };
 
 #endif // nsCookie_h__

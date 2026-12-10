@@ -91,7 +91,8 @@ nsCookie::Create(const nsACString &aName,
                  PRBool           aIsSecure,
                  PRBool           aIsHttpOnly,
                  nsCookieStatus   aStatus,
-                 nsCookiePolicy   aPolicy)
+                 nsCookiePolicy   aPolicy,
+                 nsCookieSameSite aSameSite)
 {
   // find the required string buffer size, adding 4 for the terminating nulls
   const PRUint32 stringLength = aName.Length() + aValue.Length() +
@@ -113,7 +114,7 @@ nsCookie::Create(const nsACString &aName,
   return new (place) nsCookie(name, value, host, path, end,
                               aExpiry, aLastAccessed, ++gLastCreationTime,
                               aIsSession, aIsSecure, aIsHttpOnly,
-                              aStatus, aPolicy);
+                              aStatus, aPolicy, aSameSite);
 }
 
 /******************************************************************************
