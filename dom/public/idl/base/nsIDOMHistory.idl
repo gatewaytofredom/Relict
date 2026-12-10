@@ -38,8 +38,9 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "domstubs.idl"
+#include "nsIVariant.idl"
 
-[scriptable, uuid(896d1d20-b4c4-11d2-bd93-00805f8ae3f4)]
+[scriptable, uuid(6fc9132d-e3ce-4cd0-8198-99c7a691e15c)]
 interface nsIDOMHistory : nsISupports
 {
   readonly attribute long             length;
@@ -53,4 +54,11 @@ interface nsIDOMHistory : nsISupports
   // go() gets special treatment in nsIDOMNSHistory
   [noscript] void            go(in long aDelta);
   DOMString                  item(in unsigned long index);
+
+  // HTML5 session history API: state object plus pushState/replaceState.
+  // pushState/replaceState take (data, title, url) like nsIDOMNSHistory::go,
+  // so the url argument stays optional from script.
+  readonly attribute nsIVariant       state;
+  void                       pushState(/* ... */);
+  void                       replaceState(/* ... */);
 };

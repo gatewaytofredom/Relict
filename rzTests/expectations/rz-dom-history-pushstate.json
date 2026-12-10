@@ -1,0 +1,22 @@
+{
+  "file": "rz-dom-history-pushstate.htm",
+  "min_pass": 14,
+  "proof": {
+    "prefs": {
+      "dom.history.pushstate.enabled": false
+    },
+    "expect_fail": [
+      "push-replace-url",
+      "push-replace-state",
+      "push-replace-length",
+      "push-replace-noreload",
+      "push-replace-replace",
+      "same-origin",
+      "same-origin-untouched",
+      "popstate",
+      "popstate-url",
+      "popstate-forward",
+      "popstate-forward-url"
+    ]
+  }
+}
