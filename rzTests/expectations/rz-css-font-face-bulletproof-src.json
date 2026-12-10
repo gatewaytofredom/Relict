@@ -1,4 +1,7 @@
 {
   "file": "rz-css-font-face-bulletproof-src.htm",
-  "min_pass": 9
+  "min_pass": 9,
+  "prefs": {
+    "retrozilla.font-face.woff2": false
+  }
 }

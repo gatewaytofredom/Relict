@@ -77,7 +77,8 @@ public:
     if (url.IsEmpty()) {
       return NS_OK;
     }
-    RZLoadUserFontFace(nsDependentString(aData), url);
+    RZLoadUserFontFace(nsDependentString(aData), EmptyString(), EmptyString(),
+                       url);
     return NS_OK;
   }
 };

@@ -60,6 +60,7 @@ REQUIRES	= xpcom \
 		  necko \
 		  mimetype \
 		  webshell \
+		  appshell \
 		  docshell \
 		  htmlparser \
 		  uconv \

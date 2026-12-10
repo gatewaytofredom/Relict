@@ -41,11 +41,49 @@
 #include "nsMemory.h"
 #include "plstr.h"
 #include "prlog.h"
+#include "prlink.h"
 #include "nsIChannel.h"
 #include "nsCOMPtr.h"
 #include "nsReadableUtils.h"
 #include "nsIByteArrayInputStream.h"
 #include "nsIStringStream.h"
+
+/* ------------------------------------------------------------------ */
+/* Brotli (Content-Encoding: br) decoder, resolved at runtime from the  */
+/* vendored librzbr.so / rzbr.dll (modules/brotli) so this library has  */
+/* no link-time dependency on it.  RZ_BrotliDecPush return codes:       */
+/*   -1 error, 1 progress (call again), 2 stream finished cleanly.      */
+/* ------------------------------------------------------------------ */
+
+typedef void* (*RZBrCreateFn)(void);
+typedef void (*RZBrDestroyFn)(void*);
+typedef int (*RZBrPushFn)(void*, const unsigned char*, PRUint32,
+                          PRUint32*, unsigned char*, PRUint32, PRUint32*);
+
+static PRLibrary* gRzBrLib = nsnull;
+static PRBool gRzBrTried = PR_FALSE;
+static RZBrCreateFn gRZBrCreate = nsnull;
+static RZBrDestroyFn gRZBrDestroy = nsnull;
+static RZBrPushFn gRZBrPush = nsnull;
+
+static PRBool
+RZLoadBrotliDecoder()
+{
+    if (gRzBrTried)
+        return (gRZBrCreate && gRZBrDestroy && gRZBrPush) ? PR_TRUE : PR_FALSE;
+    gRzBrTried = PR_TRUE;
+#if defined(XP_WIN)
+    gRzBrLib = PR_LoadLibrary("rzbr");
+#else
+    gRzBrLib = PR_LoadLibrary("librzbr.so");
+#endif
+    if (!gRzBrLib)
+        return PR_FALSE;
+    gRZBrCreate = (RZBrCreateFn)PR_FindFunctionSymbol(gRzBrLib, "RZ_BrotliDecCreate");
+    gRZBrDestroy = (RZBrDestroyFn)PR_FindFunctionSymbol(gRzBrLib, "RZ_BrotliDecDestroy");
+    gRZBrPush = (RZBrPushFn)PR_FindFunctionSymbol(gRzBrLib, "RZ_BrotliDecPush");
+    return (gRZBrCreate && gRZBrDestroy && gRZBrPush) ? PR_TRUE : PR_FALSE;
+}
 
 static NS_METHOD
 DiscardSegments(nsIInputStream *input,
@@ -77,6 +115,7 @@ nsHTTPCompressConv::nsHTTPCompressConv()
     , hMode(0)
     , mSkipCount(0)
     , mFlags(0)
+    , mBrotliDec(nsnull)
 {
 }
 
@@ -94,6 +133,12 @@ nsHTTPCompressConv::~nsHTTPCompressConv()
     //    for mozilla bug 198133.  Need to handle this case.
     if ((mStreamInitialized == PR_TRUE) && (mStreamEnded == PR_FALSE))
         inflateEnd (&d_stream);
+
+    if (mBrotliDec) {
+        if (RZLoadBrotliDecoder())
+            gRZBrDestroy(mBrotliDec);
+        mBrotliDec = nsnull;
+    }
 }
 
 NS_IMETHODIMP
@@ -112,6 +157,9 @@ nsHTTPCompressConv::AsyncConvertData(const char *aFromType,
 
     else if (!PL_strncasecmp(aFromType, HTTP_DEFLATE_TYPE, sizeof(HTTP_DEFLATE_TYPE)-1))
         mMode = HTTP_COMPRESS_DEFLATE;
+
+    else if (!PL_strncasecmp(aFromType, HTTP_BR_TYPE, sizeof(HTTP_BR_TYPE)-1))
+        mMode = HTTP_COMPRESS_BROTLI;
 
     // hook ourself up with the receiving listener. 
     mListener = aListener;
@@ -344,6 +392,30 @@ nsHTTPCompressConv::OnDataAvailable(nsIRequest* request,
             } /* gzip */
             break;
 
+        case HTTP_COMPRESS_BROTLI:
+            if (mInpBuffer != NULL && streamLen > mInpBufferLen)
+            {
+                mInpBuffer = (unsigned char *) nsMemory::Realloc(mInpBuffer, mInpBufferLen = streamLen);
+                if (mInpBuffer == NULL)
+                    return NS_ERROR_OUT_OF_MEMORY;
+            }
+
+            if (mInpBuffer == NULL)
+                mInpBuffer = (unsigned char *) nsMemory::Alloc(mInpBufferLen = streamLen);
+
+            if (mInpBuffer == NULL)
+                return NS_ERROR_OUT_OF_MEMORY;
+
+            iStr->Read((char *)mInpBuffer, streamLen, &rv);
+
+            if (NS_FAILED(rv))
+                return rv;
+
+            rv = decompress_brotli(request, aContext, aSourceOffset, mInpBuffer, streamLen);
+            if (NS_FAILED(rv))
+                return rv;
+            break;
+
         default: 
             rv = mListener->OnDataAvailable(request, aContext, iStr, aSourceOffset, aCount);
             if (NS_FAILED (rv))
@@ -365,6 +437,81 @@ nsHTTPCompressConv::Convert(nsIInputStream *aFromStream,
 { 
     return NS_ERROR_NOT_IMPLEMENTED;
 } 
+
+/* Feed one chunk of a Content-Encoding: br stream through the streaming
+   Brotli decoder, forwarding every produced byte range downstream. */
+nsresult
+nsHTTPCompressConv::decompress_brotli(nsIRequest *request, nsISupports *aContext,
+                                      PRUint32 aSourceOffset,
+                                      const unsigned char *aData, PRUint32 aLen)
+{
+    nsresult rv;
+    const unsigned char *p;
+    PRUint32 remaining;
+
+    if (!mBrotliDec)
+    {
+        if (!RZLoadBrotliDecoder())
+            return NS_ERROR_FAILURE;
+        mBrotliDec = gRZBrCreate();
+        if (!mBrotliDec)
+            return NS_ERROR_OUT_OF_MEMORY;
+    }
+
+    if (mOutBuffer == NULL)
+    {
+        mOutBufferLen = aLen * 3 + 8192;
+        mOutBuffer = (unsigned char *) nsMemory::Alloc(mOutBufferLen);
+        if (mOutBuffer == NULL)
+            return NS_ERROR_OUT_OF_MEMORY;
+    }
+
+    p = aData;
+    remaining = aLen;
+    for (;;)
+    {
+        PRUint32 consumed = 0;
+        PRUint32 produced = 0;
+        int r = gRZBrPush(mBrotliDec, p, remaining, &consumed,
+                          mOutBuffer, mOutBufferLen, &produced);
+
+        if (r == -1)
+            return NS_ERROR_FAILURE; /* corrupt brotli stream */
+
+        if (produced)
+        {
+            rv = do_OnDataAvailable(request, aContext, aSourceOffset,
+                                    (char *)mOutBuffer, produced);
+            if (NS_FAILED(rv))
+                return rv;
+        }
+
+        p += consumed;
+        remaining -= consumed;
+
+        if (r == 2)
+        {
+            mStreamEnded = PR_TRUE;
+            return NS_OK;
+        }
+
+        if (consumed == 0 && produced == 0)
+            break; /* decoder needs more input: wait for the next chunk */
+
+        if (produced == mOutBufferLen)
+        {
+            /* Output buffer filled up; grow it and decode the same input
+               again so the remainder is emitted. */
+            unsigned char *nb;
+            mOutBufferLen *= 2;
+            nb = (unsigned char *) nsMemory::Realloc(mOutBuffer, mOutBufferLen);
+            if (nb == NULL)
+                return NS_ERROR_OUT_OF_MEMORY;
+            mOutBuffer = nb;
+        }
+    }
+    return NS_OK;
+}
 
 nsresult
 nsHTTPCompressConv::do_OnDataAvailable(nsIRequest* request, nsISupports *aContext, PRUint32 aSourceOffset, char *buffer, PRUint32 aCount)

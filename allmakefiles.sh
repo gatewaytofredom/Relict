@@ -1223,6 +1223,11 @@ if [ ! "$SYSTEM_ZLIB" ]; then
 "
 fi
 
+MAKEFILES_brotli="
+    modules/brotli/Makefile
+    modules/brotli/src/Makefile
+"
+
 MAKEFILES_zlib="
     $MAKEFILES_zlib
     modules/zlib/standalone/Makefile
@@ -1649,6 +1654,7 @@ $MAKEFILES_xpconnect
 $MAKEFILES_xpinstall
 $MAKEFILES_xpfe
 $MAKEFILES_zlib
+$MAKEFILES_brotli
 $MAKEFILES_libbz2
 $MAKEFILES_libmar
 $MAKEFILES_update_packaging
@@ -2079,6 +2085,7 @@ MAKEFILES_zlib="modules/zlib/standalone/Makefile"
         autoconfig) add_makefiles "$MAKEFILES_autoconfig" ;;
         bayesflt) add_makefiles "$MAKEFILES_bayesflt" ;;
         browser) add_makefiles "$MAKEFILES_browser" ;;
+        brotli) add_makefiles "$MAKEFILES_brotli" ;;
         build) add_makefiles "$MAKEFILES_build" ;;
         calendar) add_makefiles "$MAKEFILES_calendar" ;;
         caps) add_makefiles "$MAKEFILES_caps" ;;

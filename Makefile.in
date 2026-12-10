@@ -101,6 +101,9 @@ ifndef MOZ_NATIVE_ZLIB
 tier_1_dirs	+= modules/zlib
 endif
 
+# Vendored C89 Brotli decoder shared by HTTP Content-Encoding: br and WOFF2
+tier_1_dirs	+= modules/brotli
+
 # Installer needs standalone libjar, hence standalone zlib
 ifdef MOZ_INSTALLER
 tier_1_dirs	+= modules/zlib/standalone

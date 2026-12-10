@@ -1,0 +1,6 @@
+LIBRARY rzbr
+EXPORTS
+    RZ_BrotliDecCreate
+    RZ_BrotliDecDestroy
+    RZ_BrotliDecPush
+    RZ_BrotliDecode
