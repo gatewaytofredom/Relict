@@ -1272,6 +1272,39 @@ nsChangeHint nsStyleColor::MaxDifference()
 // nsStyleBackground
 //
 
+nsStyleBackgroundLayer::nsStyleBackgroundLayer()
+  : mImage(nsnull),
+    mRepeat(NS_STYLE_BG_REPEAT_XY),
+    mAttachment(NS_STYLE_BG_ATTACHMENT_SCROLL),
+    mOrigin(NS_STYLE_BG_ORIGIN_PADDING),
+    mClip(NS_STYLE_BG_CLIP_BORDER),
+    mPosXMode(0), mPosYMode(0), mPosXEdge(0), mPosYEdge(0)
+{
+  mPosX.mFloat = 0.0f;
+  mPosY.mFloat = 0.0f;
+}
+
+nsStyleBackgroundLayer::nsStyleBackgroundLayer(const nsStyleBackgroundLayer& aOther)
+  : mImage(aOther.mImage),
+    mGradient(aOther.mGradient),
+    mSize(aOther.mSize),
+    mRepeat(aOther.mRepeat),
+    mAttachment(aOther.mAttachment),
+    mOrigin(aOther.mOrigin),
+    mClip(aOther.mClip),
+    mPosXMode(aOther.mPosXMode), mPosYMode(aOther.mPosYMode),
+    mPosXEdge(aOther.mPosXEdge), mPosYEdge(aOther.mPosYEdge)
+{
+  /* anonymous unions cannot be copy-assigned across types; copy the raw
+     32-bit payload instead */
+  mPosX.mFloat = aOther.mPosX.mFloat;
+  mPosY.mFloat = aOther.mPosY.mFloat;
+}
+
+nsStyleBackgroundLayer::~nsStyleBackgroundLayer()
+{
+}
+
 nsStyleBackground::nsStyleBackground(nsPresContext* aPresContext)
   : mBackgroundFlags(NS_STYLE_BG_COLOR_TRANSPARENT | NS_STYLE_BG_IMAGE_NONE),
     mBackgroundAttachment(NS_STYLE_BG_ATTACHMENT_SCROLL),
@@ -1280,7 +1313,9 @@ nsStyleBackground::nsStyleBackground(nsPresContext* aPresContext)
     mBackgroundOrigin(NS_STYLE_BG_ORIGIN_PADDING),
     mBackgroundRepeat(NS_STYLE_BG_REPEAT_XY),
     /* RetroZilla (card 169) */
-    mMaskRepeat(NS_STYLE_BG_REPEAT_XY)
+    mMaskRepeat(NS_STYLE_BG_REPEAT_XY),
+    mLayerCount(0),
+    mLayers(nsnull)
 {
   mBackgroundColor = aPresContext->DefaultBackgroundColor();
 }
@@ -1303,12 +1338,93 @@ nsStyleBackground::nsStyleBackground(const nsStyleBackground& aSource)
     mMaskRepeat(aSource.mMaskRepeat),
     mMaskImage(aSource.mMaskImage),
     mMaskSize(aSource.mMaskSize),
-    mMaskPosition(aSource.mMaskPosition)
+    mMaskPosition(aSource.mMaskPosition),
+    mLayerCount(0),
+    mLayers(nsnull)
 {
+  if (aSource.mLayerCount > 0 && aSource.mLayers) {
+    mLayers = new nsStyleBackgroundLayer*[aSource.mLayerCount];
+    if (mLayers) {
+      mLayerCount = aSource.mLayerCount;
+      PRUint32 li;
+      for (li = 0; li < aSource.mLayerCount; li++) {
+        mLayers[li] = nsnull;
+        if (aSource.mLayers[li]) {
+          mLayers[li] = new nsStyleBackgroundLayer(*aSource.mLayers[li]);
+          if (!mLayers[li]) {
+            /* allocation failed partway: free what we built and bail out
+               with an empty (single-layer) list rather than leak */
+            PRUint32 lj;
+            for (lj = 0; lj < li; lj++) {
+              delete mLayers[lj];
+            }
+            delete[] mLayers;
+            mLayers = nsnull;
+            mLayerCount = 0;
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 nsStyleBackground::~nsStyleBackground()
 {
+  if (mLayers) {
+    PRUint32 li;
+    for (li = 0; li < mLayerCount; li++) {
+      delete mLayers[li];
+    }
+    delete[] mLayers;
+    mLayers = nsnull;
+    mLayerCount = 0;
+  }
+}
+
+/* RetroZilla: compare two background layers for CalcDifference. */
+static PRBool
+RZEqualBackgroundLayers(const nsStyleBackgroundLayer* aA,
+                        const nsStyleBackgroundLayer* aB)
+{
+  if ((aA == nsnull) || (aB == nsnull)) {
+    return (aA == aB);
+  }
+  return (aA->mRepeat == aB->mRepeat) &&
+         (aA->mAttachment == aB->mAttachment) &&
+         (aA->mOrigin == aB->mOrigin) &&
+         (aA->mClip == aB->mClip) &&
+         (aA->mGradient == aB->mGradient) &&
+         (aA->mSize == aB->mSize) &&
+         EqualImages(aA->mImage, aB->mImage) &&
+         (aA->mPosXMode == aB->mPosXMode) &&
+         (aA->mPosYMode == aB->mPosYMode) &&
+         (aA->mPosXEdge == aB->mPosXEdge) &&
+         (aA->mPosYEdge == aB->mPosYEdge) &&
+         (aA->mPosX.mFloat == aB->mPosX.mFloat) &&
+         (aA->mPosY.mFloat == aB->mPosY.mFloat);
+}
+
+static PRBool
+RZEqualBackgroundLayerLists(const nsStyleBackground& aA,
+                            const nsStyleBackground& aB)
+{
+  if (aA.mLayerCount != aB.mLayerCount) {
+    return PR_FALSE;
+  }
+  if (0 == aA.mLayerCount) {
+    return PR_TRUE;
+  }
+  if ((aA.mLayers == nsnull) || (aB.mLayers == nsnull)) {
+    return (aA.mLayers == aB.mLayers);
+  }
+  PRUint32 li;
+  for (li = 0; li < aA.mLayerCount; li++) {
+    if (!RZEqualBackgroundLayers(aA.mLayers[li], aB.mLayers[li])) {
+      return PR_FALSE;
+    }
+  }
+  return PR_TRUE;
 }
 
 nsChangeHint nsStyleBackground::CalcDifference(const nsStyleBackground& aOther) const
@@ -1343,7 +1459,8 @@ nsChangeHint nsStyleBackground::CalcDifference(const nsStyleBackground& aOther) 
       ((!(mBackgroundFlags & NS_STYLE_BG_Y_POSITION_PERCENT) ||
        (mBackgroundYPosition.mFloat == aOther.mBackgroundYPosition.mFloat)) &&
        (!(mBackgroundFlags & NS_STYLE_BG_Y_POSITION_LENGTH) ||
-        (mBackgroundYPosition.mCoord == aOther.mBackgroundYPosition.mCoord))))
+        (mBackgroundYPosition.mCoord == aOther.mBackgroundYPosition.mCoord))) &&
+      RZEqualBackgroundLayerLists(*this, aOther))
     return NS_STYLE_HINT_NONE;
   return NS_STYLE_HINT_VISUAL;
 }

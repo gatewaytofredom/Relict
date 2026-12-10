@@ -1429,6 +1429,8 @@ static const nsCSSProperty gBackgroundSubpropTable[] = {
   eCSSProperty_background_attachment,
   eCSSProperty_background_x_position,
   eCSSProperty_background_y_position,
+  /* RetroZilla: the shorthand carries '/ <background-size>' too */
+  eCSSProperty_background_size,
   eCSSProperty__moz_background_clip, // XXX Added LDB.
   eCSSProperty__moz_background_origin, // XXX Added LDB.
   eCSSProperty__moz_background_inline_policy, // XXX Added LDB.

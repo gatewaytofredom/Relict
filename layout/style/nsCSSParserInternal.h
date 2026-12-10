@@ -330,6 +330,11 @@ protected:
   PRBool ParseColumns(nsresult& aErrorCode);
   PRBool ParseBackground(nsresult& aErrorCode);
   PRBool ParseBackgroundPosition(nsresult& aErrorCode);
+  /* RetroZilla: modern background syntax helpers (slash size, multi-layer
+     comma lists, 3/4-value edge-offset positions) */
+  PRBool ParseBackgroundLayerPosition(nsresult& aErrorCode,
+                                      nsCSSValue& aX, nsCSSValue& aY);
+  PRBool ParseBackgroundLayerSize(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseBorderColor(nsresult& aErrorCode);
   PRBool ParseBorderColors(nsresult& aErrorCode,
                            nsCSSValueList** aResult,
