@@ -102,6 +102,8 @@ SHIM_CPPSRCS = \
 	nsRZDOMMiscShim.cpp \
 	nsRZEventShim.cpp \
 	nsRZRAFShim.cpp \
+	nsRZMatchMediaShim.cpp \
+	nsRZMessageChannelShim.cpp \
 	$(NULL)
 
 CPPSRCS =			\
