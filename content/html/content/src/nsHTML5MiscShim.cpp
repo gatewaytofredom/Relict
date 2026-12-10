@@ -36,7 +36,9 @@
  * ***** END LICENSE BLOCK ***** */
 
 /* RetroZilla: DOM property reflection shim for HTML5 <progress>, <meter>,
-   and <output> elements (value, max, min, position). Uses a chunked
+   and <output> elements (value, max, min, position), plus <a download>
+   reflection and a lightweight HTMLMediaElement stub (canPlayType, play,
+   pause, paused, duration, currentTime) for <video>/<audio>. Uses a chunked
    RZShimDescriptor so each string literal stays under VC6's 2048-byte
    limit and compiles at most once per JSRuntime. */
 
@@ -130,9 +132,61 @@ static const char kRZHTML5MiscShimJS2[] =
   "  return (v > m ? m : v) / m;"
   "});";
 
+/* RetroZilla: <a download> reflection.  The download content attribute maps
+   to the IDL property of the same name; absent attribute reflects as ''. */
+static const char kRZHTML5MiscShimJS3[] =
+  "p.__defineGetter__('download', function(){"
+  "  if (tag(this) == 'a'){"
+  "    var v = this.getAttribute('download');"
+  "    return v === null ? '' : v;"
+  "  }"
+  "  return undefined;"
+  "});"
+  "p.__defineSetter__('download', function(v){"
+  "  if (tag(this) == 'a') this.setAttribute('download', String(v));"
+  "});";
+
+/* RetroZilla: lightweight HTMLMediaElement stub so sites probing <video> and
+   <audio> do not throw.  There is no playback engine; canPlayType reports
+   "maybe nothing" (''), play() returns a rejected Promise, and the element
+   stays paused at currentTime 0 with NaN duration. */
+static const char kRZHTML5MiscShimJS4[] =
+  "function isMedia(el){"
+  "  var t = tag(el);"
+  "  return t == 'video' || t == 'audio';"
+  "}"
+  "p.__defineGetter__('paused', function(){"
+  "  return isMedia(this) ? true : undefined;"
+  "});"
+  "p.__defineGetter__('duration', function(){"
+  "  return isMedia(this) ? NaN : undefined;"
+  "});"
+  "p.__defineGetter__('currentTime', function(){"
+  "  return isMedia(this) ? 0 : undefined;"
+  "});"
+  "p.__defineSetter__('currentTime', function(v){"
+  "  if (isMedia(this)) { /* no playback engine: stays at 0 */ }"
+  "});"
+  "p.canPlayType = function(type){"
+  "  return isMedia(this) ? '' : undefined;"
+  "};"
+  "p.pause = function(){"
+  "  /* no-op: the stub is always paused */"
+  "};"
+  "p.play = function(){"
+  "  if (!isMedia(this)) return undefined;"
+  "  var err = new Error('HTMLMediaElement playback is not supported');"
+  "  if (window.Promise && typeof window.Promise.reject == 'function'){"
+  "    return window.Promise.reject(err);"
+  "  }"
+  "  return { then: function(onOk, onErr){ if (onErr) onErr(err); } };"
+  "};";
+
 static const char* const kRZHTML5MiscShimChunks[] = {
   kRZHTML5MiscShimJS1,
-  kRZHTML5MiscShimJS2
+  kRZHTML5MiscShimJS2,
+  kRZHTML5MiscShimJS3,
+  kRZHTML5MiscShimJS4
 };
 
 static const RZShimDescriptor gRZHTML5MiscShimDescriptor = {

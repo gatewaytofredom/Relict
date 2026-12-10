@@ -1,0 +1,21 @@
+{
+  "file": "rz-svg-use-html-media-stub.htm",
+  "min_pass": 24,
+  "proof": {
+    "prefs": {
+      "html5.parser.modern_elements.enabled": false
+    },
+    "expect_fail": [
+      "a-download-reflect",
+      "a-download-default-empty",
+      "a-download-set-prop",
+      "media-stub-canplaytype",
+      "media-stub-play-thenable",
+      "media-stub-play-rejected",
+      "media-stub-pause-paused",
+      "media-stub-duration",
+      "media-stub-currenttime",
+      "media-stub-audio"
+    ]
+  }
+}
