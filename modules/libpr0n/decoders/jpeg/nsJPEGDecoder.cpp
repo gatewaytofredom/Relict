@@ -48,6 +48,8 @@
 #include "nsCRT.h"
 #include "nsHardwareCaps.h"
 #include "ImageLogging.h"
+#include "nsServiceManagerUtils.h"
+#include "nsIPrefBranch.h"
 
 #include "jerror.h"
 
@@ -108,6 +110,10 @@ nsJPEGDecoder::nsJPEGDecoder()
   mBackBuffer = nsnull;
   mBackBufferLen = mBackBufferSize = mBackBufferUnreadLen = 0;
 
+  mOrientation = 1;
+  mOrientedBuf = nsnull;
+  mOrientedStride = 0;
+  mEXIFEnabled = PR_TRUE;
 }
 
 nsJPEGDecoder::~nsJPEGDecoder()
@@ -118,6 +124,8 @@ nsJPEGDecoder::~nsJPEGDecoder()
     PR_Free(mBackBuffer);
   if (mRGBRow)
     PR_Free(mRGBRow);
+  if (mOrientedBuf)
+    PR_Free(mOrientedBuf);
 }
 
 
@@ -165,6 +173,17 @@ NS_IMETHODIMP nsJPEGDecoder::Init(imgILoad *aLoad)
   src->pub.term_source = term_source;
 
   src->decoder = this;
+
+  /* Keep APP1 markers so we can read the EXIF orientation tag after
+   * jpeg_read_header(). */
+  jpeg_save_markers(&mInfo, JPEG_APP0 + 1, 0xFFFF);
+
+  /* Feature switch for EXIF orientation handling (default on). */
+  PRBool exifEnabled = PR_TRUE;
+  nsCOMPtr<nsIPrefBranch> prefs = do_GetService("@mozilla.org/preferences-service;1");
+  if (prefs)
+    prefs->GetBoolPref("image.exif.orientation.enabled", &exifEnabled);
+  mEXIFEnabled = (PRPackedBool)(exifEnabled ? 1 : 0);
 
   return NS_OK;
 }
@@ -275,6 +294,9 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
         return NS_ERROR_UNEXPECTED;
     }
 
+    /* Read the EXIF orientation tag (if any) from the saved APP1 markers. */
+    ParseEXIFOrientation();
+
     /*
      * Don't allocate a giant and superfluous memory buffer
      * when the image is a sequential JPEG.
@@ -283,6 +305,40 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
 
     /* Used to set up image size so arrays can be allocated */
     jpeg_calc_output_dimensions(&mInfo);
+
+    /* Orientations 5-8 transpose the image, so the displayed dimensions
+     * are swapped relative to the stored ones. */
+    PRUint32 dispW = mInfo.image_width;
+    PRUint32 dispH = mInfo.image_height;
+    if (mOrientation >= 5 && mOrientation <= 8) {
+      dispW = mInfo.image_height;
+      dispH = mInfo.image_width;
+    }
+
+    /* When rotating, the whole decoded image is buffered before it is
+     * transposed into the frame; cap the dimensions so the temporary
+     * buffer cannot overflow 32-bit size math. */
+    if (mOrientation != 1) {
+      if (mInfo.image_width > 16384 || mInfo.image_height > 16384) {
+        mState = JPEG_ERROR;
+        return NS_ERROR_FAILURE;
+      }
+      if (mInfo.image_width > PR_UINT32_MAX / 3 ||
+          mInfo.image_height > PR_UINT32_MAX / (mInfo.image_width * 3)) {
+        mState = JPEG_ERROR;
+        return NS_ERROR_FAILURE;
+      }
+#if defined(XP_MAC) || defined(XP_MACOSX)
+      mOrientedStride = mInfo.output_width * 4;
+#else
+      mOrientedStride = mInfo.output_width * 3;
+#endif
+      mOrientedBuf = (PRUint8*)PR_Malloc(mOrientedStride * mInfo.output_height);
+      if (!mOrientedBuf) {
+        mState = JPEG_ERROR;
+        return NS_ERROR_OUT_OF_MEMORY;
+      }
+    }
 
     mObserver->OnStartDecode(nsnull);
 
@@ -295,8 +351,8 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
       PRInt32 width, height;
       mImage->GetWidth(&width);
       mImage->GetHeight(&height);
-      if ((width != (PRInt32)mInfo.image_width) ||
-          (height != (PRInt32)mInfo.image_height)) {
+      if ((width != (PRInt32)dispW) ||
+          (height != (PRInt32)dispH)) {
         mImage = nsnull;
       }
     }
@@ -308,7 +364,7 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
         return NS_ERROR_OUT_OF_MEMORY;
       }
       mImageLoad->SetImage(mImage);
-      mImage->Init(mInfo.image_width, mInfo.image_height, mObserver);
+      mImage->Init(dispW, dispH, mObserver);
     }
 
     mObserver->OnStartContainer(nsnull, mImage);
@@ -322,8 +378,8 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
       mFrame->GetWidth(&width);
       mFrame->GetHeight(&height);
 
-      if ((width == (PRInt32)mInfo.image_width) &&
-          (height == (PRInt32)mInfo.image_height)) {
+      if ((width == (PRInt32)dispW) &&
+          (height == (PRInt32)dispH)) {
         createNewFrame = PR_FALSE;
       } else {
         mImage->Clear();
@@ -342,7 +398,7 @@ NS_IMETHODIMP nsJPEGDecoder::WriteFrom(nsIInputStream *inStr, PRUint32 count, PR
       format = gfxIFormats::BGR;
 #endif
 
-      if (NS_FAILED(mFrame->Init(0, 0, mInfo.image_width, mInfo.image_height, format, 24))) {
+      if (NS_FAILED(mFrame->Init(0, 0, dispW, dispH, format, 24))) {
         mState = JPEG_ERROR;
         return NS_ERROR_OUT_OF_MEMORY;
       }
@@ -573,15 +629,40 @@ nsJPEGDecoder::OutputScanlines()
       int row_stride = mInfo.output_width * 3;
 #endif
 
-      PRUint32 bpr;
-      mFrame->GetImageBytesPerRow(&bpr);
-      mFrame->SetImageData(
-        samples,             // data
-        row_stride,          // length
-        (mInfo.output_scanline-1) * bpr); // offset
+      if (mOrientation != 1) {
+        /* Rotated output: buffer the raw scanline; the transpose into the
+         * frame happens once the whole image has been decoded. */
+        if ((mInfo.output_scanline - 1) > PR_UINT32_MAX / mOrientedStride ||
+            (mInfo.output_scanline - 1) * mOrientedStride >
+              PR_UINT32_MAX - mOrientedStride ||
+            (mInfo.output_scanline - 1) * mOrientedStride + mOrientedStride >
+              mOrientedStride * mInfo.output_height)
+          return PR_FALSE;
+        memcpy(mOrientedBuf + (mInfo.output_scanline - 1) * mOrientedStride,
+               samples, row_stride);
+      } else {
+        PRUint32 bpr;
+        mFrame->GetImageBytesPerRow(&bpr);
+        mFrame->SetImageData(
+          samples,             // data
+          row_stride,          // length
+          (mInfo.output_scanline-1) * bpr); // offset
+      }
   }
 
-  if (top != mInfo.output_scanline) {
+  if (mOrientation != 1) {
+    if (mInfo.output_scanline == mInfo.output_height) {
+      RotateIntoFrame();
+      PRUint32 dispW = mInfo.output_width;
+      PRUint32 dispH = mInfo.output_height;
+      if (mOrientation >= 5 && mOrientation <= 8) {
+        dispW = mInfo.output_height;
+        dispH = mInfo.output_width;
+      }
+      nsIntRect r(0, 0, dispW, dispH);
+      mObserver->OnDataAvailable(nsnull, mFrame, &r);
+    }
+  } else if (top != mInfo.output_scanline) {
       nsIntRect r(0, top, mInfo.output_width, mInfo.output_scanline-top);
       mObserver->OnDataAvailable(nsnull, mFrame, &r);
   }
@@ -589,6 +670,142 @@ nsJPEGDecoder::OutputScanlines()
   return rv;
 }
 
+
+/* Read a 16-bit value from a TIFF block with the given byte order. */
+static PRUint32 rz_exif_read16(const JOCTET* p, PRBool little)
+{
+  if (little)
+    return (PRUint32)p[0] | ((PRUint32)p[1] << 8);
+  return ((PRUint32)p[0] << 8) | (PRUint32)p[1];
+}
+
+/* Read a 32-bit value from a TIFF block with the given byte order. */
+static PRUint32 rz_exif_read32(const JOCTET* p, PRBool little)
+{
+  if (little)
+    return (PRUint32)p[0] | ((PRUint32)p[1] << 8) |
+           ((PRUint32)p[2] << 16) | ((PRUint32)p[3] << 24);
+  return ((PRUint32)p[0] << 24) | ((PRUint32)p[1] << 16) |
+         ((PRUint32)p[2] << 8) | (PRUint32)p[3];
+}
+
+/* Scan the APP1 markers saved by jpeg_save_markers() for an Exif TIFF
+ * header and extract the Orientation tag (0x0112) from IFD0. */
+void
+nsJPEGDecoder::ParseEXIFOrientation()
+{
+  mOrientation = 1;
+  if (!mEXIFEnabled)
+    return;
+
+  jpeg_marker_struct* marker;
+  for (marker = mInfo.marker_list; marker; marker = marker->next) {
+    const JOCTET* d;
+    const JOCTET* t;
+    PRUint32 tlen;
+    PRBool little;
+    PRUint32 ifd;
+    PRUint32 count;
+    PRUint32 i;
+
+    if (marker->marker != (JPEG_APP0 + 1) || marker->data_length < 14)
+      continue;
+    d = marker->data;
+    if (memcmp(d, "Exif\0\0", 6) != 0)
+      continue;
+
+    t = d + 6;
+    tlen = marker->data_length - 6;
+    if (tlen < 8)
+      continue;
+    if (t[0] == 'I' && t[1] == 'I')
+      little = PR_TRUE;
+    else if (t[0] == 'M' && t[1] == 'M')
+      little = PR_FALSE;
+    else
+      continue;
+    if (rz_exif_read16(t + 2, little) != 42)
+      continue;
+    ifd = rz_exif_read32(t + 4, little);
+    if (ifd == 0 || ifd > tlen - 2)
+      continue;
+
+    count = rz_exif_read16(t + ifd, little);
+    if (count > (tlen - ifd - 2) / 12)
+      continue;
+
+    for (i = 0; i < count; i++) {
+      const JOCTET* e = t + ifd + 2 + i * 12;
+      PRUint32 tag = rz_exif_read16(e, little);
+      PRUint32 type = rz_exif_read16(e + 2, little);
+      PRUint32 num = rz_exif_read32(e + 4, little);
+      if (tag == 0x0112 && type == 3 && num >= 1) {
+        PRUint32 v = rz_exif_read16(e + 8, little);
+        if (v >= 1 && v <= 8)
+          mOrientation = (PRInt32)v;
+        return;
+      }
+    }
+  }
+}
+
+/* Transpose the fully decoded image in mOrientedBuf into mFrame according
+ * to the EXIF orientation.  Stored image is mInfo.image_width x
+ * mInfo.image_height with mOrientedStride bytes per row. */
+void
+nsJPEGDecoder::RotateIntoFrame()
+{
+  PRUint32 sw = mInfo.image_width;
+  PRUint32 sh = mInfo.image_height;
+  PRUint32 dw = sw;
+  PRUint32 dh = sh;
+  PRUint32 bpr;
+  PRUint8* row;
+  PRUint32 dy;
+
+  if (mOrientation >= 5 && mOrientation <= 8) {
+    dw = sh;
+    dh = sw;
+  }
+  if (dw == 0 || dh == 0 || dw > PR_UINT32_MAX / 3)
+    return;
+
+  mFrame->GetImageBytesPerRow(&bpr);
+  if (bpr < dw * 3)
+    return;
+  row = (PRUint8*)PR_Malloc(bpr);
+  if (!row)
+    return;
+  memset(row, 0, bpr);
+
+  for (dy = 0; dy < dh; dy++) {
+    PRUint8* d = row;
+    PRUint32 dx;
+    for (dx = 0; dx < dw; dx++) {
+      PRUint32 sx, sy;
+      const PRUint8* s;
+      if (mOrientation == 3) {
+        sx = sw - 1 - dx;
+        sy = sh - 1 - dy;
+      } else if (mOrientation == 6) {
+        /* rotate 90 degrees clockwise */
+        sx = dy;
+        sy = sh - 1 - dx;
+      } else {
+        /* mOrientation == 8: rotate 90 degrees counter-clockwise */
+        sx = sw - 1 - dy;
+        sy = dx;
+      }
+      s = mOrientedBuf + (sy * sw + sx) * 3;
+      d[0] = s[0];
+      d[1] = s[1];
+      d[2] = s[2];
+      d += 3;
+    }
+    mFrame->SetImageData(row, bpr, dy * bpr);
+  }
+  PR_Free(row);
+}
 
 /* Override the standard error method in the IJG JPEG decoder code. */
 METHODDEF(void)

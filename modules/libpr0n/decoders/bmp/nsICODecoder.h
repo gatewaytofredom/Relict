@@ -46,6 +46,7 @@
 #include "imgIDecoderObserver.h"
 #include "gfxIImageFrame.h"
 #include "nsBMPDecoder.h"
+#include "png.h"
 
 // {CB3EDE1A-0FA5-4e27-AAFE-0F7801E5A1F1}
 #define NS_ICODECODER_CID \
@@ -101,6 +102,14 @@ private:
 
   PRUint32 CalcAlphaRowSize();
 
+  // PNG-in-ICO support: when the selected directory entry holds a PNG
+  // stream instead of a BMP payload, the bytes are accumulated and decoded
+  // with libpng (progressive reader) into mFrame.
+  nsresult DecodePNGPayload();
+  static void PNGAPI png_info_callback(png_structp png_ptr, png_infop info_ptr);
+  static void PNGAPI png_row_callback(png_structp png_ptr, png_bytep new_row,
+                                       png_uint_32 row_num, int pass);
+
 private:
   nsCOMPtr<imgIDecoderObserver> mObserver;
   nsCOMPtr<imgIContainer> mImage;
@@ -132,6 +141,14 @@ private:
   PRUint8* mDecodedBuffer;
   PRUint8* mAlphaBuffer;
   PRPackedBool mIsCursor;
+
+  // PNG-in-ICO state (mPNGPhase: 0 = BMP/undecided, 1 = sniffing signature,
+  // 2 = accumulating PNG payload, 3 = PNG payload decoded)
+  PRUint8* mPNGBuffer;
+  PRUint32 mPNGBufferLen;
+  PRUint32 mPNGBufferSize;
+  PRUint32 mPNGPhase;
+  PRPackedBool mPNGEnabled;
 };
 
 

@@ -70,6 +70,18 @@ public:
   virtual ~nsPNGDecoder();
 
 public:
+  /* APNG (acTL/fcTL/fdAT) multi-frame support.  The chunks are intercepted
+   * by our own incremental chunk parser (FeedData); fdAT payloads are
+   * buffered and each frame is decoded with a small in-memory libpng
+   * progressive read. */
+  void FeedData(const png_byte* p, PRUint32 count);
+  void HandleACTL(const png_byte* data, PRUint32 size);
+  void HandleFCTL(const png_byte* data, PRUint32 size);
+  void HandleFDAT(const png_byte* data, PRUint32 size, PRUint32 chunkOffset);
+  void FinishPendingFrame();
+  nsresult DecodeFrameData(PRUint32 w, PRUint32 h, PRUint32 x, PRUint32 y);
+
+public:
   nsCOMPtr<imgIContainer> mImage;
   nsCOMPtr<gfxIImageFrame> mFrame;
   nsCOMPtr<imgILoad> mImageLoad;
@@ -81,6 +93,37 @@ public:
   PRUint8 *interlacebuf;
   PRUint32 ibpr;
   PRPackedBool mError;
+
+  /* APNG state */
+  PRPackedBool mAPNGEnabled;
+  PRPackedBool mIsAPNG;
+  PRUint32 mAPNGNumFrames;   // frame count from acTL
+  PRUint32 mAPNGSeenFrames;  // fcTL chunks seen so far
+  PRUint32 mCanvasW, mCanvasH;
+  int mIHDRBitDepth, mIHDRColorType;
+  /* APNG frames after the first are decoded into the container's single
+   * frame (this imgIContainer holds exactly one frame), at the fcTL
+   * offset. */
+  PRUint32 mPendingW, mPendingH, mPendingX, mPendingY;
+  PRPackedBool mPendingOpen;
+  PRUint8* mFrameData;       // accumulated fdAT payload of pending frame
+  PRUint32 mFrameDataLen;
+  PRUint32 mFrameDataSize;
+
+  /* incremental chunk parser state (APNG chunk interception) */
+  PRPackedBool mSigDone;
+  PRUint8 mSigBuf[8];
+  PRUint32 mSigLen;
+  PRPackedBool mChunkActive;
+  PRPackedBool mChunkIntercept;
+  PRUint8 mChunkHdr[8];
+  PRUint32 mChunkHdrLen;
+  PRUint32 mChunkLen;        // data length of the active chunk
+  PRUint32 mChunkRemaining;  // data + CRC bytes left in the active chunk
+  PRUint32 mChunkDataSeen;   // data bytes consumed in the active chunk
+  png_byte mChunkType[4];
+  PRUint8 mChunkDataBuf[32]; // staging buffer for acTL/fcTL
+  PRUint32 mChunkDataLen;
 };
 
 #endif // nsPNGDecoder_h__
