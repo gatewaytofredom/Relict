@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Canvas 2D text, transforms, createImageData, toBlob</title>
+</head>
+<body>
+<canvas id="c" width="200" height="100"></canvas>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  /* Run each check in its own try so one exception does not hide the
+   * remaining assertion IDs (needed for negative-control proof runs). */
+  function check(id, fn) {
+    try {
+      fn();
+    } catch (e) {
+      assert(id, false, "unexpected exception: " + e);
+    }
+  }
+
+  function countInk(ctx, w, h) {
+    var d = ctx.getImageData(0, 0, w, h).data;
+    var n = 0;
+    for (var i = 3; i < d.length; i += 4) {
+      if (d[i] > 0) n++;
+    }
+    return n;
+  }
+
+  function inkAt(ctx, w, x, y) {
+    var d = ctx.getImageData(x, y, 1, 1).data;
+    return d[3] > 0;
+  }
+
+  function firstInkRow(ctx, w, h) {
+    var d = ctx.getImageData(0, 0, w, h).data;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] > 0) return y;
+      }
+    }
+    return -1;
+  }
+
+  function newCtx(w, h) {
+    var c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    return c.getContext("2d");
+  }
+
+  var W = 200, H = 100;
+  var c = document.getElementById("c");
+  var ctx = c.getContext("2d");
+
+  check("canvas-text-api", function() {
+    var apiOk = typeof ctx.fillText === "function" &&
+                typeof ctx.strokeText === "function" &&
+                typeof ctx.measureText === "function" &&
+                typeof ctx.transform === "function" &&
+                typeof ctx.setTransform === "function" &&
+                typeof ctx.createImageData === "function" &&
+                typeof c.toBlob === "function";
+    assert("canvas-text-api", apiOk,
+           "fillText/strokeText/measureText/transform/setTransform/createImageData/toBlob exist");
+  });
+
+  check("canvas-text-font", function() {
+    ctx.font = "20px sans-serif";
+    assert("canvas-text-font", ctx.font === "20px sans-serif",
+           "font set/get round-trip: " + ctx.font);
+  });
+
+  check("canvas-text-align-prop", function() {
+    ctx.textAlign = "center";
+    assert("canvas-text-align-prop", ctx.textAlign === "center",
+           "textAlign set/get: " + ctx.textAlign);
+    ctx.textAlign = "left";
+  });
+
+  check("canvas-text-baseline-prop", function() {
+    ctx.textBaseline = "top";
+    assert("canvas-text-baseline-prop", ctx.textBaseline === "top",
+           "textBaseline set/get: " + ctx.textBaseline);
+    ctx.textBaseline = "alphabetic";
+  });
+
+  check("canvas-text-measure", function() {
+    ctx.font = "10px sans-serif";
+    var m10 = ctx.measureText("Hello Canvas");
+    ctx.font = "20px sans-serif";
+    var m20 = ctx.measureText("Hello Canvas");
+    assert("canvas-text-measure",
+           m10.width > 0 && m20.width > 0 && m20.width > m10.width,
+           "measureText width>0 and scales with font: 10px=" + m10.width +
+           " 20px=" + m20.width);
+    ctx.font = "10px sans-serif";
+  });
+
+  check("canvas-text-fill", function() {
+    ctx.fillStyle = "#000000";
+    ctx.fillText("Hi", 10, 50);
+    var inkFill = countInk(ctx, W, H);
+    assert("canvas-text-fill", inkFill > 0, "fillText drew " + inkFill + " ink pixels");
+  });
+
+  check("canvas-text-stroke", function() {
+    var ctx2 = newCtx(W, H);
+    ctx2.strokeStyle = "#000000";
+    ctx2.lineWidth = 2;
+    ctx2.font = "20px sans-serif";
+    ctx2.strokeText("Hi", 10, 50);
+    var inkStroke = countInk(ctx2, W, H);
+    assert("canvas-text-stroke", inkStroke > 0,
+           "strokeText drew " + inkStroke + " ink pixels");
+  });
+
+  check("canvas-text-align", function() {
+    var ctx3 = newCtx(W, H);
+    ctx3.fillStyle = "#000000";
+    ctx3.font = "20px sans-serif";
+    ctx3.textAlign = "right";
+    ctx3.fillText("Hi", 150, 50);
+    var rightInk = inkAt(ctx3, W, 170, 45); /* beyond the right anchor: must be empty */
+    var leftInk = countInk(ctx3, W, H) > 0;   /* but ink exists to the left */
+    assert("canvas-text-align", !rightInk && leftInk,
+           "textAlign=right keeps ink left of anchor (ink beyond anchor: " + rightInk + ")");
+  });
+
+  check("canvas-text-baseline", function() {
+    var ctx4 = newCtx(W, H);
+    ctx4.fillStyle = "#000000";
+    ctx4.font = "20px sans-serif";
+    ctx4.textBaseline = "top";
+    ctx4.fillText("H", 10, 50);
+    var topRow = firstInkRow(ctx4, W, H);
+    var ctx5 = newCtx(W, H);
+    ctx5.fillStyle = "#000000";
+    ctx5.font = "20px sans-serif";
+    ctx5.textBaseline = "alphabetic";
+    ctx5.fillText("H", 10, 50);
+    var alphaRow = firstInkRow(ctx5, W, H);
+    assert("canvas-text-baseline", topRow >= 49 && alphaRow >= 0 && alphaRow < topRow,
+           "textBaseline=top starts ink at y (top row " + topRow +
+           ") vs alphabetic (row " + alphaRow + ")");
+  });
+
+  check("canvas-transform-transform", function() {
+    var ctx6 = newCtx(W, H);
+    ctx6.fillStyle = "#000000";
+    ctx6.transform(2, 0, 0, 2, 0, 0);
+    ctx6.fillRect(5, 5, 10, 10); /* device rect (10,10)-(30,30) */
+    assert("canvas-transform-transform",
+           inkAt(ctx6, W, 15, 15) && !inkAt(ctx6, W, 5, 5),
+           "transform(2,0,0,2,0,0) scaled fillRect to device coords");
+  });
+
+  check("canvas-transform-settransform", function() {
+    var ctx7 = newCtx(W, H);
+    ctx7.fillStyle = "#000000";
+    ctx7.transform(2, 0, 0, 2, 0, 0);
+    ctx7.setTransform(1, 0, 0, 1, 20, 0);
+    ctx7.fillRect(0, 0, 10, 10); /* device rect (20,0)-(30,10) */
+    assert("canvas-transform-settransform",
+           inkAt(ctx7, W, 25, 5) && !inkAt(ctx7, W, 5, 5),
+           "setTransform(1,0,0,1,20,0) replaced matrix and translated fillRect");
+  });
+
+  check("canvas-transform-imagedata", function() {
+    var id = ctx.createImageData(30, 40);
+    var idOk = id && id.width === 30 && id.height === 40 &&
+               id.data && id.data.length === 30 * 40 * 4;
+    var allZero = true;
+    if (idOk) {
+      for (var i = 0; i < id.data.length; i++) {
+        if (id.data[i] !== 0) { allZero = false; break; }
+      }
+    }
+    var idClone = ctx.createImageData(id);
+    assert("canvas-transform-imagedata",
+           idOk && allZero && idClone && idClone.width === 30 && idClone.height === 40,
+           "createImageData(30,40) and createImageData(imagedata) work, data zeroed");
+  });
+
+  check("canvas-transform-toblob", function() {
+    var blob = null;
+    c.toBlob(function(b) { blob = b; });
+    assert("canvas-transform-toblob",
+           blob !== null && blob.size > 0 && blob.type === "image/png",
+           "toBlob callback got blob size=" + (blob ? blob.size : "null") +
+           " type=" + (blob ? blob.type : "null"));
+  });
+
+  out.push("ALL CANVAS TEXT/TRANSFORM TESTS DONE");
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
