@@ -125,9 +125,19 @@ static JSParser RelExpr;
 static JSParser ShiftExpr;
 static JSParser AddExpr;
 static JSParser MulExpr;
+static JSParser PowExpr;
 static JSParser UnaryExpr;
 static JSMemberParser MemberExpr;
 static JSPrimaryParser PrimaryExpr;
+
+/* RetroZilla (ES2016): the scanner tags '**' as TOK_STAR with t_op carrying
+   this marker (no JSOP_POW exists); the parser rewrites it to Math.pow(). */
+#define RZ_POW_OP JSOP_POS
+static JSParseNode *NewPowCall(JSContext *cx, JSTokenStream *ts,
+                               JSParseNode *left, JSParseNode *right,
+                               JSTreeContext *tc);
+static JSParseNode *LvalToGetExpr(JSContext *cx, JSTokenStream *ts,
+                                  JSParseNode *lval, JSTreeContext *tc);
 
 
 #ifdef METER_PARSENODES
@@ -5426,6 +5436,22 @@ AssignExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         return NULL;
     }
 
+    if (op == RZ_POW_OP) {
+        /* 'x **= y' desugars to 'x = Math.pow(x, y)'. */
+        JSParseNode *rhs, *get, *pow;
+
+        rhs = AssignExpr(cx, ts, tc);
+        if (!rhs)
+            return NULL;
+        get = LvalToGetExpr(cx, ts, pn2, tc);
+        if (!get)
+            return NULL;
+        pow = NewPowCall(cx, ts, get, rhs, tc);
+        if (!pow)
+            return NULL;
+        return NewBinary(cx, TOK_ASSIGN, JSOP_NOP, pn2, pow, tc);
+    }
+
     return NewBinary(cx, TOK_ASSIGN, op, pn2, AssignExpr(cx, ts, tc), tc);
 }
 
@@ -5624,13 +5650,13 @@ MulExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     JSTokenType tt;
     JSOp op;
 
-    pn = UnaryExpr(cx, ts, tc);
+    pn = PowExpr(cx, ts, tc);
     while (pn &&
            (js_MatchToken(cx, ts, TOK_STAR) ||
             js_MatchToken(cx, ts, TOK_DIVOP))) {
         tt = CURRENT_TOKEN(ts).type;
         op = CURRENT_TOKEN(ts).t_op;
-        pn = NewBinary(cx, tt, op, pn, UnaryExpr(cx, ts, tc), tc);
+        pn = NewBinary(cx, tt, op, pn, PowExpr(cx, ts, tc), tc);
     }
     return pn;
 }
@@ -5816,6 +5842,98 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     return pn;
 }
 
+/* RetroZilla (ES2016): exponentiation 'a ** b'.  The scanner tags '**' as
+   TOK_STAR with t_op == RZ_POW_OP, so the parser rewrites the operation into
+   a Math.pow(a, b) call node. */
+static JSParseNode *
+NewPowCall(JSContext *cx, JSTokenStream *ts, JSParseNode *left,
+           JSParseNode *right, JSTreeContext *tc)
+{
+    JSParseNode *call, *mathName, *dot;
+    JSAtom *mathAtom, *powAtom;
+
+    if (!left || !right)
+        return NULL;
+    mathAtom = js_Atomize(cx, "Math", 4, 0);
+    powAtom = js_Atomize(cx, "pow", 3, 0);
+    if (!mathAtom || !powAtom)
+        return NULL;
+    call = NewParseNode(cx, ts, PN_LIST, tc);
+    mathName = NewParseNode(cx, ts, PN_NAME, tc);
+    dot = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!call || !mathName || !dot)
+        return NULL;
+    mathName->pn_type = TOK_NAME;
+    mathName->pn_op = JSOP_NAME;
+    mathName->pn_atom = mathAtom;
+    mathName->pn_slot = -1;
+    mathName->pn_expr = NULL;
+    dot->pn_type = TOK_DOT;
+    dot->pn_op = JSOP_GETPROP;
+    dot->pn_atom = powAtom;
+    dot->pn_expr = mathName;
+    dot->pn_slot = -1;
+    call->pn_type = TOK_LP;
+    call->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(call, dot);
+    PN_APPEND(call, left);
+    PN_APPEND(call, right);
+    call->pn_pos.begin = left->pn_pos.begin;
+    call->pn_pos.end = right->pn_pos.end;
+    return call;
+}
+
+/* '**' binds tighter than '*'/'/' and is right-associative. */
+static JSParseNode *
+PowExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSParseNode *pn;
+
+    pn = UnaryExpr(cx, ts, tc);
+    if (pn && js_MatchToken(cx, ts, TOK_STAR)) {
+        if (CURRENT_TOKEN(ts).t_op == RZ_POW_OP)
+            pn = NewPowCall(cx, ts, pn, PowExpr(cx, ts, tc), tc);
+        else
+            js_UngetToken(ts);
+    }
+    return pn;
+}
+
+/* Build a value-getting twin of an assignment target ('x **= y' reads x).
+   CloneExprNode lives in jsparse_class.c. */
+static JSParseNode *
+LvalToGetExpr(JSContext *cx, JSTokenStream *ts, JSParseNode *lval,
+              JSTreeContext *tc)
+{
+    JSParseNode *get;
+
+    switch (lval->pn_type) {
+      case TOK_NAME:
+        get = NewParseNode(cx, ts, PN_NAME, tc);
+        if (!get)
+            return NULL;
+        get->pn_type = TOK_NAME;
+        get->pn_op = JSOP_NAME;
+        get->pn_atom = lval->pn_atom;
+        get->pn_slot = -1;
+        get->pn_attrs = 0;
+        get->pn_expr = NULL;
+        return get;
+      case TOK_DOT:
+        get = CloneExprNode(cx, ts, tc, lval);
+        if (get)
+            get->pn_op = JSOP_GETPROP;
+        return get;
+      case TOK_LB:
+        get = CloneExprNode(cx, ts, tc, lval);
+        if (get)
+            get->pn_op = JSOP_GETELEM;
+        return get;
+      default:
+        return NULL;
+    }
+}
+
 static JSBool
 ArgumentList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
              JSParseNode *listNode)
@@ -5885,6 +6003,44 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     tt = js_GetToken(cx, ts);
     ts->flags &= ~TSF_OPERAND;
     if (tt == TOK_NEW) {
+        /* RetroZilla (ES2015): recognize the new.target meta-property before
+           treating 'new' as a constructor expression. */
+        ts->flags |= TSF_OPERAND;
+        tt = js_GetToken(cx, ts);
+        ts->flags &= ~TSF_OPERAND;
+        if (tt == TOK_DOT) {
+            JSAtom *targetAtom, *ntAtom;
+            JSParseNode *name, *call;
+
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            tt = js_GetToken(cx, ts);
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            targetAtom = js_Atomize(cx, "target", 6, 0);
+            if (!targetAtom || tt != TOK_NAME ||
+                CURRENT_TOKEN(ts).t_atom != targetAtom) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_NAME_AFTER_DOT);
+                return NULL;
+            }
+            /* Compile to a call of the hidden native __rzNewTarget(). */
+            ntAtom = js_Atomize(cx, "__rzNewTarget", 13, 0);
+            name = ntAtom ? NewParseNode(cx, ts, PN_NAME, tc) : NULL;
+            call = NewParseNode(cx, ts, PN_LIST, tc);
+            if (!ntAtom || !name || !call)
+                return NULL;
+            name->pn_type = TOK_NAME;
+            name->pn_op = JSOP_NAME;
+            name->pn_atom = ntAtom;
+            name->pn_slot = -1;
+            name->pn_expr = NULL;
+            call->pn_type = TOK_LP;
+            call->pn_op = JSOP_CALL;
+            PN_INIT_LIST_1(call, name);
+            pn = call;
+            goto member_suffix;
+        }
+        js_UngetToken(ts);
         pn = NewParseNode(cx, ts, PN_LIST, tc);
         if (!pn)
             return NULL;
@@ -5926,6 +6082,7 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         }
     }
 
+member_suffix:
     while ((tt = js_GetToken(cx, ts)) > TOK_EOF) {
         if (tt == TOK_DOT) {
             pn2 = NewParseNode(cx, ts, PN_NAME, tc);
