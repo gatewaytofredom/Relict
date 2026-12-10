@@ -284,7 +284,10 @@ RZResolveWindowShim(nsGlobalWindow *aWin, JSContext *aCx, JSObject *aGlobal,
    innerText, the DOM misc Element patches and WebSocket); every
    constructor-style shim (console, performance, URL, CustomEvent, Blob,
    FormData, fetch, MutationObserver, Resize/IntersectionObserver,
-   customElements) is resolved lazily on first global access. */
+   customElements) is resolved lazily on first global access.  The DOM
+   tree helpers (ChildNode/ParentNode/ElementTraversal, outerHTML,
+   Node.contains, NodeList iteration) and requestAnimationFrame are cheap
+   prototype/window patches, so they are installed eagerly too. */
 void
 RZInstallWindowShims(nsGlobalWindow *aWin)
 {
@@ -310,5 +313,7 @@ RZInstallWindowShims(nsGlobalWindow *aWin)
   RZInstallWebComponentsShim(aWin, g);
   RZInstallInnerTextShim(aWin, g);
   RZInstallDOMMiscShim(aWin, g);
+  RZInstallDOMTreeShim(aWin, g);
+  RZInstallRAFShim(aWin, g);
   RZInstallDOMShims(aWin, g);
 }
