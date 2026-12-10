@@ -1,0 +1,16 @@
+{
+  "file": "rz-img-webp.htm",
+  "min_pass": 8,
+  "proof": {
+    "prefs": {
+      "image.webp.enabled": false
+    },
+    "expect_fail": [
+      "webp-decode-lossy",
+      "webp-decode-lossless",
+      "webp-decode-alpha",
+      "webp-decode-lossy-alpha",
+      "webp-decode-css-bg"
+    ]
+  }
+}
