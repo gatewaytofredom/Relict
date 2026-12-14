@@ -40,8 +40,8 @@
     var a = m.length > 3 ? parseFloat(m[3]) : 1;
     return { s: v, r: +m[0], g: +m[1], b: +m[2], a: a };
   }
-  /* Computed colors here never carry alpha, so read alpha through canvas,
-     which uses the same CSS color parser. Returns [r, g, b, a 0..255]. */
+  /* Also verify alpha through canvas, which uses the same CSS color parser.
+     Returns [r, g, b, a 0..255]. */
   var cv = document.createElement("canvas");
   cv.width = 1; cv.height = 1;
   var cx = cv.getContext("2d");
@@ -70,11 +70,11 @@
     assert(id, ok, desc + " (got " + c.s + ")");
   }
   try {
-    check("rgb-alpha", [255, 0, 0, 1], "rgb() with a 4th comma alpha is valid");
+    check("rgb-alpha", [255, 0, 0, 0.5], "rgb() with a 4th comma alpha is valid");
     checkPaint("rgb-alpha-paint", "rgb(255, 0, 0, 0.5)", "rgba(255, 0, 0, 0.5)",
                "rgb() 4th comma alpha is applied");
     check("rgba-noalpha", [0, 0, 255, 1], "rgba() without alpha is opaque");
-    check("hsl-alpha", [0, 255, 0, 1], "hsl() with a 4th comma alpha is valid");
+    check("hsl-alpha", [0, 255, 0, 0.5], "hsl() with a 4th comma alpha is valid");
     checkPaint("hsl-alpha-paint", "hsl(120, 100%, 50%, 0.5)", "rgba(0, 255, 0, 0.5)",
                "hsl() 4th comma alpha is applied");
     check("hsla-noalpha", [0, 255, 0, 1], "hsla() without alpha is opaque");
@@ -82,7 +82,7 @@
     check("round-modern", [128, 0, 0, 1], "rgb() rounds fractional channels");
     check("round-legacy", [10, 21, 0, 1], "legacy rgb() accepts and rounds fractions");
     check("legacy-mixed", [1, 2, 3, 1], "legacy rgb() still rejects mixed types");
-    check("rgba-ok", [0, 128, 0, 1], "plain rgba() still valid");
+    check("rgba-ok", [0, 128, 0, 0.25], "plain rgba() still valid");
     checkPaint("hsla-noalpha-paint", "hsla(240, 100%, 50%)", "rgb(0, 0, 255)",
                "hsla() without alpha paints opaque");
   } catch (e) {

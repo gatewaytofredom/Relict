@@ -56,7 +56,13 @@ public:
   NS_DECL_ISUPPORTS
   NS_DECL_NSIDOMRGBCOLOR
 
+  // Alpha is not part of nsIDOMRGBColor; it is kept here so computed
+  // style can serialize translucent colors as rgba().
+  void SetAlpha(PRUint8 aAlpha) { mAlpha = aAlpha; }
+  PRUint8 Alpha() const { return mAlpha; }
+
 private:
+  PRUint8 mAlpha;
   nsCOMPtr<nsIDOMCSSPrimitiveValue> mRed;
   nsCOMPtr<nsIDOMCSSPrimitiveValue> mGreen;
   nsCOMPtr<nsIDOMCSSPrimitiveValue> mBlue;

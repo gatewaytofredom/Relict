@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>getComputedStyle keeps color alpha (rgba serialization)</title>
+<style>
+  #bg { background-color: rgba(0, 128, 0, 0.25); }
+  #half { background-color: rgba(255, 0, 0, 0.5); }
+  #fg { color: rgb(10 20 30 / 0.4); }
+  #bd { border: 1px solid rgba(0, 0, 255, 0.75); }
+  #zero { background-color: rgba(1, 2, 3, 0); }
+  #opaque { background-color: rgba(4, 5, 6, 1); color: rgb(7, 8, 9); }
+</style>
+</head>
+<body>
+<div id="bg">a</div>
+<div id="half">b</div>
+<div id="fg">c</div>
+<div id="bd">d</div>
+<div id="zero">e</div>
+<div id="opaque">f</div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function cs(id, prop) {
+    return getComputedStyle(document.getElementById(id), null)
+           .getPropertyValue(prop);
+  }
+  function check(id, got, want) {
+    out.push((got === want ? "PASS" : "FAIL") + " [" + id + "]: got " +
+             got + " want " + want);
+  }
+  try {
+    check("bg-alpha", cs("bg", "background-color"), "rgba(0, 128, 0, 0.25)");
+    check("half-alpha", cs("half", "background-color"), "rgba(255, 0, 0, 0.5)");
+    check("color-alpha", cs("fg", "color"), "rgba(10, 20, 30, 0.4)");
+    check("border-alpha", cs("bd", "border-top-color"), "rgba(0, 0, 255, 0.75)");
+    check("zero-alpha", cs("zero", "background-color"), "rgba(1, 2, 3, 0)");
+    check("opaque-bg", cs("opaque", "background-color"), "rgb(4, 5, 6)");
+    check("opaque-color", cs("opaque", "color"), "rgb(7, 8, 9)");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

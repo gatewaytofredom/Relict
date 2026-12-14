@@ -492,6 +492,7 @@ nsComputedDOMStyle::GetDOMCSSRGBColor(nscolor aColor)
       red->SetNumber(NS_GET_R(aColor));
       green->SetNumber(NS_GET_G(aColor));
       blue->SetNumber(NS_GET_B(aColor));
+      rgbColor->SetAlpha(NS_GET_A(aColor));
 
       return rgbColor;
     }
