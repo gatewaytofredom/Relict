@@ -1,0 +1,8 @@
+{
+  "file": "rz-css-text-shadow-restyle.htm",
+  "min_pass": 2,
+  "proof": {
+    "prefs": {"layout.css.text-shadow.enabled": false},
+    "expect_fail": ["text-shadow-restyle"]
+  }
+}
