@@ -625,7 +625,7 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
     {
         jsval tojson;
         if (JS_GetProperty(cx, obj, "toJSON", &tojson) &&
-            JSVAL_IS_OBJECT(tojson) &&
+            !JSVAL_IS_PRIMITIVE(tojson) &&
             JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(tojson))) {
             jsval result;
             if (!JS_CallFunctionValue(cx, obj, tojson, 0, NULL, &result))
@@ -667,7 +667,10 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
                 continue;
             if (JSVAL_IS_VOID(val))
                 continue;
-            if (JSVAL_IS_OBJECT(val) && JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(val)))
+            /* null is an object jsval with no object; JS_ObjectIsFunction
+               would dereference it. */
+            if (!JSVAL_IS_PRIMITIVE(val) &&
+                JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(val)))
                 continue;
             if (!first)
                 json_writer_putc(w, ',');
