@@ -1,0 +1,8 @@
+{
+  "file": "rz-css-unset-content-counters.htm",
+  "min_pass": 3,
+  "proof": {
+    "prefs": {"layout.css.unset-revert.enabled": false},
+    "expect_fail": ["content-unset", "counter-unset"]
+  }
+}
