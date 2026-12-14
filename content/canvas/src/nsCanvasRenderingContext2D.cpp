@@ -609,8 +609,11 @@ nsCanvasRenderingContext2D::SetStyleFromVariant(nsIVariant* aStyle, PRInt32 aWhi
         NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mCSSParser->ParseColorString(str, nsnull, 0, PR_TRUE, &color);
-        if (NS_FAILED(rv))
-            return NS_ERROR_DOM_SYNTAX_ERR;
+        if (NS_FAILED(rv)) {
+            // The canvas spec says a value that is not a valid color is
+            // ignored: the style keeps its old value and nothing throws.
+            return NS_OK;
+        }
 
         CurrentState().SetColorStyle(aWhichStyle, color);
 
@@ -623,8 +626,11 @@ nsCanvasRenderingContext2D::SetStyleFromVariant(nsIVariant* aStyle, PRInt32 aWhi
         NS_ENSURE_SUCCESS(rv, rv);
 
         rv = mCSSParser->ParseColorString(str, nsnull, 0, PR_TRUE, &color);
-        if (NS_FAILED(rv))
-            return NS_ERROR_DOM_SYNTAX_ERR;
+        if (NS_FAILED(rv)) {
+            // The canvas spec says a value that is not a valid color is
+            // ignored: the style keeps its old value and nothing throws.
+            return NS_OK;
+        }
 
         CurrentState().SetColorStyle(aWhichStyle, color);
 
@@ -652,7 +658,8 @@ nsCanvasRenderingContext2D::SetStyleFromVariant(nsIVariant* aStyle, PRInt32 aWhi
         }
     }
 
-    return NS_ERROR_DOM_SYNTAX_ERR;
+    // Anything that is not a color, gradient or pattern is ignored too.
+    return NS_OK;
 }
 
 void

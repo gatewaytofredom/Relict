@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas: invalid fillStyle/strokeStyle values are ignored, not thrown</title>
+</head>
+<body>
+<canvas id="c" width="4" height="4"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  function trySet(ctx, prop, value) {
+    try { ctx[prop] = value; return "ok"; } catch (e) { return "threw " + e.name; }
+  }
+  try {
+    var ctx = document.getElementById("c").getContext("2d");
+
+    ctx.fillStyle = "#ff0000";
+    var r = trySet(ctx, "fillStyle", "not-a-color");
+    assert("fill-invalid-no-throw", r === "ok", "invalid fillStyle does not throw (" + r + ")");
+    assert("fill-invalid-kept", String(ctx.fillStyle).toLowerCase() === "#ff0000",
+           "fillStyle keeps its old value (" + ctx.fillStyle + ")");
+    ctx.fillRect(0, 0, 1, 1);
+    var d = ctx.getImageData(0, 0, 1, 1).data;
+    assert("fill-invalid-paints-old", d[0] === 255 && d[1] === 0 && d[2] === 0 && d[3] === 255,
+           "fill still uses the old color (" + d[0] + "," + d[1] + "," + d[2] + "," + d[3] + ")");
+
+    ctx.strokeStyle = "#0000ff";
+    r = trySet(ctx, "strokeStyle", "rgb(1, 2)");
+    assert("stroke-invalid-no-throw", r === "ok", "invalid strokeStyle does not throw (" + r + ")");
+    assert("stroke-invalid-kept", String(ctx.strokeStyle).toLowerCase() === "#0000ff",
+           "strokeStyle keeps its old value (" + ctx.strokeStyle + ")");
+
+    r = trySet(ctx, "fillStyle", {});
+    assert("fill-object-no-throw", r === "ok", "a plain object as fillStyle does not throw (" + r + ")");
+
+    ctx.fillStyle = "#00ff00";
+    assert("fill-valid-still-works", String(ctx.fillStyle).toLowerCase() === "#00ff00",
+           "a valid fillStyle still applies (" + ctx.fillStyle + ")");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
