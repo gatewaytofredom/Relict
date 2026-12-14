@@ -3014,6 +3014,21 @@ nsCanvasRenderingContext2D::DrawNativeSurfaces(nsIDrawingSurface* aBlackSurface,
 // device pixel getting/setting
 //
 
+// Convert one channel between premultiplied (cairo) and straight (ImageData)
+// alpha, rounding to the nearest value.
+static PRUint8
+RZUnpremultiply(PRUint8 aChannel, PRUint8 aAlpha)
+{
+    PRUint32 v = ((PRUint32)aChannel * 255 + aAlpha / 2) / aAlpha;
+    return (PRUint8)(v > 255 ? 255 : v);
+}
+
+static PRUint8
+RZPremultiply(PRUint8 aChannel, PRUint8 aAlpha)
+{
+    return (PRUint8)(((PRUint32)aChannel * aAlpha + 127) / 255);
+}
+
 // ImageData getImageData (in float x, in float y, in float width, in float height);
 NS_IMETHODIMP
 nsCanvasRenderingContext2D::GetImageData()
@@ -3125,6 +3140,14 @@ nsCanvasRenderingContext2D::GetImageData()
             PRUint8 g = *row++;
             PRUint8 b = *row++;
 #endif
+            // Cairo stores premultiplied alpha; ImageData is not premultiplied.
+            if (a == 0) {
+                r = g = b = 0;
+            } else if (a != 255) {
+                r = RZUnpremultiply(r, a);
+                g = RZUnpremultiply(g, a);
+                b = RZUnpremultiply(b, a);
+            }
             *dest++ = INT_TO_JSVAL(r);
             *dest++ = INT_TO_JSVAL(g);
             *dest++ = INT_TO_JSVAL(b);
@@ -3248,6 +3271,13 @@ nsCanvasRenderingContext2D::PutImageData()
             if (JSVAL_IS_INT(va))         ia = (PRUint8) JSVAL_TO_INT(va);
             else if (JSVAL_IS_DOUBLE(va)) ia = (PRUint8) (*JSVAL_TO_DOUBLE(va));
             else return NS_ERROR_DOM_SYNTAX_ERR;
+
+            // ImageData is not premultiplied; cairo's ARGB32 surface is.
+            if (ia != 255) {
+                ir = RZPremultiply(ir, ia);
+                ig = RZPremultiply(ig, ia);
+                ib = RZPremultiply(ib, ia);
+            }
 
 #ifdef IS_LITTLE_ENDIAN
             *imgPtr++ = ib;
