@@ -2564,9 +2564,10 @@ obj_fromEntries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                 jsval *rval)
 {
     JSObject *src, *result, *pair;
-    jsval item, key, val;
+    jsval roots[4];
     jsuint length;
     jsint i;
+    JSBool ok;
     JSTempValueRooter tvr;
 
     if (!js_ValueToObject(cx, argc > 0 ? argv[0] : JSVAL_VOID, &src))
@@ -2579,28 +2580,45 @@ obj_fromEntries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     result = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
     if (!result)
         return JS_FALSE;
-    if (!js_GetLengthProperty(cx, src, &length))
-        return JS_FALSE;
-    JS_PUSH_TEMP_ROOT(cx, 2, &key, &tvr);
+    roots[0] = OBJECT_TO_JSVAL(result);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    ok = JS_TRUE;
+    JS_PUSH_TEMP_ROOT(cx, 4, roots, &tvr);
+    if (!js_GetLengthProperty(cx, src, &length)) {
+        ok = JS_FALSE;
+        goto out;
+    }
     for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, src, i, &item))
-            return JS_FALSE;
-        if (!js_ValueToObject(cx, item, &pair))
-            return JS_FALSE;
-        if (!JS_GetElement(cx, pair, 0, &key) ||
-            !JS_GetElement(cx, pair, 1, &val))
-            return JS_FALSE;
-        {
-            jsid kid;
-            if (!JS_ValueToId(cx, key, &kid))
-                return JS_FALSE;
-            if (!js_SetProperty(cx, result, kid, &val))
-                return JS_FALSE;
+        jsid kid;
+        if (!JS_GetElement(cx, src, i, &roots[1])) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        if (!js_ValueToObject(cx, roots[1], &pair)) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        roots[1] = OBJECT_TO_JSVAL(pair);
+        if (!JS_GetElement(cx, pair, 0, &roots[2]) ||
+            !JS_GetElement(cx, pair, 1, &roots[3])) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        if (!JS_ValueToId(cx, roots[2], &kid)) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        if (!js_SetProperty(cx, result, kid, &roots[3])) {
+            ok = JS_FALSE;
+            goto out;
         }
     }
+    *rval = roots[0];
+out:
     JS_POP_TEMP_ROOT(cx, &tvr);
-    *rval = OBJECT_TO_JSVAL(result);
-    return JS_TRUE;
+    return ok;
 }
 
 static JSBool
