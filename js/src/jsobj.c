@@ -3324,6 +3324,7 @@ obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc,
                     }
                 }
             } else if (JSID_IS_OBJECT(sprop->id) &&
+                       JSID_TO_OBJECT(sprop->id) &&
                        OBJ_GET_CLASS(cx, JSID_TO_OBJECT(sprop->id)) ==
                            &js_SymbolClass) {
                 jsval sv = OBJECT_TO_JSVAL(JSID_TO_OBJECT(sprop->id));
@@ -3353,6 +3354,7 @@ obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc,
         }
         for (idx = 0; idx < ida->length; idx++) {
             if (JSID_IS_OBJECT(ida->vector[idx]) &&
+                JSID_TO_OBJECT(ida->vector[idx]) &&
                 OBJ_GET_CLASS(cx, JSID_TO_OBJECT(ida->vector[idx])) ==
                     &js_SymbolClass) {
                 jsval sv = OBJECT_TO_JSVAL(JSID_TO_OBJECT(ida->vector[idx]));

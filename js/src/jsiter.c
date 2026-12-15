@@ -528,7 +528,7 @@ CallEnumeratorNext(JSContext *cx, JSObject *iterobj, uintN flags, jsval *rval)
         }
 
         /* Skip symbol-keyed properties in for..in enumeration. */
-        if (!foreach && JSID_IS_OBJECT(id) &&
+        if (!foreach && JSID_IS_OBJECT(id) && JSID_TO_OBJECT(id) &&
             OBJ_GET_CLASS(cx, JSID_TO_OBJECT(id)) == &js_SymbolClass) {
             goto restart;
         }
