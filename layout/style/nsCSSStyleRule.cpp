@@ -66,6 +66,7 @@
 #include "nsRuleNode.h"
 #include "nsUnicharUtils.h"
 #include "nsCSSPseudoElements.h"
+#include "nsCSSPseudoClasses.h"
 
 #include "nsContentUtils.h"
 #include "nsContentErrors.h"
@@ -456,8 +457,16 @@ PRInt32 nsCSSSelector::CalcWeight(void) const
     list = list->mNext;
   }
   nsAtomStringList *plist = mPseudoClassList;
+  PRBool hasWhere = PR_FALSE;
+  PRBool hasIs = PR_FALSE;
   while (nsnull != plist) {
-    weight += 0x000100;
+    if (nsCSSPseudoClasses::where == plist->mAtom) {
+      hasWhere = PR_TRUE;
+    } else if (nsCSSPseudoClasses::is == plist->mAtom) {
+      hasIs = PR_TRUE;
+    } else {
+      weight += 0x000100;
+    }
     plist = plist->mNext;
   }
   nsAttrSelector* attr = mAttrList;
@@ -466,7 +475,23 @@ PRInt32 nsCSSSelector::CalcWeight(void) const
     attr = attr->mNext;
   }
   if (nsnull != mNegations) {
-    weight += mNegations->CalcWeight();
+    if (hasWhere) {
+      // :where() always has zero specificity (0,0,0) per Selectors Level 4.
+    } else if (hasIs) {
+      // :is() takes the maximum specificity of its argument list.
+      PRInt32 maxWeight = 0;
+      nsCSSSelector* item = mNegations;
+      while (nsnull != item) {
+        PRInt32 itemWeight = item->CalcWeight();
+        if (itemWeight > maxWeight) {
+          maxWeight = itemWeight;
+        }
+        item = item->mNext;
+      }
+      weight += maxWeight;
+    } else {
+      weight += mNegations->CalcWeight();
+    }
   }
   if (nsnull != mNotList) {
     PRInt32 maxWeight = 0;

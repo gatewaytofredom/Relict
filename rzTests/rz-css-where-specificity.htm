@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS :where() Zero Specificity and :is() Specificity</title>
+<style>
+  /* 1. :where(#id) has (0,0,0) specificity regardless of source order */
+  :where(#where-before) { color: rgb(200, 10, 10); }
+  div { color: rgb(10, 120, 20); }
+  :where(#where-after) { color: rgb(200, 10, 10); }
+
+  /* 2. Two :where() rules tie at (0,0,0), so source order decides */
+  :where(#where-tie) { background-color: rgb(200, 10, 10); }
+  :where(.where-tie-cls) { background-color: rgb(20, 30, 140); }
+
+  /* 3. Compound div:where(#id) has (0,0,1), beaten by .where-comp-cls (0,1,0) */
+  .where-comp-cls { color: rgb(30, 130, 130); }
+  div:where(#where-compound) { color: rgb(200, 10, 10); }
+
+  /* 4. :is(#id) retains ID specificity (1,0,0) over (0,3,1) */
+  :is(#is-el) { color: rgb(40, 50, 160); }
+  div.is-cls.is-cls.is-cls { color: rgb(200, 10, 10); }
+
+  /* 5. :is() takes max specificity regardless of argument order */
+  :is(.is-list-a, #nonexistent-id-a) { color: rgb(50, 60, 170); }
+  div.is-list-a.is-list-a.is-list-a { color: rgb(200, 10, 10); }
+
+  :is(#nonexistent-id-b, .is-list-b) { color: rgb(60, 70, 180); }
+  div.is-list-b.is-list-b.is-list-b { color: rgb(200, 10, 10); }
+
+  /* 6. :is(span) has (0,0,1), not (0,1,1), so later span overrides it */
+  :is(span.is-type-test) { color: rgb(200, 10, 10); }
+  span.is-type-test { color: rgb(70, 80, 190); }
+</style>
+</head>
+<body>
+<div id="where-before">where-before</div>
+<div id="where-after">where-after</div>
+<div id="where-tie" class="where-tie-cls">where-tie</div>
+<div id="where-compound" class="where-comp-cls">where-compound</div>
+<div id="is-el" class="is-cls">is-el</div>
+<div class="is-list-a">is-list-a</div>
+<div class="is-list-b">is-list-b</div>
+<span id="is-type-el" class="is-type-test">is-type-el</span>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function csColor(el) {
+    return window.getComputedStyle(el, null).getPropertyValue("color");
+  }
+  function csBg(el) {
+    return window.getComputedStyle(el, null).getPropertyValue("background-color");
+  }
+
+  try {
+    var wb = csColor(document.getElementById("where-before"));
+    var wa = csColor(document.getElementById("where-after"));
+    assert("where-specificity-zero",
+           wb === "rgb(10, 120, 20)" && wa === "rgb(10, 120, 20)",
+           "div overrides :where(#id) regardless of source order (before=" + wb + ", after=" + wa + ")");
+
+    var wt = csBg(document.getElementById("where-tie"));
+    assert("where-source-order",
+           wt === "rgb(20, 30, 140)",
+           ":where(#id) and :where(.cls) tie at (0,0,0) so later rule wins (" + wt + ")");
+
+    var wc = csColor(document.getElementById("where-compound"));
+    assert("where-compound-parent",
+           wc === "rgb(30, 130, 130)",
+           ".where-comp-cls (0,1,0) overrides div:where(#id) (0,0,1) (" + wc + ")");
+
+    var ie = csColor(document.getElementById("is-el"));
+    assert("is-retains-specificity",
+           ie === "rgb(40, 50, 160)",
+           ":is(#id) retains ID specificity (1,0,0) over (0,3,1) (" + ie + ")");
+
+    var ila = csColor(document.querySelector(".is-list-a"));
+    var ilb = csColor(document.querySelector(".is-list-b"));
+    assert("is-max-in-list",
+           ila === "rgb(50, 60, 170)" && ilb === "rgb(60, 70, 180)",
+           ":is() uses max specificity regardless of argument order (a=" + ila + ", b=" + ilb + ")");
+
+    var it = csColor(document.getElementById("is-type-el"));
+    assert("is-type-specificity",
+           it === "rgb(70, 80, 190)",
+           ":is(span.cls) has (0,1,1) tied with span.cls (" + it + ")");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
