@@ -4816,7 +4816,7 @@ Expr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         do {
 #if JS_HAS_GENERATORS
             pn2 = PN_LAST(pn);
-            if (pn2->pn_type == TOK_YIELD) {
+            if (pn2->pn_type == TOK_YIELD && pn2->pn_num != 1) {
                 js_ReportCompileErrorNumber(cx, pn2,
                                             JSREPORT_PN | JSREPORT_ERROR,
                                             JSMSG_BAD_YIELD_SYNTAX);
@@ -5813,6 +5813,8 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
             return NULL;
         pn->pn_type = TOK_YIELD;
         pn->pn_op = JSOP_YIELD;
+        /* Mark await nodes with pn_num = 1 so yield-only paren checks skip them. */
+        pn->pn_num = 1;
         pn2 = UnaryExpr(cx, ts, tc);
         if (!pn2)
             return NULL;
@@ -6024,7 +6026,7 @@ ArgumentList(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             if (!argNode)
                 return JS_FALSE;
 #if JS_HAS_GENERATORS
-            if (argNode->pn_type == TOK_YIELD) {
+            if (argNode->pn_type == TOK_YIELD && argNode->pn_num != 1) {
                 js_ReportCompileErrorNumber(cx, argNode,
                                             JSREPORT_PN | JSREPORT_ERROR,
                                             JSMSG_BAD_YIELD_SYNTAX);
