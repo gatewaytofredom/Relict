@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla FormData Methods and fetch(FormData) Test</title>
+</head>
+<body>
+<h1>RetroZilla FormData Methods and fetch(FormData) Test</h1>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    return !!ok;
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;
+
+  var allMethodsOk = true;
+  try {
+    var fd = new FormData();
+    fd.append("k1", "v1");
+    fd.append("k1", "v2");
+    fd.append("k2", "old1");
+    fd.append("k2", "old2");
+    fd.append("k3", 42);
+
+    allMethodsOk = check(fd.get("k1") === "v1" && fd.get("k3") === "42" && fd.get("missing") === null,
+                         "fd-get", "FormData.get returns first stringified value or null") && allMethodsOk;
+
+    allMethodsOk = check(fd.getAll("k1").join(",") === "v1,v2" && fd.getAll("missing").length === 0,
+                         "fd-getAll", "FormData.getAll returns all matching values") && allMethodsOk;
+
+    allMethodsOk = check(fd.has("k2") === true && fd.has("missing") === false,
+                         "fd-has", "FormData.has checks key presence") && allMethodsOk;
+
+    fd.set("k2", "newVal");
+    allMethodsOk = check(fd.getAll("k2").join(",") === "newVal",
+                         "fd-set-replace", "FormData.set replaces existing entries with single entry") && allMethodsOk;
+
+    fd.set("k4", "added");
+    allMethodsOk = check(fd.get("k4") === "added",
+                         "fd-set-append", "FormData.set appends when key is absent") && allMethodsOk;
+
+    fd["delete"]("k4");
+    allMethodsOk = check(fd.has("k4") === false && fd.get("k4") === null,
+                         "fd-delete", "FormData.delete removes all entries for key") && allMethodsOk;
+
+    var ents = [];
+    if (typeof fd.entries === "function") {
+      var it = fd.entries();
+      var st;
+      while (!(st = it.next()).done) {
+        ents.push(st.value[0] + "=" + st.value[1]);
+      }
+    }
+    allMethodsOk = check(ents.join(";") === "k1=v1;k1=v2;k2=newVal;k3=42",
+                         "fd-entries", "FormData.entries() -> " + ents.join(";")) && allMethodsOk;
+
+    var keys = [];
+    if (typeof fd.keys === "function") {
+      var kit = fd.keys();
+      var kst;
+      while (!(kst = kit.next()).done) { keys.push(kst.value); }
+    }
+    allMethodsOk = check(keys.join(",") === "k1,k1,k2,k3",
+                         "fd-keys", "FormData.keys() -> " + keys.join(",")) && allMethodsOk;
+
+    var vals = [];
+    if (typeof fd.values === "function") {
+      var vit = fd.values();
+      var vst;
+      while (!(vst = vit.next()).done) { vals.push(vst.value); }
+    }
+    allMethodsOk = check(vals.join(",") === "v1,v2,newVal,42",
+                         "fd-values", "FormData.values() -> " + vals.join(",")) && allMethodsOk;
+
+    var fe = [];
+    var ctx = { tag: "ctx" };
+    if (typeof fd.forEach === "function") {
+      fd.forEach(function(v, k, self) {
+        fe.push(k + ":" + v + ":" + (self === fd) + ":" + (this === ctx));
+      }, ctx);
+    }
+    allMethodsOk = check(fe.join(";") === "k1:v1:true:true;k1:v2:true:true;k2:newVal:true:true;k3:42:true:true",
+                         "fd-forEach", "FormData.forEach(value, key, formData, thisArg)") && allMethodsOk;
+
+    var blob = new Blob(["blobcontent"], { type: "text/plain" });
+    fd.append("file1", blob, "hello.txt");
+    var gotBlob = fd.get("file1");
+    var blobOk = !!(gotBlob && gotBlob.size === 11);
+    var fileOk = true;
+    if (typeof File === "function") {
+      var f = new File(["filedata"], "doc.txt", { type: "text/plain" });
+      fd.append("file2", f);
+      fileOk = !!(fd.get("file2") && fd.get("file2").name === "doc.txt");
+    }
+    allMethodsOk = check(blobOk && fileOk, "fd-blob-file", "FormData Blob/File entries preserved") && allMethodsOk;
+  } catch (e) {
+    allMethodsOk = false;
+    emit("FAIL [fd-exception]: " + e);
+  }
+
+  check(allMethodsOk, "formdata-methods", "FormData full API methods work per spec");
+
+  /* Test Request and fetch(url, { method: 'POST', body: formData }) */
+  var sendFd = new FormData();
+  sendFd.append("alpha", "one");
+  sendFd.append("alpha", "two");
+  sendFd.append("file1", new Blob(["blobcontent"], { type: "text/plain" }), "hello.txt");
+
+  var req = new Request(origin + "/__rz/echo", { method: "POST", body: sendFd });
+  var reqCt = req.headers.get("content-type") || "";
+  req.text().then(function(reqBody) {
+    var reqOk = reqCt.indexOf("multipart/form-data; boundary=") === 0 &&
+                reqBody.indexOf("name=\"alpha\"") !== -1 &&
+                reqBody.indexOf("one") !== -1 &&
+                reqBody.indexOf("two") !== -1 &&
+                reqBody.indexOf("filename=\"hello.txt\"") !== -1 &&
+                reqBody.indexOf("blobcontent") !== -1;
+    check(reqOk, "req-formdata", "Request(FormData) sets Content-Type and serializes multipart body");
+
+    return fetch(origin + "/__rz/echo?__rz_token=" + token + "&fdpost=1", {
+      method: "POST",
+      body: sendFd
+    });
+  }).then(function(r) {
+    return r.json();
+  }).then(function(echoData) {
+    return fetch(origin + "/__rz/log?__rz_token=" + token).then(function(lr) {
+      return lr.json();
+    }).then(function(logData) {
+      var reqs = (logData && logData.requests) ? logData.requests : [];
+      var postRec = null;
+      for (var i = 0; i < reqs.length; i++) {
+        if (reqs[i] && reqs[i].path && reqs[i].path.indexOf("fdpost=1") !== -1) {
+          postRec = reqs[i];
+        }
+      }
+      var ctVal = "";
+      if (postRec && postRec.headers) {
+        for (var j = 0; j < postRec.headers.length; j++) {
+          if (String(postRec.headers[j][0]).toLowerCase() === "content-type") {
+            ctVal = String(postRec.headers[j][1]);
+            break;
+          }
+        }
+      }
+      var expectedLen = sendFd.__body().length;
+      var fetchOk = !!(echoData && echoData.ok &&
+                       echoData.body_length === expectedLen &&
+                       postRec && postRec.body_length === expectedLen &&
+                       ctVal.indexOf("multipart/form-data; boundary=") === 0);
+      check(fetchOk, "fetch-post-formdata",
+            "fetch(POST, FormData) body_length=" + (echoData ? echoData.body_length : "none") +
+            " expected=" + expectedLen + " content-type=" + ctVal);
+      emit("DONE");
+    });
+  }, function(err) {
+    check(false, "fetch-post-formdata", "fetch(POST, FormData) failed: " + err);
+    emit("DONE");
+  });
+})();
+</script>
+</body>
+</html>
