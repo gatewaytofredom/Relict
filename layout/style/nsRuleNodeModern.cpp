@@ -909,6 +909,42 @@ PRBool SetColor(const nsCSSValue& aValue, const nscolor aParentColor,
       result = SetColor(arr->Item(isDark ? 2 : 1), aParentColor,
                         aPresContext, aContext, aResult, aInherited);
     }
+    else if (arr && arr->Count() == 7 &&
+             eCSSUnit_Enumerated == arr->Item(0).GetUnit() &&
+             NS_CSS_FUNC_COLOR_MIX == arr->Item(0).GetIntValue()) {
+      PRInt32 space = arr->Item(1).GetIntValue();
+      PRInt32 hueMethod = arr->Item(2).GetIntValue();
+      double p1 = (double)arr->Item(4).GetPercentValue();
+      double p2 = (double)arr->Item(6).GetPercentValue();
+      double total = p1 + p2;
+      if (total > 0.0) {
+        double alphaMult = (total < 1.0) ? total : 1.0;
+        double w1 = p1 / total;
+        double w2 = p2 / total;
+        nscolor c1 = NS_RGBA(0, 0, 0, 0);
+        nscolor c2 = NS_RGBA(0, 0, 0, 0);
+        PRBool ok1 = PR_FALSE;
+        PRBool ok2 = PR_FALSE;
+        if (eCSSUnit_Integer == arr->Item(3).GetUnit() &&
+            NS_STYLE_COLOR_TRANSPARENT == arr->Item(3).GetIntValue()) {
+          ok1 = PR_TRUE;
+        } else {
+          ok1 = SetColor(arr->Item(3), aParentColor, aPresContext, aContext,
+                         c1, aInherited);
+        }
+        if (eCSSUnit_Integer == arr->Item(5).GetUnit() &&
+            NS_STYLE_COLOR_TRANSPARENT == arr->Item(5).GetIntValue()) {
+          ok2 = PR_TRUE;
+        } else {
+          ok2 = SetColor(arr->Item(5), aParentColor, aPresContext, aContext,
+                         c2, aInherited);
+        }
+        if (ok1 && ok2) {
+          result = RZComputeColorMix(c1, c2, w1, w2, alphaMult,
+                                     space, hueMethod, aResult);
+        }
+      }
+    }
   }
   return result;
 }

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Color 4/5: color-mix() alpha multiplier, currentColor, oklch, and color(display-p3)</title>
+<style>
+  div.c { width: 10px; height: 10px; background-color: rgb(1, 2, 3); }
+  #cm-alpha-mult { background-color: color-mix(in srgb, rgb(200, 0, 0) 25%, rgb(0, 0, 200) 25%); }
+  #cm-oklch { background-color: color-mix(in oklch, red, blue); }
+  #cm-oklch-longer { background-color: color-mix(in oklch longer hue, red, blue); }
+  #cm-oklab { background-color: color-mix(in oklab, red, blue); }
+  #cm-hsl { background-color: color-mix(in hsl, red, blue); }
+  #cm-current { color: rgb(200, 100, 0); background-color: color-mix(in srgb, currentColor 50%, transparent); }
+  #cm-invalid-zero { background-color: color-mix(in srgb, red 0%, blue 0%); }
+  #cm-invalid-neg { background-color: color-mix(in srgb, red -10%, blue 50%); }
+  #col-p3-red { color: color(display-p3 1 0 0); }
+  #col-p3-mid { background-color: color(display-p3 0.5 0.3 0.2); }
+  #col-p3-alpha { background-color: color(display-p3 0 1 0 / 50%); }
+</style>
+</head>
+<body>
+<div class="c" id="cm-alpha-mult"></div>
+<div class="c" id="cm-oklch"></div>
+<div class="c" id="cm-oklch-longer"></div>
+<div class="c" id="cm-oklab"></div>
+<div class="c" id="cm-hsl"></div>
+<div class="c" id="cm-current"></div>
+<div class="c" id="cm-invalid-zero"></div>
+<div class="c" id="cm-invalid-neg"></div>
+<div class="c" id="col-p3-red"></div>
+<div class="c" id="col-p3-mid"></div>
+<div class="c" id="col-p3-alpha"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  var fallback = "rgb(1, 2, 3)";
+  function cs(id, prop) {
+    return getComputedStyle(document.getElementById(id), null).getPropertyValue(prop);
+  }
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var am = cs("cm-alpha-mult", "background-color");
+    assert("colormix-alpha-mult",
+           am.indexOf("rgba(100, 0, 100, 0.5") === 0,
+           "color-mix(25%, 25%) got " + am);
+
+    var ok1 = cs("cm-oklch", "background-color");
+    var p3red = cs("col-p3-red", "color");
+    assert("colormix-oklch-p3",
+           ok1 !== fallback && ok1.indexOf("rgb(") === 0 &&
+           p3red !== "rgb(0, 0, 0)" && p3red.indexOf("rgb(") === 0,
+           "oklch=" + ok1 + ", p3red=" + p3red);
+
+    var cur = cs("cm-current", "background-color");
+    assert("colormix-currentcolor-transparent",
+           cur.indexOf("rgba(200, 100, 0, 0.5") === 0,
+           "currentColor 50% + transparent got " + cur);
+
+    var oklong = cs("cm-oklch-longer", "background-color");
+    var oklab = cs("cm-oklab", "background-color");
+    var hsl = cs("cm-hsl", "background-color");
+    assert("colormix-spaces",
+           oklong !== fallback && oklong !== ok1 &&
+           oklab !== fallback && oklab.indexOf("rgb(") === 0 &&
+           hsl === "rgb(255, 0, 255)",
+           "oklong=" + oklong + " oklab=" + oklab + " hsl=" + hsl);
+
+    var p3mid = cs("col-p3-mid", "background-color");
+    var p3alpha = cs("col-p3-alpha", "background-color");
+    assert("color-p3-variants",
+           p3mid !== fallback && p3mid.indexOf("rgb(") === 0 &&
+           p3alpha.indexOf("rgba(0, 255, 0, 0.5") === 0,
+           "p3mid=" + p3mid + " p3alpha=" + p3alpha);
+
+    var inv0 = cs("cm-invalid-zero", "background-color");
+    var invNeg = cs("cm-invalid-neg", "background-color");
+    assert("colormix-invalid-rejected",
+           inv0 === fallback && invNeg === fallback,
+           "inv0=" + inv0 + " invNeg=" + invNeg);
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

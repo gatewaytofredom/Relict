@@ -451,6 +451,33 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
         aResult.Append(PRUnichar(')'));
         return PR_TRUE;
       }
+      if (array->Count() == 7 &&
+          eCSSUnit_Enumerated == array->Item(0).GetUnit() &&
+          NS_CSS_FUNC_COLOR_MIX == array->Item(0).GetIntValue()) {
+        PRInt32 space = array->Item(1).GetIntValue();
+        PRInt32 hueMethod = array->Item(2).GetIntValue();
+        aResult.AppendLiteral("color-mix(in ");
+        if (space == NS_CSS_COLORSPACE_OKLCH) aResult.AppendLiteral("oklch");
+        else if (space == NS_CSS_COLORSPACE_OKLAB) aResult.AppendLiteral("oklab");
+        else if (space == NS_CSS_COLORSPACE_SRGB_LINEAR) aResult.AppendLiteral("srgb-linear");
+        else if (space == NS_CSS_COLORSPACE_HSL) aResult.AppendLiteral("hsl");
+        else aResult.AppendLiteral("srgb");
+        if (space == NS_CSS_COLORSPACE_OKLCH || space == NS_CSS_COLORSPACE_HSL) {
+          if (hueMethod == NS_CSS_HUE_LONGER) aResult.AppendLiteral(" longer hue");
+          else if (hueMethod == NS_CSS_HUE_INCREASING) aResult.AppendLiteral(" increasing hue");
+          else if (hueMethod == NS_CSS_HUE_DECREASING) aResult.AppendLiteral(" decreasing hue");
+        }
+        aResult.AppendLiteral(", ");
+        AppendCSSValueToString(aProperty, array->Item(3), aResult);
+        aResult.AppendLiteral(" ");
+        AppendCSSValueToString(aProperty, array->Item(4), aResult);
+        aResult.AppendLiteral(", ");
+        AppendCSSValueToString(aProperty, array->Item(5), aResult);
+        aResult.AppendLiteral(" ");
+        AppendCSSValueToString(aProperty, array->Item(6), aResult);
+        aResult.Append(PRUnichar(')'));
+        return PR_TRUE;
+      }
       if (array->Count() >= 2 &&
           eCSSUnit_Enumerated == array->Item(0).GetUnit()) {
         PRInt32 mathFn = array->Item(0).GetIntValue();

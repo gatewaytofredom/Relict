@@ -482,10 +482,12 @@ protected:
   PRBool ParseColorScheme(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseLightDarkColor(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseLightDarkArg(nsresult& aErrorCode, nsCSSValue& aValue);
-  // RetroZilla (card 166): color-mix()/oklch()/oklab() (CSS Color 4/5)
+  // RetroZilla (card 166): color-mix()/oklch()/oklab()/color() (CSS Color 4/5)
   PRBool ParseColorMix(nsresult& aErrorCode, nsCSSValue& aValue);
-  PRBool ParseColorMixArg(nsresult& aErrorCode, nscolor& aColor,
+  PRBool ParseColorMixArg(nsresult& aErrorCode, nsCSSValue& aColorVal,
                           float& aPercent, PRBool& aHasPercent);
+  PRBool ParseColorFunction(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseColorFunctionComponent(nsresult& aErrorCode, double& aValue);
   PRBool ParseOkColor(nsresult& aErrorCode, nsCSSValue& aValue, PRBool aIsLch);
   PRBool ParseOkNumber(nsresult& aErrorCode, double& aValue, double aPctScale);
   PRBool ParseColorComponent(nsresult& aErrorCode, PRUint8& aComponent,

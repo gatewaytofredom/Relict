@@ -144,9 +144,264 @@ RZOkColorToNSColor(double aL, double aX, double aY, PRBool aIsLch, double aAlpha
   }
   double r, g, bl;
   RZOkLabToLinearSRGB(aL, a, b, r, g, bl);
+  if (aAlpha < 0.0) aAlpha = 0.0;
+  if (aAlpha > 1.0) aAlpha = 1.0;
   PRUint8 alpha8 = (PRUint8)(aAlpha * 255.0 + 0.5);
   return NS_RGBA(RZLinearSRGBTo8(r), RZLinearSRGBTo8(g), RZLinearSRGBTo8(bl),
                  alpha8);
+}
+
+static double
+RZ8ToLinearSRGB(PRUint8 aChannel)
+{
+  double c = (double)aChannel / 255.0;
+  if (c <= 0.04045) {
+    return c / 12.92;
+  }
+  return pow((c + 0.055) / 1.055, 2.4);
+}
+
+static double
+RZCbrt(double aVal)
+{
+  if (aVal < 0.0) {
+    return -pow(-aVal, 1.0 / 3.0);
+  }
+  if (aVal > 0.0) {
+    return pow(aVal, 1.0 / 3.0);
+  }
+  return 0.0;
+}
+
+static void
+RZSRGBToOkLab(nscolor aColor, double& aL, double& aA, double& aB)
+{
+  double r = RZ8ToLinearSRGB(NS_GET_R(aColor));
+  double g = RZ8ToLinearSRGB(NS_GET_G(aColor));
+  double b = RZ8ToLinearSRGB(NS_GET_B(aColor));
+  double l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+  double m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+  double s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+  double l_ = RZCbrt(l);
+  double m_ = RZCbrt(m);
+  double s_ = RZCbrt(s);
+  aL = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+  aA = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+  aB = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+}
+
+static void
+RZSRGBToHSL(nscolor aColor, double& aH, double& aS, double& aL)
+{
+  double r = NS_GET_R(aColor) / 255.0;
+  double g = NS_GET_G(aColor) / 255.0;
+  double b = NS_GET_B(aColor) / 255.0;
+  double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+  double d = mx - mn;
+  aL = (mx + mn) * 0.5;
+  if (d <= 0.0) {
+    aH = 0.0;
+    aS = 0.0;
+    return;
+  }
+  aS = (aL > 0.5) ? d / (2.0 - mx - mn) : d / (mx + mn);
+  if (mx == r) {
+    aH = (g - b) / d + (g < b ? 6.0 : 0.0);
+  } else if (mx == g) {
+    aH = (b - r) / d + 2.0;
+  } else {
+    aH = (r - g) / d + 4.0;
+  }
+  aH *= 60.0;
+}
+
+static double
+RZHueToRGB(double p, double q, double t)
+{
+  if (t < 0.0) t += 1.0;
+  if (t > 1.0) t -= 1.0;
+  if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+  if (t < 1.0 / 2.0) return q;
+  if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+  return p;
+}
+
+static double
+RZInterpolateHue(double aH1, double aH2, double aW1, double aW2,
+                 PRInt32 aHueMethod)
+{
+  double diff = aH2 - aH1;
+  if (aHueMethod == NS_CSS_HUE_SHORTER) {
+    if (diff > 180.0) {
+      aH1 += 360.0;
+    } else if (diff < -180.0) {
+      aH2 += 360.0;
+    }
+  } else if (aHueMethod == NS_CSS_HUE_LONGER) {
+    if (diff > 0.0 && diff < 180.0) {
+      aH1 += 360.0;
+    } else if (diff > -180.0 && diff <= 0.0) {
+      aH2 += 360.0;
+    }
+  } else if (aHueMethod == NS_CSS_HUE_INCREASING) {
+    if (aH2 < aH1) {
+      aH2 += 360.0;
+    }
+  } else if (aHueMethod == NS_CSS_HUE_DECREASING) {
+    if (aH1 < aH2) {
+      aH1 += 360.0;
+    }
+  }
+  double h = aH1 * aW1 + aH2 * aW2;
+  h = h - 360.0 * floor(h / 360.0);
+  if (h < 0.0) {
+    h += 360.0;
+  }
+  return h;
+}
+
+static PRUint8
+RZClampUnitTo8(double aVal)
+{
+  if (aVal < 0.0) aVal = 0.0;
+  if (aVal > 1.0) aVal = 1.0;
+  return (PRUint8)(aVal * 255.0 + 0.5);
+}
+
+PRBool
+RZComputeColorMix(nscolor aC1, nscolor aC2,
+                  double aW1, double aW2, double aAlphaMult,
+                  PRInt32 aSpace, PRInt32 aHueMethod,
+                  nscolor& aOut)
+{
+  double a1 = NS_GET_A(aC1) / 255.0;
+  double a2 = NS_GET_A(aC2) / 255.0;
+  double aoInterp = a1 * aW1 + a2 * aW2;
+  double ao = aoInterp * aAlphaMult;
+  if (ao < 0.0) ao = 0.0;
+  if (ao > 1.0) ao = 1.0;
+
+  if (aSpace == NS_CSS_COLORSPACE_OKLCH) {
+    double l1, labA1, labB1, l2, labA2, labB2;
+    RZSRGBToOkLab(aC1, l1, labA1, labB1);
+    RZSRGBToOkLab(aC2, l2, labA2, labB2);
+    double c1 = sqrt(labA1 * labA1 + labB1 * labB1);
+    double c2 = sqrt(labA2 * labA2 + labB2 * labB2);
+    double h1 = (c1 >= 1e-4) ? atan2(labB1, labA1) * 180.0 / 3.14159265358979323846 : 0.0;
+    double h2 = (c2 >= 1e-4) ? atan2(labB2, labA2) * 180.0 / 3.14159265358979323846 : 0.0;
+    if (h1 < 0.0) h1 += 360.0;
+    if (h2 < 0.0) h2 += 360.0;
+    PRBool p1 = (c1 < 1e-4 || a1 <= 0.0);
+    PRBool p2 = (c2 < 1e-4 || a2 <= 0.0);
+    if (p1 && !p2) h1 = h2;
+    else if (p2 && !p1) h2 = h1;
+    double L = 0.0, C = 0.0;
+    if (aoInterp > 0.0) {
+      L = (l1 * a1 * aW1 + l2 * a2 * aW2) / aoInterp;
+      C = (c1 * a1 * aW1 + c2 * a2 * aW2) / aoInterp;
+    }
+    double H = RZInterpolateHue(h1, h2, aW1, aW2, aHueMethod);
+    aOut = RZOkColorToNSColor(L, C, H, PR_TRUE, ao);
+    return PR_TRUE;
+  }
+
+  if (aSpace == NS_CSS_COLORSPACE_OKLAB) {
+    double l1, labA1, labB1, l2, labA2, labB2;
+    RZSRGBToOkLab(aC1, l1, labA1, labB1);
+    RZSRGBToOkLab(aC2, l2, labA2, labB2);
+    double L = 0.0, A = 0.0, B = 0.0;
+    if (aoInterp > 0.0) {
+      L = (l1 * a1 * aW1 + l2 * a2 * aW2) / aoInterp;
+      A = (labA1 * a1 * aW1 + labA2 * a2 * aW2) / aoInterp;
+      B = (labB1 * a1 * aW1 + labB2 * a2 * aW2) / aoInterp;
+    }
+    aOut = RZOkColorToNSColor(L, A, B, PR_FALSE, ao);
+    return PR_TRUE;
+  }
+
+  if (aSpace == NS_CSS_COLORSPACE_HSL) {
+    double h1, s1, l1, h2, s2, l2;
+    RZSRGBToHSL(aC1, h1, s1, l1);
+    RZSRGBToHSL(aC2, h2, s2, l2);
+    PRBool p1 = (s1 < 1e-4 || a1 <= 0.0);
+    PRBool p2 = (s2 < 1e-4 || a2 <= 0.0);
+    if (p1 && !p2) h1 = h2;
+    else if (p2 && !p1) h2 = h1;
+    double S = 0.0, L = 0.0;
+    if (aoInterp > 0.0) {
+      S = (s1 * a1 * aW1 + s2 * a2 * aW2) / aoInterp;
+      L = (l1 * a1 * aW1 + l2 * a2 * aW2) / aoInterp;
+    }
+    double H = RZInterpolateHue(h1, h2, aW1, aW2, aHueMethod);
+    double r, g, b;
+    if (S <= 0.0) {
+      r = g = b = L;
+    } else {
+      double q = (L < 0.5) ? L * (1.0 + S) : L + S - L * S;
+      double p = 2.0 * L - q;
+      double hk = H / 360.0;
+      r = RZHueToRGB(p, q, hk + 1.0 / 3.0);
+      g = RZHueToRGB(p, q, hk);
+      b = RZHueToRGB(p, q, hk - 1.0 / 3.0);
+    }
+    aOut = NS_RGBA(RZClampUnitTo8(r), RZClampUnitTo8(g), RZClampUnitTo8(b),
+                   RZClampUnitTo8(ao));
+    return PR_TRUE;
+  }
+
+  if (aSpace == NS_CSS_COLORSPACE_SRGB_LINEAR) {
+    double r = 0.0, g = 0.0, b = 0.0;
+    if (aoInterp > 0.0) {
+      r = (RZ8ToLinearSRGB(NS_GET_R(aC1)) * a1 * aW1 +
+           RZ8ToLinearSRGB(NS_GET_R(aC2)) * a2 * aW2) / aoInterp;
+      g = (RZ8ToLinearSRGB(NS_GET_G(aC1)) * a1 * aW1 +
+           RZ8ToLinearSRGB(NS_GET_G(aC2)) * a2 * aW2) / aoInterp;
+      b = (RZ8ToLinearSRGB(NS_GET_B(aC1)) * a1 * aW1 +
+           RZ8ToLinearSRGB(NS_GET_B(aC2)) * a2 * aW2) / aoInterp;
+    }
+    aOut = NS_RGBA(RZLinearSRGBTo8(r), RZLinearSRGBTo8(g), RZLinearSRGBTo8(b),
+                   RZClampUnitTo8(ao));
+    return PR_TRUE;
+  }
+
+  /* NS_CSS_COLORSPACE_SRGB (default) */
+  double r = 0.0, g = 0.0, b = 0.0;
+  if (aoInterp > 0.0) {
+    r = (NS_GET_R(aC1) / 255.0 * a1 * aW1 +
+         NS_GET_R(aC2) / 255.0 * a2 * aW2) / aoInterp;
+    g = (NS_GET_G(aC1) / 255.0 * a1 * aW1 +
+         NS_GET_G(aC2) / 255.0 * a2 * aW2) / aoInterp;
+    b = (NS_GET_B(aC1) / 255.0 * a1 * aW1 +
+         NS_GET_B(aC2) / 255.0 * a2 * aW2) / aoInterp;
+  }
+  aOut = NS_RGBA(RZClampUnitTo8(r), RZClampUnitTo8(g), RZClampUnitTo8(b),
+                 RZClampUnitTo8(ao));
+  return PR_TRUE;
+}
+
+static double
+RZSRGBComponentToLinear(double aC)
+{
+  double sign = (aC < 0.0) ? -1.0 : 1.0;
+  double absC = fabs(aC);
+  if (absC <= 0.04045) {
+    return aC / 12.92;
+  }
+  return sign * pow((absC + 0.055) / 1.055, 2.4);
+}
+
+static nscolor
+RZDisplayP3ToNSColor(double aR, double aG, double aB, double aAlpha)
+{
+  double lr = RZSRGBComponentToLinear(aR);
+  double lg = RZSRGBComponentToLinear(aG);
+  double lb = RZSRGBComponentToLinear(aB);
+  double sr =  1.2249401710 * lr - 0.2249401710 * lg;
+  double sg = -0.0420569650 * lr + 1.0420569650 * lg;
+  double sb = -0.0196375548 * lr - 0.0786360436 * lg + 1.0982735984 * lb;
+  return NS_RGBA(RZLinearSRGBTo8(sr), RZLinearSRGBTo8(sg), RZLinearSRGBTo8(sb),
+                 RZClampUnitTo8(aAlpha));
 }
 
 PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
@@ -298,8 +553,12 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
         return ParseLightDarkColor(aErrorCode, aValue);
       }
       else if (mToken.mIdent.LowerCaseEqualsLiteral("color-mix")) {
-        // RetroZilla (card 166): color-mix(in srgb, c1 p1, c2 p2)
+        // RetroZilla (card 166): color-mix(in <space>, c1 p1, c2 p2)
         return ParseColorMix(aErrorCode, aValue);
+      }
+      else if (mToken.mIdent.LowerCaseEqualsLiteral("color")) {
+        // CSS Color 4: color(display-p3|srgb|srgb-linear r g b [/ a])
+        return ParseColorFunction(aErrorCode, aValue);
       }
       else if (mToken.mIdent.LowerCaseEqualsLiteral("oklch")) {
         // RetroZilla (card 166): oklch(L C H [/ A])
@@ -599,25 +858,102 @@ PRBool CSSParserImpl::ParseOkColor(nsresult& aErrorCode, nsCSSValue& aValue,
   return PR_TRUE;
 }
 
-/* RetroZilla (card 166): one color-mix() argument: a color (anything
-   ParseColor accepts, including nested color functions) followed by an
-   optional percentage. */
-PRBool CSSParserImpl::ParseColorMixArg(nsresult& aErrorCode, nscolor& aColor,
+/* CSS Color 4: parse one channel or alpha of color(...): number, percentage,
+   or 'none' (treated as 0.0). */
+PRBool CSSParserImpl::ParseColorFunctionComponent(nsresult& aErrorCode,
+                                                  double& aValue)
+{
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    REPORT_UNEXPECTED_EOF(PEColorEOF);
+    return PR_FALSE;
+  }
+  if (eCSSToken_Number == mToken.mType ||
+      eCSSToken_Percentage == mToken.mType) {
+    aValue = (double)mToken.mNumber;
+    return PR_TRUE;
+  }
+  if (eCSSToken_Ident == mToken.mType &&
+      mToken.mIdent.LowerCaseEqualsLiteral("none")) {
+    aValue = 0.0;
+    return PR_TRUE;
+  }
+  REPORT_UNEXPECTED_TOKEN(PEExpectedNumber);
+  UngetToken();
+  return PR_FALSE;
+}
+
+/* CSS Color 4: color( <predefined-rgb> r g b [/ a] ) */
+PRBool CSSParserImpl::ParseColorFunction(nsresult& aErrorCode,
+                                         nsCSSValue& aValue)
+{
+  if (!ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
+    return PR_FALSE;
+  }
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    REPORT_UNEXPECTED_EOF(PEColorEOF);
+    return PR_FALSE;
+  }
+  if (eCSSToken_Ident != mToken.mType) {
+    UngetToken();
+    return PR_FALSE;
+  }
+  PRBool isDisplayP3 = PR_FALSE;
+  PRBool isSrgbLinear = PR_FALSE;
+  if (mToken.mIdent.LowerCaseEqualsLiteral("display-p3")) {
+    isDisplayP3 = PR_TRUE;
+  } else if (mToken.mIdent.LowerCaseEqualsLiteral("srgb-linear")) {
+    isSrgbLinear = PR_TRUE;
+  } else if (!mToken.mIdent.LowerCaseEqualsLiteral("srgb")) {
+    UngetToken();
+    return PR_FALSE;
+  }
+
+  double r = 0.0, g = 0.0, b = 0.0;
+  if (!ParseColorFunctionComponent(aErrorCode, r) ||
+      !ParseColorFunctionComponent(aErrorCode, g) ||
+      !ParseColorFunctionComponent(aErrorCode, b)) {
+    return PR_FALSE;
+  }
+  double alpha = 1.0;
+  if (!GetToken(aErrorCode, PR_TRUE)) {
+    REPORT_UNEXPECTED_EOF(PEColorEOF);
+    return PR_FALSE;
+  }
+  if (mToken.IsSymbol('/')) {
+    if (!ParseColorFunctionComponent(aErrorCode, alpha)) {
+      return PR_FALSE;
+    }
+    if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+      return PR_FALSE;
+    }
+  } else if (!mToken.IsSymbol(')')) {
+    UngetToken();
+    if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+      return PR_FALSE;
+    }
+  }
+
+  if (isDisplayP3) {
+    aValue.SetColorValue(RZDisplayP3ToNSColor(r, g, b, alpha));
+  } else if (isSrgbLinear) {
+    aValue.SetColorValue(NS_RGBA(RZLinearSRGBTo8(r), RZLinearSRGBTo8(g),
+                                 RZLinearSRGBTo8(b), RZClampUnitTo8(alpha)));
+  } else {
+    aValue.SetColorValue(NS_RGBA(RZClampUnitTo8(r), RZClampUnitTo8(g),
+                                 RZClampUnitTo8(b), RZClampUnitTo8(alpha)));
+  }
+  return PR_TRUE;
+}
+
+/* RetroZilla (card 166): one color-mix() argument: <color> <pct>? or
+   <pct> <color>. */
+PRBool CSSParserImpl::ParseColorMixArg(nsresult& aErrorCode,
+                                       nsCSSValue& aColorVal,
                                        float& aPercent, PRBool& aHasPercent)
 {
   aHasPercent = PR_FALSE;
   aPercent = 0.0f;
-  nsCSSValue val;
   if (mColorFuncDepth >= 16) {
-    return PR_FALSE;
-  }
-  ++mColorFuncDepth;
-  PRBool ok = ParseColor(aErrorCode, val);
-  --mColorFuncDepth;
-  if (!ok) {
-    return PR_FALSE;
-  }
-  if (!RZExtractFallbackColor(val, aColor)) {
     return PR_FALSE;
   }
   if (!GetToken(aErrorCode, PR_TRUE)) {
@@ -626,14 +962,31 @@ PRBool CSSParserImpl::ParseColorMixArg(nsresult& aErrorCode, nscolor& aColor,
   if (eCSSToken_Percentage == mToken.mType) {
     aPercent = mToken.mNumber;
     aHasPercent = PR_TRUE;
-    return PR_TRUE;
+  } else {
+    UngetToken();
   }
-  UngetToken();
+  ++mColorFuncDepth;
+  PRBool ok = ParseColor(aErrorCode, aColorVal);
+  --mColorFuncDepth;
+  if (!ok) {
+    return PR_FALSE;
+  }
+  if (!aHasPercent) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (eCSSToken_Percentage == mToken.mType) {
+      aPercent = mToken.mNumber;
+      aHasPercent = PR_TRUE;
+      return PR_TRUE;
+    }
+    UngetToken();
+  }
   return PR_TRUE;
 }
 
-/* RetroZilla (card 166): color-mix(in srgb, <color> <p1>?, <color> <p2>?).
-   Interpolates in sRGB with premultiplied alpha, per CSS Color 5. */
+/* RetroZilla (card 166): color-mix(in <colorspace> [<hue-method> hue]?,
+   <color> <p1>?, <color> <p2>?). */
 PRBool CSSParserImpl::ParseColorMix(nsresult& aErrorCode, nsCSSValue& aValue)
 {
   if (mColorFuncDepth >= 16) {
@@ -653,27 +1006,80 @@ PRBool CSSParserImpl::ParseColorMix(nsresult& aErrorCode, nsCSSValue& aValue)
   if (!GetToken(aErrorCode, PR_TRUE)) {
     return PR_FALSE;
   }
-  if (eCSSToken_Ident != mToken.mType ||
-      !mToken.mIdent.LowerCaseEqualsLiteral("srgb")) {
+  if (eCSSToken_Ident != mToken.mType) {
     UngetToken();
     return PR_FALSE;
   }
+  PRInt32 space = NS_CSS_COLORSPACE_SRGB;
+  PRBool isPolar = PR_FALSE;
+  if (mToken.mIdent.LowerCaseEqualsLiteral("srgb")) {
+    space = NS_CSS_COLORSPACE_SRGB;
+  } else if (mToken.mIdent.LowerCaseEqualsLiteral("srgb-linear")) {
+    space = NS_CSS_COLORSPACE_SRGB_LINEAR;
+  } else if (mToken.mIdent.LowerCaseEqualsLiteral("oklab")) {
+    space = NS_CSS_COLORSPACE_OKLAB;
+  } else if (mToken.mIdent.LowerCaseEqualsLiteral("oklch")) {
+    space = NS_CSS_COLORSPACE_OKLCH;
+    isPolar = PR_TRUE;
+  } else if (mToken.mIdent.LowerCaseEqualsLiteral("hsl")) {
+    space = NS_CSS_COLORSPACE_HSL;
+    isPolar = PR_TRUE;
+  } else {
+    UngetToken();
+    return PR_FALSE;
+  }
+
+  PRInt32 hueMethod = NS_CSS_HUE_SHORTER;
+  if (isPolar) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (eCSSToken_Ident == mToken.mType) {
+      if (mToken.mIdent.LowerCaseEqualsLiteral("shorter")) {
+        hueMethod = NS_CSS_HUE_SHORTER;
+      } else if (mToken.mIdent.LowerCaseEqualsLiteral("longer")) {
+        hueMethod = NS_CSS_HUE_LONGER;
+      } else if (mToken.mIdent.LowerCaseEqualsLiteral("increasing")) {
+        hueMethod = NS_CSS_HUE_INCREASING;
+      } else if (mToken.mIdent.LowerCaseEqualsLiteral("decreasing")) {
+        hueMethod = NS_CSS_HUE_DECREASING;
+      } else {
+        UngetToken();
+        return PR_FALSE;
+      }
+      if (!GetToken(aErrorCode, PR_TRUE)) {
+        return PR_FALSE;
+      }
+      if (eCSSToken_Ident != mToken.mType ||
+          !mToken.mIdent.LowerCaseEqualsLiteral("hue")) {
+        UngetToken();
+        return PR_FALSE;
+      }
+    } else {
+      UngetToken();
+    }
+  }
+
   if (!ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
     return PR_FALSE;
   }
-  nscolor c1, c2;
+  nsCSSValue c1Val, c2Val;
   float p1 = 0.0f, p2 = 0.0f;
   PRBool has1 = PR_FALSE, has2 = PR_FALSE;
-  if (!ParseColorMixArg(aErrorCode, c1, p1, has1)) {
+  if (!ParseColorMixArg(aErrorCode, c1Val, p1, has1)) {
     return PR_FALSE;
   }
   if (!ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
     return PR_FALSE;
   }
-  if (!ParseColorMixArg(aErrorCode, c2, p2, has2)) {
+  if (!ParseColorMixArg(aErrorCode, c2Val, p2, has2)) {
     return PR_FALSE;
   }
   if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if ((has1 && (p1 < 0.0f || p1 > 1.0f)) ||
+      (has2 && (p2 < 0.0f || p2 > 1.0f))) {
     return PR_FALSE;
   }
   if (!has1 && !has2) {
@@ -686,28 +1092,37 @@ PRBool CSSParserImpl::ParseColorMix(nsresult& aErrorCode, nsCSSValue& aValue)
   }
   double total = (double)p1 + (double)p2;
   if (total <= 0.0) {
-    p1 = 0.5f;
-    p2 = 0.5f;
-    total = 1.0;
+    return PR_FALSE;
   }
-  double w1 = (double)p1 / total;
-  double w2 = (double)p2 / total;
-  double a1 = NS_GET_A(c1) / 255.0;
-  double a2 = NS_GET_A(c2) / 255.0;
-  double ao = a1 * w1 + a2 * w2;
-  double r, g, b;
-  if (ao > 0.0) {
-    r = (NS_GET_R(c1) / 255.0 * a1 * w1 + NS_GET_R(c2) / 255.0 * a2 * w2) / ao;
-    g = (NS_GET_G(c1) / 255.0 * a1 * w1 + NS_GET_G(c2) / 255.0 * a2 * w2) / ao;
-    b = (NS_GET_B(c1) / 255.0 * a1 * w1 + NS_GET_B(c2) / 255.0 * a2 * w2) / ao;
-  } else {
-    r = g = b = 0.0;
+
+  nscolor c1, c2;
+  if (c1Val.GetUnit() != eCSSUnit_Array &&
+      c2Val.GetUnit() != eCSSUnit_Array &&
+      RZExtractFallbackColor(c1Val, c1) &&
+      RZExtractFallbackColor(c2Val, c2)) {
+    double alphaMult = (total < 1.0) ? total : 1.0;
+    double w1 = (double)p1 / total;
+    double w2 = (double)p2 / total;
+    nscolor mixed;
+    if (RZComputeColorMix(c1, c2, w1, w2, alphaMult, space, hueMethod, mixed)) {
+      aValue.SetColorValue(mixed);
+      return PR_TRUE;
+    }
+    return PR_FALSE;
   }
-  PRUint8 r8 = (PRUint8)(r * 255.0 + 0.5);
-  PRUint8 g8 = (PRUint8)(g * 255.0 + 0.5);
-  PRUint8 b8 = (PRUint8)(b * 255.0 + 0.5);
-  PRUint8 a8 = (PRUint8)(ao * 255.0 + 0.5);
-  aValue.SetColorValue(NS_RGBA(r8, g8, b8, a8));
+
+  nsCSSValue::Array* arr = nsCSSValue::Array::Create(7);
+  if (!arr) {
+    return PR_FALSE;
+  }
+  arr->Item(0).SetIntValue(NS_CSS_FUNC_COLOR_MIX, eCSSUnit_Enumerated);
+  arr->Item(1).SetIntValue(space, eCSSUnit_Enumerated);
+  arr->Item(2).SetIntValue(hueMethod, eCSSUnit_Enumerated);
+  arr->Item(3) = c1Val;
+  arr->Item(4).SetPercentValue(p1);
+  arr->Item(5) = c2Val;
+  arr->Item(6).SetPercentValue(p2);
+  aValue.SetArrayValue(arr, eCSSUnit_Array);
   return PR_TRUE;
 }
 

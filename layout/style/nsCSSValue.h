@@ -78,6 +78,18 @@ enum nsCSSUnit {
 #define NS_CSS_MATH_DIV    0x7ffffff7
 #define NS_CSS_FUNC_FIT_CONTENT 0x7ffffff6
 #define NS_CSS_FUNC_LIGHT_DARK  0x7ffffff5
+#define NS_CSS_FUNC_COLOR_MIX   0x7ffffff4
+
+#define NS_CSS_COLORSPACE_SRGB        0
+#define NS_CSS_COLORSPACE_SRGB_LINEAR 1
+#define NS_CSS_COLORSPACE_OKLAB       2
+#define NS_CSS_COLORSPACE_OKLCH       3
+#define NS_CSS_COLORSPACE_HSL         4
+
+#define NS_CSS_HUE_SHORTER    0
+#define NS_CSS_HUE_LONGER     1
+#define NS_CSS_HUE_INCREASING 2
+#define NS_CSS_HUE_DECREASING 3
   eCSSUnit_URL          = 30,     // (nsCSSValue::URL*) value
   eCSSUnit_Image        = 31,     // (nsCSSValue::Image*) value
   eCSSUnit_Integer      = 50,     // (int) simple value
@@ -486,6 +498,11 @@ protected:
     Image*     mImage;
   }         mValue;
 };
+
+PRBool RZComputeColorMix(nscolor aC1, nscolor aC2,
+                         double aW1, double aW2, double aAlphaMult,
+                         PRInt32 aSpace, PRInt32 aHueMethod,
+                         nscolor& aOut);
 
 #endif /* nsCSSValue_h___ */
 

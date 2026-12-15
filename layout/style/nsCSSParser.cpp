@@ -3533,6 +3533,7 @@ PRBool CSSParserImpl::ParseVariant(nsresult& aErrorCode, nsCSSValue& aValue,
           tk->mIdent.LowerCaseEqualsLiteral("-moz-hsla") ||
           tk->mIdent.LowerCaseEqualsLiteral("light-dark") ||
           tk->mIdent.LowerCaseEqualsLiteral("color-mix") ||
+          tk->mIdent.LowerCaseEqualsLiteral("color") ||
           tk->mIdent.LowerCaseEqualsLiteral("oklch") ||
           tk->mIdent.LowerCaseEqualsLiteral("oklab") ||
           (mHandleAlphaColors && (tk->mIdent.LowerCaseEqualsLiteral("rgba") ||
