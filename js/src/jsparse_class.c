@@ -88,6 +88,14 @@
 #include "jsxml.h"
 #endif
 
+#ifndef RZ_TCF_STRICT
+#define RZ_TCF_STRICT 0x8000
+#endif
+
+JSBool js_PrependNewTargetGuard(JSContext *cx, JSTokenStream *ts,
+                                JSTreeContext *tc, JSParseNode *fnNode,
+                                JSBool requireNew);
+
 #if JS_HAS_DESTRUCTURING
 #include "jsdhash.h"
 #endif
@@ -873,6 +881,7 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (!objAtom)
         return NULL;
     TREE_CONTEXT_INIT(&funtc);
+    funtc.flags |= (tc->flags & RZ_TCF_STRICT);
 #if JS_HAS_GENERATORS
     if (isGenerator)
         funtc.flags |= TCF_FUN_IS_GENERATOR;
@@ -904,6 +913,7 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     MUST_MATCH_TOKEN(TOK_LP, JSMSG_PAREN_BEFORE_FORMAL);
     if (!js_MatchToken(cx, ts, TOK_RP)) {
         BindData data;
+        JSBool sawRest;
 
         data.pn = NULL;
         data.ts = ts;
@@ -913,6 +923,7 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         data.u.arg.fun = fun;
 
         do {
+            sawRest = JS_FALSE;
             tt = js_GetToken(cx, ts);
             switch (tt) {
 #if JS_HAS_DESTRUCTURING
@@ -1040,6 +1051,7 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                     JSAtom *paramAtom;
                     jsint paramSlot;
                     JSParseNode *lhs, *rest, *item2;
+                    sawRest = JS_TRUE;
                     if (!js_MatchToken(cx, ts, TOK_NAME)) {
                         js_ReportCompileErrorNumber(cx, ts,
                                                     JSREPORT_TS | JSREPORT_ERROR,
@@ -1152,7 +1164,15 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                                             JSMSG_MISSING_FORMAL);
                 return NULL;
             }
-        } while (js_MatchToken(cx, ts, TOK_COMMA));
+            if (!js_MatchToken(cx, ts, TOK_COMMA))
+                break;
+            if (sawRest) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+        } while (js_PeekToken(cx, ts) != TOK_RP);
 
         MUST_MATCH_TOKEN(TOK_RP, JSMSG_PAREN_AFTER_FORMAL);
     }
@@ -2505,6 +2525,10 @@ ParseClassImpl(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             ctorFn = methodFn;
             continue;
         }
+        if (!isGenerator && !isAsync &&
+            !js_PrependNewTargetGuard(cx, ts, tc, methodFn, JS_FALSE)) {
+            return NULL;
+        }
         if (isPrivate) {
             if (!PrivRegisterMember(cx, ts, privScope, methodAtom, isStatic,
                                     accKind ? PRIV_ACCESSOR : PRIV_METHOD,
@@ -2844,6 +2868,9 @@ ParseClassImpl(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         PN_INIT_LIST_1(outerBody, retN);
         ctorFn->pn_body = outerBody;
     }
+
+    if (ctorFn && !js_PrependNewTargetGuard(cx, ts, tc, ctorFn, JS_TRUE))
+        return NULL;
 
     /* var Name = <constructor>; (proper var binding via BindVarOrConst) */
     {
@@ -3246,6 +3273,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSTokenType tt;
     ClassPrivateScope privScope;
     static jsint classCounter = 0;
+    uintN savedStrict;
 
     extendsAtom = js_Atomize(cx, "extends", 7, 0);
     if (!extendsAtom)
@@ -3287,8 +3315,11 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     privScope.parent = gPrivateScopeTop;
     gPrivateScopeTop = &privScope;
 
+    savedStrict = (tc->flags & RZ_TCF_STRICT);
+    tc->flags |= RZ_TCF_STRICT;
     res = ParseClassImpl(cx, ts, tc, exprContext, nameAtom, superExpr,
                          &privScope);
+    tc->flags = (tc->flags & ~RZ_TCF_STRICT) | savedStrict;
 
     gPrivateScopeTop = privScope.parent;
     PrivFreeScope(cx, &privScope);
@@ -3588,6 +3619,74 @@ js_BuildNewTargetExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
  * statements' trees.  If called from block-parsing code, the caller must
  * match { before and } after.
  */
+/* Prepend a runtime new.target guard to a class constructor (requireNew=JS_TRUE)
+   or a non-constructible shorthand/class method (requireNew=JS_FALSE). */
+JSBool
+js_PrependNewTargetGuard(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                         JSParseNode *fnNode, JSBool requireNew)
+{
+    JSParseNode *body, *bodyList, *ntExpr, *cond;
+    JSParseNode *typeErrNode, *msgNode, *newNode, *throwStmt, *ifNode;
+    JSAtom *typeErrAtom, *msgAtom;
+    const char *msg;
+
+    if (!fnNode || !fnNode->pn_body)
+        return JS_TRUE;
+    body = fnNode->pn_body;
+    bodyList = (body->pn_arity == PN_NAME) ? body->pn_expr : body;
+    if (!bodyList || bodyList->pn_arity != PN_LIST)
+        return JS_TRUE;
+
+    ntExpr = js_BuildNewTargetExpr(cx, ts, tc);
+    if (!ntExpr)
+        return JS_FALSE;
+
+    if (requireNew) {
+        cond = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!cond)
+            return JS_FALSE;
+        cond->pn_type = TOK_UNARYOP;
+        cond->pn_op = JSOP_NOT;
+        cond->pn_kid = ntExpr;
+    } else {
+        cond = ntExpr;
+    }
+
+    typeErrAtom = js_Atomize(cx, "TypeError", 9, 0);
+    msg = requireNew
+          ? "Class constructor cannot be invoked without 'new'"
+          : "Method is not a constructor";
+    msgAtom = js_Atomize(cx, msg, strlen(msg), 0);
+    if (!typeErrAtom || !msgAtom)
+        return JS_FALSE;
+
+    typeErrNode = ClassNameNode(cx, ts, tc, typeErrAtom, JSOP_NAME);
+    msgNode = MakeStringNode(cx, ts, tc, msgAtom);
+    newNode = NewParseNode(cx, ts, PN_LIST, tc);
+    throwStmt = NewParseNode(cx, ts, PN_UNARY, tc);
+    ifNode = NewParseNode(cx, ts, PN_TERNARY, tc);
+    if (!typeErrNode || !msgNode || !newNode || !throwStmt || !ifNode)
+        return JS_FALSE;
+
+    newNode->pn_type = TOK_NEW;
+    newNode->pn_op = JSOP_NEW;
+    PN_INIT_LIST_1(newNode, typeErrNode);
+    PN_APPEND(newNode, msgNode);
+
+    throwStmt->pn_type = TOK_THROW;
+    throwStmt->pn_op = JSOP_THROW;
+    throwStmt->pn_kid = newNode;
+
+    ifNode->pn_type = TOK_IF;
+    ifNode->pn_op = JSOP_NOP;
+    ifNode->pn_kid1 = cond;
+    ifNode->pn_kid2 = throwStmt;
+    ifNode->pn_kid3 = NULL;
+
+    ClassSpliceList(bodyList, NULL, ifNode, ifNode, 1);
+    return JS_TRUE;
+}
+
 /* RetroZilla (card 042): for (x of iterable) desugared to a while loop over
    the @@iterator protocol (well-known string key "@@iterator"), with an
    array-like (length/index) fallback:

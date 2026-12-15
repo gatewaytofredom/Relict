@@ -1471,8 +1471,14 @@ retry:
         jsint radix;
         const jschar *endptr;
         jsdouble dval;
+        JSBool allowSep;
+        JSBool sawSep;
+        JSBool sawDigit;
 
         radix = 10;
+        allowSep = JS_TRUE;
+        sawSep = JS_FALSE;
+        sawDigit = JS_FALSE;
         INIT_TOKENBUF();
 
         if (c == '0') {
@@ -1490,15 +1496,50 @@ retry:
                 c = GetChar(ts);
             } else if (JS7_ISDEC(c)) {
                 radix = 8;
+                allowSep = JS_FALSE;
+                sawDigit = JS_TRUE;
+            } else if (c == '_') {
+                /* Leading zero cannot be followed by a numeric separator. */
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                goto error;
+            } else {
+                sawDigit = JS_TRUE;
             }
         }
 
-        while (JS7_ISHEX(c)) {
+        while (JS7_ISHEX(c) || c == '_') {
+            if (c == '_') {
+                if (!allowSep || !sawDigit || sawSep) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_SYNTAX_ERROR);
+                    goto error;
+                }
+                sawSep = JS_TRUE;
+                c = GetChar(ts);
+                continue;
+            }
             if (radix < 16) {
-                if (JS7_ISLET(c))
+                if (JS7_ISLET(c)) {
+                    if (sawSep) {
+                        js_ReportCompileErrorNumber(cx, ts,
+                                                    JSREPORT_TS | JSREPORT_ERROR,
+                                                    JSMSG_SYNTAX_ERROR);
+                        goto error;
+                    }
                     break;
-                if (radix == 2 && c > '1')
+                }
+                if (radix == 2 && c > '1') {
+                    if (sawSep) {
+                        js_ReportCompileErrorNumber(cx, ts,
+                                                    JSREPORT_TS | JSREPORT_ERROR,
+                                                    JSMSG_SYNTAX_ERROR);
+                        goto error;
+                    }
                     break;
+                }
 
                 /*
                  * We permit 08 and 09 as decimal numbers, which makes our
@@ -1506,6 +1547,12 @@ retry:
                  * not always be so permissive, so we warn about it.
                  */
                 if (radix == 8 && c >= '8') {
+                    if (sawSep) {
+                        js_ReportCompileErrorNumber(cx, ts,
+                                                    JSREPORT_TS | JSREPORT_ERROR,
+                                                    JSMSG_SYNTAX_ERROR);
+                        goto error;
+                    }
                     if (!js_ReportCompileErrorNumber(cx, ts,
                                                      JSREPORT_TS |
                                                      JSREPORT_WARNING,
@@ -1516,16 +1563,46 @@ retry:
                     radix = 10;
                 }
             }
+            sawSep = JS_FALSE;
+            sawDigit = JS_TRUE;
             ADD_TO_TOKENBUF(c);
             c = GetChar(ts);
+        }
+        if (sawSep) {
+            js_ReportCompileErrorNumber(cx, ts,
+                                        JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            goto error;
         }
 
         if (radix == 10 && (c == '.' || JS_TOLOWER(c) == 'e')) {
             if (c == '.') {
-                do {
-                    ADD_TO_TOKENBUF(c);
+                ADD_TO_TOKENBUF(c);
+                c = GetChar(ts);
+                sawSep = JS_FALSE;
+                sawDigit = JS_FALSE;
+                while (JS7_ISDEC(c) || c == '_') {
+                    if (c == '_') {
+                        if (!sawDigit || sawSep) {
+                            js_ReportCompileErrorNumber(cx, ts,
+                                                        JSREPORT_TS | JSREPORT_ERROR,
+                                                        JSMSG_SYNTAX_ERROR);
+                            goto error;
+                        }
+                        sawSep = JS_TRUE;
+                    } else {
+                        sawSep = JS_FALSE;
+                        sawDigit = JS_TRUE;
+                        ADD_TO_TOKENBUF(c);
+                    }
                     c = GetChar(ts);
-                } while (JS7_ISDEC(c));
+                }
+                if (sawSep) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_SYNTAX_ERROR);
+                    goto error;
+                }
             }
             if (JS_TOLOWER(c) == 'e') {
                 ADD_TO_TOKENBUF(c);
@@ -1540,10 +1617,28 @@ retry:
                                                 JSMSG_MISSING_EXPONENT);
                     goto error;
                 }
-                do {
-                    ADD_TO_TOKENBUF(c);
+                sawSep = JS_FALSE;
+                while (JS7_ISDEC(c) || c == '_') {
+                    if (c == '_') {
+                        if (sawSep) {
+                            js_ReportCompileErrorNumber(cx, ts,
+                                                        JSREPORT_TS | JSREPORT_ERROR,
+                                                        JSMSG_SYNTAX_ERROR);
+                            goto error;
+                        }
+                        sawSep = JS_TRUE;
+                    } else {
+                        sawSep = JS_FALSE;
+                        ADD_TO_TOKENBUF(c);
+                    }
                     c = GetChar(ts);
-                } while (JS7_ISDEC(c));
+                }
+                if (sawSep) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_SYNTAX_ERROR);
+                    goto error;
+                }
             }
         }
 
