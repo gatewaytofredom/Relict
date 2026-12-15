@@ -967,7 +967,7 @@ PRBool CSSParserImpl::GetNonCloseParenToken(nsresult& aErrorCode, PRBool aSkipWS
 }
 
 static PRInt32
-RZCountUnclosedDelims(const nsAString& aRaw, PRUnichar aOpen, PRUnichar aClose)
+RZCountUnclosedDelims(const nsString& aRaw, PRUnichar aOpen, PRUnichar aClose)
 {
   PRInt32 depth = 0;
   PRUint32 len = aRaw.Length();
@@ -975,7 +975,7 @@ RZCountUnclosedDelims(const nsAString& aRaw, PRUnichar aOpen, PRUnichar aClose)
   PRBool escaped = PR_FALSE;
   PRUint32 i;
   for (i = 0; i < len; ++i) {
-    PRUnichar ch = aRaw[i];
+    PRUnichar ch = aRaw.CharAt(i);
     if (escaped) {
       escaped = PR_FALSE;
       continue;
@@ -3137,7 +3137,6 @@ CSSParserImpl::ClearTempData(nsCSSProperty aPropID)
     mTempData.ClearProperty(aPropID);
   }
   mTempData.AssertInitialState();
-  mDeclRawValue.Truncate();
 }
 
 void
@@ -3156,7 +3155,6 @@ CSSParserImpl::TransferTempData(nsCSSDeclaration* aDeclaration,
                        aMustCallValueAppended, aChanged);
   }
   mTempData.AssertInitialState();
-  mDeclRawValue.Truncate();
 }
 
 // Perhaps the transferring code should be in nsCSSExpandedDataBlock, in
