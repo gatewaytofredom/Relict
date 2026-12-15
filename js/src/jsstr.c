@@ -2626,6 +2626,255 @@ str_fromCodePoint(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return JS_TRUE;
 }
 
+/* RetroZilla (ES2015): String.raw(template, ...substitutions). */
+static JSBool
+str_raw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSObject *cooked, *raw;
+    jsval rawv, elemv;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+    jsuint literalSegments, i, numSubst;
+    JSString *acc, *part, *s;
+
+    if (argc == 0 || !JS_ValueToObject(cx, argv[0], &cooked) || !cooked) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NO_PROPERTIES, "template");
+        return JS_FALSE;
+    }
+    if (!JS_GetProperty(cx, cooked, "raw", &rawv))
+        return JS_FALSE;
+    if (!JS_ValueToObject(cx, rawv, &raw) || !raw) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NO_PROPERTIES, "raw");
+        return JS_FALSE;
+    }
+    acc = cx->runtime->emptyString;
+    roots[0] = OBJECT_TO_JSVAL(raw);
+    roots[1] = STRING_TO_JSVAL(acc);
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+
+    if (!js_GetLengthProperty(cx, raw, &literalSegments)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    numSubst = argc > 1 ? argc - 1 : 0;
+    for (i = 0; i < literalSegments; i++) {
+        if (!JS_GetElement(cx, raw, (jsint)i, &elemv)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        part = js_ValueToString(cx, elemv);
+        if (!part) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        acc = js_ConcatStrings(cx, JSVAL_TO_STRING(roots[1]), part);
+        if (!acc) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        roots[1] = STRING_TO_JSVAL(acc);
+        if (i + 1 == literalSegments)
+            break;
+        if (i < numSubst) {
+            s = js_ValueToString(cx, argv[i + 1]);
+            if (!s) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            acc = js_ConcatStrings(cx, JSVAL_TO_STRING(roots[1]), s);
+            if (!acc) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            roots[1] = STRING_TO_JSVAL(acc);
+        }
+    }
+    *rval = roots[1];
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return JS_TRUE;
+}
+
+static JSBool
+str_matchAll_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                  jsval *rval)
+{
+    jsid strId, reId, doneId, resDoneId, resValueId;
+    jsval strv, rev, donev, outDone, outValue, m0v;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+    JSObject *res, *reObj;
+    JSRegExp *re;
+    jsdouble lastIdx;
+    JSBool ok;
+
+    strId = ATOM_TO_JSID(js_Atomize(cx, "$str", 4, 0));
+    reId = ATOM_TO_JSID(js_Atomize(cx, "$re", 3, 0));
+    doneId = ATOM_TO_JSID(js_Atomize(cx, "$done", 5, 0));
+    resDoneId = ATOM_TO_JSID(js_Atomize(cx, "done", 4, 0));
+    resValueId = ATOM_TO_JSID(js_Atomize(cx, "value", 5, 0));
+
+    if (!OBJ_GET_PROPERTY(cx, obj, strId, &strv) ||
+        !OBJ_GET_PROPERTY(cx, obj, reId, &rev) ||
+        !OBJ_GET_PROPERTY(cx, obj, doneId, &donev)) {
+        return JS_FALSE;
+    }
+
+    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res)
+        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(res);
+    roots[1] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+
+    if (donev == JSVAL_TRUE || JSVAL_IS_PRIMITIVE(rev)) {
+        outDone = JSVAL_TRUE;
+        outValue = JSVAL_VOID;
+    } else {
+        reObj = JSVAL_TO_OBJECT(rev);
+        if (!JS_CallFunctionName(cx, reObj, "exec", 1, &strv, &roots[1])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        if (roots[1] == JSVAL_NULL) {
+            donev = JSVAL_TRUE;
+            if (!OBJ_SET_PROPERTY(cx, obj, doneId, &donev)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            outDone = JSVAL_TRUE;
+            outValue = JSVAL_VOID;
+        } else {
+            outDone = JSVAL_FALSE;
+            outValue = roots[1];
+            if (!JSVAL_IS_PRIMITIVE(roots[1]) &&
+                JS_GetElement(cx, JSVAL_TO_OBJECT(roots[1]), 0, &m0v) &&
+                JSVAL_IS_STRING(m0v) &&
+                JSSTRING_LENGTH(JSVAL_TO_STRING(m0v)) == 0) {
+                if (js_GetLastIndex(cx, reObj, &lastIdx)) {
+                    jsuint step = 1;
+                    re = (JSRegExp *)JS_GetPrivate(cx, reObj);
+                    if (re && (re->flags & JSREG_UNICODE) &&
+                        JSVAL_IS_STRING(strv)) {
+                        JSString *s = JSVAL_TO_STRING(strv);
+                        size_t idx = (size_t)lastIdx;
+                        size_t slen = JSSTRING_LENGTH(s);
+                        if (idx + 1 < slen) {
+                            const jschar *ch = JSSTRING_CHARS(s);
+                            if (ch[idx] >= 0xD800 && ch[idx] <= 0xDBFF &&
+                                ch[idx + 1] >= 0xDC00 && ch[idx + 1] <= 0xDFFF) {
+                                step = 2;
+                            }
+                        }
+                    }
+                    js_SetLastIndex(cx, reObj, lastIdx + (jsdouble)step);
+                }
+            }
+        }
+    }
+
+    ok = OBJ_DEFINE_PROPERTY(cx, res, resDoneId, outDone, NULL, NULL, 0, NULL) &&
+         OBJ_DEFINE_PROPERTY(cx, res, resValueId, outValue, NULL, NULL, 0, NULL);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    if (!ok)
+        return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(res);
+    return JS_TRUE;
+}
+
+static JSBool
+str_matchAll_self(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                  jsval *rval)
+{
+    *rval = OBJECT_TO_JSVAL(obj);
+    return JS_TRUE;
+}
+
+/* RetroZilla (ES2020): String.prototype.matchAll(regexp). */
+static JSBool
+str_matchAll(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSString *str, *pat;
+    JSObject *matcher, *reobj, *it;
+    JSRegExp *re;
+    JSFunction *selfFn;
+    jsdouble lastIdx;
+    JSTempValueRooter tvr;
+    jsid strId, reId, doneId, iterId;
+    jsval selfv;
+
+    str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
+    if (!str)
+        return JS_FALSE;
+    argv[-1] = STRING_TO_JSVAL(str);
+
+    if (argc > 0 && JSVAL_IS_REGEXP(cx, argv[0])) {
+        reobj = JSVAL_TO_OBJECT(argv[0]);
+        re = (JSRegExp *)JS_GetPrivate(cx, reobj);
+        if (!re || !(re->flags & JSREG_GLOB)) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_INCOMPATIBLE_PROTO,
+                                 "String", "matchAll", "non-global RegExp");
+            return JS_FALSE;
+        }
+        matcher = js_CloneRegExpObject(cx, reobj, NULL);
+        if (!matcher)
+            return JS_FALSE;
+        if (!js_GetLastIndex(cx, reobj, &lastIdx))
+            return JS_FALSE;
+        if (lastIdx < 0)
+            lastIdx = 0;
+        if (!js_SetLastIndex(cx, matcher, lastIdx))
+            return JS_FALSE;
+    } else {
+        if (argc > 0 && !JSVAL_IS_VOID(argv[0]))
+            pat = js_ValueToString(cx, argv[0]);
+        else
+            pat = cx->runtime->emptyString;
+        if (!pat)
+            return JS_FALSE;
+        matcher = js_NewRegExpObject(cx, NULL, JSSTRING_CHARS(pat),
+                                     JSSTRING_LENGTH(pat), JSREG_GLOB);
+        if (!matcher)
+            return JS_FALSE;
+    }
+
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, OBJECT_TO_JSVAL(matcher), &tvr);
+    it = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!it) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    strId = ATOM_TO_JSID(js_Atomize(cx, "$str", 4, 0));
+    reId = ATOM_TO_JSID(js_Atomize(cx, "$re", 3, 0));
+    doneId = ATOM_TO_JSID(js_Atomize(cx, "$done", 5, 0));
+    iterId = ATOM_TO_JSID(js_Atomize(cx, "@@iterator", 10, 0));
+    if (!OBJ_DEFINE_PROPERTY(cx, it, strId, STRING_TO_JSVAL(str),
+                             NULL, NULL, 0, NULL) ||
+        !OBJ_DEFINE_PROPERTY(cx, it, reId, OBJECT_TO_JSVAL(matcher),
+                             NULL, NULL, 0, NULL) ||
+        !OBJ_DEFINE_PROPERTY(cx, it, doneId, JSVAL_FALSE,
+                             NULL, NULL, 0, NULL) ||
+        !JS_DefineFunction(cx, it, "next", str_matchAll_next, 0, 0)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    selfFn = JS_DefineFunction(cx, it, "self", str_matchAll_self, 0, 0);
+    if (!selfFn) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    selfv = OBJECT_TO_JSVAL(JS_GetFunctionObject(selfFn));
+    if (!OBJ_DEFINE_PROPERTY(cx, it, iterId, selfv, NULL, NULL, 0, NULL)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = OBJECT_TO_JSVAL(it);
+    return JS_TRUE;
+}
+
 static JSBool
 str_replaceAll(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                jsval *rval)
@@ -2634,6 +2883,17 @@ str_replaceAll(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     const jschar *chars, *schars, *rchars;
     jsint len, slen, rlen, i, j, count, outlen, out;
     jschar *buf;
+
+    if (argc > 0 && JSVAL_IS_REGEXP(cx, argv[0])) {
+        JSRegExp *re = (JSRegExp *)JS_GetPrivate(cx, JSVAL_TO_OBJECT(argv[0]));
+        if (!re || !(re->flags & JSREG_GLOB)) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_INCOMPATIBLE_PROTO,
+                                 "String", "replaceAll", "non-global RegExp");
+            return JS_FALSE;
+        }
+        return str_replace(cx, obj, argc, argv, rval);
+    }
 
     str = js_ValueToString(cx, OBJECT_TO_JSVAL(obj));
     if (!str)
@@ -2763,6 +3023,8 @@ static JSFunctionSpec string_methods[] = {
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"replaceAll",          str_replaceAll,         2,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
+    {"matchAll",            str_matchAll,           1,JSFUN_GENERIC_NATIVE|
+                                                      JSFUN_THISP_PRIMITIVE,0},
     {"toUpperCase",         str_toUpperCase,        0,JSFUN_GENERIC_NATIVE|
                                                       JSFUN_THISP_PRIMITIVE,0},
     {"charAt",              str_charAt,             1,JSFUN_GENERIC_NATIVE|
@@ -2873,8 +3135,9 @@ str_fromCharCode(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
 static JSFunctionSpec string_static_methods[] = {
     {"fromCharCode",    str_fromCharCode,       1,0,0},
-    /* RetroZilla (ES2015): fromCodePoint */
+    /* RetroZilla (ES2015): fromCodePoint, raw */
     {"fromCodePoint",   str_fromCodePoint,      1,0,0},
+    {"raw",             str_raw,                1,0,0},
     {0,0,0,0,0}
 };
 

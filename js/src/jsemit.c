@@ -3538,6 +3538,166 @@ GettableNoteForNextOp(JSCodeGenerator *cg)
 }
 #endif
 
+static JSBool
+IsStringNodeList(JSParseNode *list)
+{
+    JSParseNode *p;
+
+    for (p = list->pn_head; p; p = p->pn_next) {
+        if (p->pn_arity != PN_NULLARY || p->pn_type != TOK_STRING ||
+            p->pn_op != JSOP_STRING || !p->pn_atom) {
+            return JS_FALSE;
+        }
+    }
+    return JS_TRUE;
+}
+
+static JSBool
+IsTaggedTemplateSiteIIFE(JSParseNode *pn, JSParseNode **cookedOut,
+                           JSParseNode **rawOut)
+{
+    JSParseNode *fn, *body, *s1, *s2, *assign, *lhs, *rhs, *cooked, *raw;
+    JSString *propStr;
+    const jschar *chars;
+
+    if (pn->pn_type != TOK_LP || pn->pn_op != JSOP_CALL || pn->pn_count != 3)
+        return JS_FALSE;
+    fn = pn->pn_head;
+    if (!fn || fn->pn_arity != PN_FUNC || fn->pn_type != TOK_FUNCTION ||
+        fn->pn_op != JSOP_ANONFUNOBJ) {
+        return JS_FALSE;
+    }
+    body = fn->pn_body;
+    if (!body || body->pn_arity != PN_LIST || body->pn_type != TOK_LC ||
+        body->pn_count != 2) {
+        return JS_FALSE;
+    }
+    s1 = body->pn_head;
+    s2 = s1 ? s1->pn_next : NULL;
+    if (!s1 || s1->pn_arity != PN_UNARY || s1->pn_type != TOK_SEMI)
+        return JS_FALSE;
+    assign = s1->pn_kid;
+    if (!assign || assign->pn_arity != PN_BINARY || assign->pn_type != TOK_ASSIGN)
+        return JS_FALSE;
+    lhs = assign->pn_left;
+    rhs = assign->pn_right;
+    if (!lhs || lhs->pn_arity != PN_NAME || lhs->pn_type != TOK_DOT ||
+        lhs->pn_op != JSOP_SETPROP || !lhs->pn_atom) {
+        return JS_FALSE;
+    }
+    propStr = ATOM_TO_STRING(lhs->pn_atom);
+    if (JSSTRING_LENGTH(propStr) != 3)
+        return JS_FALSE;
+    chars = JSSTRING_CHARS(propStr);
+    if (chars[0] != 'r' || chars[1] != 'a' || chars[2] != 'w')
+        return JS_FALSE;
+    if (!lhs->pn_expr || lhs->pn_expr->pn_arity != PN_NAME ||
+        lhs->pn_expr->pn_type != TOK_NAME || lhs->pn_expr->pn_op != JSOP_GETARG ||
+        lhs->pn_expr->pn_slot != 0) {
+        return JS_FALSE;
+    }
+    if (!rhs || rhs->pn_arity != PN_NAME || rhs->pn_type != TOK_NAME ||
+        rhs->pn_op != JSOP_GETARG || rhs->pn_slot != 1) {
+        return JS_FALSE;
+    }
+    if (!s2 || s2->pn_arity != PN_UNARY || s2->pn_type != TOK_RETURN ||
+        s2->pn_op != JSOP_RETURN || !s2->pn_kid ||
+        s2->pn_kid->pn_arity != PN_NAME || s2->pn_kid->pn_type != TOK_NAME ||
+        s2->pn_kid->pn_op != JSOP_GETARG || s2->pn_kid->pn_slot != 0) {
+        return JS_FALSE;
+    }
+    cooked = fn->pn_next;
+    raw = cooked ? cooked->pn_next : NULL;
+    if (!cooked || cooked->pn_arity != PN_LIST || cooked->pn_type != TOK_RB ||
+        cooked->pn_op != JSOP_NEWINIT || cooked->pn_count < 1) {
+        return JS_FALSE;
+    }
+    if (!raw || raw->pn_arity != PN_LIST || raw->pn_type != TOK_RB ||
+        raw->pn_op != JSOP_NEWINIT || raw->pn_count != cooked->pn_count) {
+        return JS_FALSE;
+    }
+    if (!IsStringNodeList(cooked) || !IsStringNodeList(raw))
+        return JS_FALSE;
+    *cookedOut = cooked;
+    *rawOut = raw;
+    return JS_TRUE;
+}
+
+static void
+FreezeTemplateArray(JSObject *obj)
+{
+    if (OBJ_IS_NATIVE(obj)) {
+        JSScope *scope = OBJ_SCOPE(obj);
+        JSScopeProperty *sprop;
+        for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent)
+            sprop->attrs |= (JSPROP_READONLY | JSPROP_PERMANENT);
+    }
+}
+
+static JSBool
+EmitTaggedTemplateSite(JSContext *cx, JSCodeGenerator *cg,
+                       JSParseNode *cooked, JSParseNode *raw)
+{
+    JSObject *cookedObj, *rawObj;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+    JSParseNode *cn, *rn;
+    jsint i;
+    jsval cval, rval;
+    JSAtom *rawAtom, *objAtom;
+    JSAtomListElement *ale;
+
+    cookedObj = JS_NewArrayObject(cx, 0, NULL);
+    if (!cookedObj)
+        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(cookedObj);
+    roots[1] = JSVAL_NULL;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+
+    rawObj = JS_NewArrayObject(cx, 0, NULL);
+    if (!rawObj) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    roots[1] = OBJECT_TO_JSVAL(rawObj);
+
+    i = 0;
+    cn = cooked->pn_head;
+    rn = raw->pn_head;
+    while (cn && rn) {
+        cval = ATOM_KEY(cn->pn_atom);
+        rval = ATOM_KEY(rn->pn_atom);
+        if (!JS_SetElement(cx, cookedObj, i, &cval) ||
+            !JS_SetElement(cx, rawObj, i, &rval)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        i++;
+        cn = cn->pn_next;
+        rn = rn->pn_next;
+    }
+
+    rawAtom = js_Atomize(cx, "raw", 3, 0);
+    if (!rawAtom ||
+        !OBJ_DEFINE_PROPERTY(cx, cookedObj, ATOM_TO_JSID(rawAtom),
+                             OBJECT_TO_JSVAL(rawObj), NULL, NULL,
+                             JSPROP_READONLY | JSPROP_PERMANENT, NULL)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    FreezeTemplateArray(rawObj);
+    FreezeTemplateArray(cookedObj);
+
+    objAtom = js_AtomizeObject(cx, cookedObj, 0);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    if (!objAtom)
+        return JS_FALSE;
+    ale = js_IndexAtom(cx, objAtom, &cg->atomList);
+    if (!ale)
+        return JS_FALSE;
+    return EmitAtomIndexOp(cx, JSOP_OBJECT, ALE_INDEX(ale), cg);
+}
+
 JSBool
 js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 {
@@ -5521,6 +5681,14 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
       case TOK_LP:
       {
         uintN oldflags;
+        JSParseNode *tmplCooked, *tmplRaw;
+
+        if (pn->pn_type == TOK_LP &&
+            IsTaggedTemplateSiteIIFE(pn, &tmplCooked, &tmplRaw)) {
+            if (!EmitTaggedTemplateSite(cx, cg, tmplCooked, tmplRaw))
+                return JS_FALSE;
+            break;
+        }
 
         /*
          * Emit function call or operator new (constructor call) code.
