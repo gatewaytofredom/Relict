@@ -328,8 +328,10 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     }
 
     /* keep the loop variable's declaration */
-    if (isDecl)
+    if (isDecl) {
+        lhs->pn_extra |= PNX_FORINVAR;
         PN_APPEND(block, lhs);
+    }
 
     /* lhs assignment targets (cloned per branch: no node sharing) */
     if (isDecl)

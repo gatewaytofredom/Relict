@@ -2832,25 +2832,36 @@ RenameNameRefs(JSParseNode *pn, JSAtom *from, JSAtom *to)
  * no extra opcodes.
  */
 static JSBool
-ForLetPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
-                         JSParseNode *forPn)
+ForLetBodyPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                              JSParseNode *decl, JSParseNode **bodyp)
 {
-    JSParseNode *decl, *item, *nameNode, *inner, *letHead, *varList;
+    JSParseNode *inner, *letHead, *varList;
     JSParseNode *lhs, *rhs;
     JSStmtInfo innerStmt;
     BindData data;
+    JSObject *outerBlock;
+    JSScopeProperty *sprop;
     JSAtom *origAtom, *freshAtom;
     static jsint rzLetCounter = 0;
     char nbuf[32];
+    JSBool any;
 
-    decl = forPn->pn_left->pn_kid1;    /* TOK_LET declaration list */
     if (!decl || decl->pn_type != TOK_LET)
-        return JS_TRUE;                 /* not a simple let head: leave as-is */
-    for (item = decl->pn_head; item; item = item->pn_next) {
-        nameNode = (item->pn_type == TOK_ASSIGN) ? item->pn_left : item;
-        if (nameNode->pn_type != TOK_NAME)
-            return JS_TRUE;             /* destructuring head: leave as-is */
+        return JS_TRUE;
+
+    outerBlock = tc->blockChain;
+    if (!outerBlock)
+        return JS_TRUE;
+
+    any = JS_FALSE;
+    for (sprop = OBJ_SCOPE(outerBlock)->lastProp; sprop; sprop = sprop->parent) {
+        if (JSID_IS_ATOM(sprop->id)) {
+            any = JS_TRUE;
+            break;
+        }
     }
+    if (!any)
+        return JS_TRUE;
 
     /* Open the per-iteration inner lexical scope. */
     inner = PushLexicalScope(cx, ts, tc, &innerStmt);
@@ -2872,9 +2883,10 @@ ForLetPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     varList->pn_op = JSOP_NOP;
     PN_INIT_LIST(varList);
 
-    for (item = decl->pn_head; item; item = item->pn_next) {
-        nameNode = (item->pn_type == TOK_ASSIGN) ? item->pn_left : item;
-        origAtom = nameNode->pn_atom;
+    for (sprop = OBJ_SCOPE(outerBlock)->lastProp; sprop; sprop = sprop->parent) {
+        if (!JSID_IS_ATOM(sprop->id))
+            continue;
+        origAtom = JSID_TO_ATOM(sprop->id);
 
         JS_snprintf(nbuf, sizeof nbuf, "$rzlt$%d", (int)++rzLetCounter);
         freshAtom = js_Atomize(cx, nbuf, strlen(nbuf), 0);
@@ -2884,7 +2896,7 @@ ForLetPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             return JS_FALSE;
 
         /* In a let declaration list the initializer rides in pn_expr of
-           the TOK_NAME node (a TOK_ASSIGN item would mean destructuring). */
+           the TOK_NAME node. */
         rhs = NewParseNode(cx, ts, PN_NAME, tc);
         lhs = NewParseNode(cx, ts, PN_NAME, tc);
         if (!lhs || !rhs)
@@ -2907,7 +2919,7 @@ ForLetPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         PN_APPEND(varList, lhs);
 
         /* Body references to the loop variable now see the fresh binding. */
-        RenameNameRefs(forPn->pn_right, origAtom, freshAtom);
+        RenameNameRefs(*bodyp, origAtom, freshAtom);
     }
     varList->pn_extra = PNX_POPVAR;
 
@@ -2918,11 +2930,11 @@ ForLetPerIterationDesugar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     letHead->pn_type = TOK_LET;
     letHead->pn_op = JSOP_NOP;
     letHead->pn_left = varList;
-    letHead->pn_right = forPn->pn_right;
+    letHead->pn_right = *bodyp;
     js_PopStatement(tc);
 
     inner->pn_expr = letHead;
-    forPn->pn_right = inner;
+    *bodyp = inner;
     return JS_TRUE;
 }
 #endif /* JS_HAS_BLOCK_SCOPE */
@@ -3695,6 +3707,25 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
             tc->flags |= TCF_IN_FOR_INIT;
             if (tt == TOK_VAR) {
                 (void) js_GetToken(cx, ts);
+#if JS_HAS_BLOCK_SCOPE
+                /*
+                 * Treat for (const ...) identically to for (let ...) so loop
+                 * bindings live in the loop's lexical scope rather than being
+                 * defined as JSPROP_READONLY varobj properties (which leave
+                 * for-of bindings undefined and fail for-in validation).
+                 */
+                if (CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST) {
+                    CURRENT_TOKEN(ts).type = TOK_LET;
+                    CURRENT_TOKEN(ts).t_op = JSOP_NOP;
+                    tt = TOK_LET;
+                    pnlet = PushLexicalScope(cx, ts, tc, &blockInfo);
+                    if (!pnlet)
+                        return NULL;
+                    /* RetroZilla (card 198): no lazy bodies under for-let. */
+                    tc->flags |= RZ_TCF_IN_FOR_LET;
+                    pn1 = Variables(cx, ts, tc);
+                } else
+#endif
                 pn1 = Variables(cx, ts, tc);
 #if JS_HAS_BLOCK_SCOPE
             } else if (tt == TOK_LET) {
@@ -3735,6 +3766,26 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                     /* Balance the PushLexicalScope for 'for (let ... of ...)':
                        a leaked JSStmtInfo stays on tc->topStmt after this
                        stack frame dies and later js_PopStatement calls crash. */
+                    if (pn2->pn_arity == PN_LIST) {
+                        JSParseNode *whilePn = PN_LAST(pn2);
+                        if (whilePn && whilePn->pn_type == TOK_WHILE &&
+                            whilePn->pn_right &&
+                            whilePn->pn_right->pn_arity == PN_LIST &&
+                            whilePn->pn_right->pn_count == 2) {
+                            JSParseNode *ifPn = whilePn->pn_right->pn_head;
+                            JSParseNode *ofBody = ifPn->pn_next;
+                            if (TreeHasInnerFunction(ofBody)) {
+                                tc->flags |= TCF_HAS_INNER_CLOSURE;
+                                if (!ForLetBodyPerIterationDesugar(cx, ts, tc,
+                                                                   pn1, &ofBody)) {
+                                    return NULL;
+                                }
+                                ifPn->pn_next = ofBody;
+                                ofBody->pn_next = NULL;
+                                whilePn->pn_right->pn_tail = &ofBody->pn_next;
+                            }
+                        }
+                    }
                     js_PopStatement(tc);
                     pnlet->pn_expr = pn2;
                     pn2 = pnlet;
@@ -3903,17 +3954,23 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 
 #if JS_HAS_BLOCK_SCOPE
         if (pnlet && pn->pn_left &&
-            pn->pn_left->pn_type == TOK_RESERVED &&
+            (pn->pn_left->pn_type == TOK_RESERVED ||
+             pn->pn_left->pn_type == TOK_IN) &&
             TreeHasInnerFunction(pn)) {
+            JSParseNode *forDecl = (pn->pn_left->pn_type == TOK_IN)
+                                   ? pn->pn_left->pn_left
+                                   : pn->pn_left->pn_kid1;
             /*
-             * RetroZilla (card 197): capturing C-style for-let loop.  Give
-             * each iteration a fresh binding for the loop variables so
+             * RetroZilla (card 197): capturing C-style for-let / for-in loop.
+             * Give each iteration a fresh binding for the loop variables so
              * closures created in the body capture per-iteration values.
              * Non-capturing loops fall through and emit no extra opcodes.
              */
             tc->flags |= TCF_HAS_INNER_CLOSURE;
-            if (!ForLetPerIterationDesugar(cx, ts, tc, pn))
+            if (!ForLetBodyPerIterationDesugar(cx, ts, tc, forDecl,
+                                               &pn->pn_right)) {
                 return NULL;
+            }
         }
         if (pnlet) {
             js_PopStatement(tc);
