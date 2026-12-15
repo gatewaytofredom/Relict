@@ -5666,19 +5666,26 @@ RelExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
      */
     tc->flags &= ~TCF_IN_FOR_INIT;
 
-    if (inForInitFlag == 0 && js_PeekToken(cx, ts) == TOK_PRIVATE_NAME) {
-        JSAtom *privAtom;
-        JSParseNode *rhs;
+    if (inForInitFlag == 0) {
+        JSTokenType ptt;
 
-        js_GetToken(cx, ts);
-        privAtom = CURRENT_TOKEN(ts).t_atom;
-        MUST_MATCH_TOKEN(TOK_IN, JSMSG_SYNTAX_ERROR);
-        rhs = ShiftExpr(cx, ts, tc);
-        if (!rhs)
-            return NULL;
-        pn = ParsePrivateIn(cx, ts, tc, privAtom, rhs);
-        tc->flags |= inForInitFlag;
-        return pn;
+        ts->flags |= TSF_OPERAND;
+        ptt = js_PeekToken(cx, ts);
+        ts->flags &= ~TSF_OPERAND;
+        if (ptt == TOK_PRIVATE_NAME) {
+            JSAtom *privAtom;
+            JSParseNode *rhs;
+
+            js_GetToken(cx, ts);
+            privAtom = CURRENT_TOKEN(ts).t_atom;
+            MUST_MATCH_TOKEN(TOK_IN, JSMSG_SYNTAX_ERROR);
+            rhs = ShiftExpr(cx, ts, tc);
+            if (!rhs)
+                return NULL;
+            pn = ParsePrivateIn(cx, ts, tc, privAtom, rhs);
+            tc->flags |= inForInitFlag;
+            return pn;
+        }
     }
 
     pn = ShiftExpr(cx, ts, tc);
@@ -5758,6 +5765,7 @@ SetLvalKid(JSContext *cx, JSTokenStream *ts, JSParseNode *pn, JSParseNode *kid,
         kid = kid->pn_kid;
     if (kid->pn_type != TOK_NAME &&
         kid->pn_type != TOK_DOT &&
+        kid->pn_type != TOK_PRIVATE_NAME &&
 #if JS_HAS_LVALUE_RETURN
         (kid->pn_type != TOK_LP || kid->pn_op != JSOP_CALL) &&
 #endif
