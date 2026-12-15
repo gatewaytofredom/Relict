@@ -67,6 +67,18 @@
 #include "nsNetCID.h"
 #include "nsContentUtils.h"
 #include "nsPIDOMWindow.h"
+#include "nsIParser.h"
+#include "nsParserCIID.h"
+#include "nsIFragmentContentSink.h"
+#include "nsIContentSink.h"
+#include "nsIDOMDocumentFragment.h"
+#include "nsIDOMElement.h"
+#include "nsIDOMHTMLDocument.h"
+#include "nsIDOMHTMLElement.h"
+#include "nsIDOMNodeList.h"
+#include "nsIScriptLoader.h"
+#include "nsICSSLoader.h"
+#include "nsHTMLParts.h"
 
 static NS_DEFINE_IID(kEventQueueServiceCID, NS_EVENTQUEUESERVICE_CID);
 
@@ -74,6 +86,7 @@ static const char* kLoadAsData = "loadAsData";
 
 static NS_DEFINE_CID(kIDOMDOMImplementationCID, NS_DOM_IMPLEMENTATION_CID);
 static NS_DEFINE_CID(kCharsetConverterManagerCID, NS_ICHARSETCONVERTERMANAGER_CID);
+static NS_DEFINE_CID(kCParserCID, NS_PARSER_CID);
 
 /////////////////////////////////////////////
 //
@@ -411,13 +424,203 @@ ConvertWStringToStream(const PRUnichar* aStr,
   return NS_OK;
 }
 
+static nsresult
+GetParserContext(nsIWeakReference* aOwner,
+                 nsIURI* aMemberBaseURI,
+                 nsIPrincipal** aPrincipal,
+                 nsIURI** aBaseURI,
+                 nsIDOMDocument** aContextDoc)
+{
+  nsresult rv;
+  nsCOMPtr<nsIPrincipal> principal;
+  nsCOMPtr<nsIScriptSecurityManager> secMan =
+    do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID, &rv);
+  if (NS_SUCCEEDED(rv)) {
+    secMan->GetSubjectPrincipal(getter_AddRefs(principal));
+  }
+
+  nsCOMPtr<nsIURI> baseURI;
+  nsCOMPtr<nsIDOMDocument> contextDoc;
+  if (aOwner) {
+    nsCOMPtr<nsPIDOMWindow> win = do_QueryReferent(aOwner);
+    NS_ENSURE_STATE(win);
+    nsPIDOMWindow* outer = win->GetOuterWindow();
+    NS_ENSURE_STATE(outer && outer->GetCurrentInnerWindow() == win);
+    nsCOMPtr<nsIDOMWindow> window = do_QueryInterface(win);
+    if (window) {
+      window->GetDocument(getter_AddRefs(contextDoc));
+    }
+  } else {
+    nsCOMPtr<nsIXPCNativeCallContext> cc;
+    nsCOMPtr<nsIXPConnect> xpc(do_GetService(nsIXPConnect::GetCID(), &rv));
+    if (NS_SUCCEEDED(rv)) {
+      rv = xpc->GetCurrentNativeCallContext(getter_AddRefs(cc));
+    }
+
+    if (NS_SUCCEEDED(rv) && cc) {
+      JSContext* cx;
+      rv = cc->GetJSContext(&cx);
+      if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
+
+      nsIScriptContext *scriptContext = GetScriptContextFromJSContext(cx);
+      if (scriptContext) {
+        nsCOMPtr<nsIDOMWindow> window =
+          do_QueryInterface(scriptContext->GetGlobalObject());
+
+        if (window) {
+          window->GetDocument(getter_AddRefs(contextDoc));
+        }
+      }
+    }
+  }
+
+  nsCOMPtr<nsIDocument> doc = do_QueryInterface(contextDoc);
+  if (doc) {
+    baseURI = doc->GetBaseURI();
+  }
+
+  if (!baseURI) {
+    if (!aMemberBaseURI) {
+      rv = NS_NewURI(getter_AddRefs(baseURI), "about:blank");
+      if (NS_FAILED(rv)) return rv;
+    } else {
+      baseURI = aMemberBaseURI;
+    }
+  }
+
+  principal.swap(*aPrincipal);
+  baseURI.swap(*aBaseURI);
+  contextDoc.swap(*aContextDoc);
+  return NS_OK;
+}
+
+static nsresult
+ParseHTMLFromString(const PRUnichar *aStr,
+                    nsIWeakReference *aOwner,
+                    nsIURI *aMemberBaseURI,
+                    nsIDOMDocument **aResult)
+{
+  nsCOMPtr<nsIPrincipal> principal;
+  nsCOMPtr<nsIURI> baseURI;
+  nsCOMPtr<nsIDOMDocument> contextDoc;
+  nsresult rv = GetParserContext(aOwner, aMemberBaseURI,
+                                 getter_AddRefs(principal),
+                                 getter_AddRefs(baseURI),
+                                 getter_AddRefs(contextDoc));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIDocument> document;
+  rv = NS_NewHTMLDocument(getter_AddRefs(document));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIDocument> ctxDoc = do_QueryInterface(contextDoc);
+  if (ctxDoc) {
+    document->SetScriptHandlingObject(ctxDoc->GetScriptHandlingObject());
+  }
+  document->SetDocumentURI(baseURI);
+  document->SetBaseURI(baseURI);
+  if (principal) {
+    document->SetPrincipal(principal);
+  }
+
+  // Keep scripts and external stylesheets inert in parsed DOMParser documents.
+  nsIScriptLoader *loader = document->GetScriptLoader();
+  if (loader) {
+    loader->SetEnabled(PR_FALSE);
+  }
+  document->CSSLoader()->SetEnabled(PR_FALSE);
+
+  nsCOMPtr<nsIDOMDocument> domDoc = do_QueryInterface(document, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIParser> parser = do_CreateInstance(kCParserCID, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIFragmentContentSink> sink;
+  rv = NS_NewHTMLFragmentContentSink2(getter_AddRefs(sink));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  sink->SetTargetDocument(document);
+  nsCOMPtr<nsIContentSink> contentSink = do_QueryInterface(sink, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  parser->SetContentSink(contentSink);
+  rv = parser->Parse(nsDependentString(aStr),
+                     nsnull,
+                     NS_LITERAL_CSTRING("text/html"),
+                     PR_FALSE,
+                     PR_TRUE,
+                     eDTDMode_autodetect);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIDOMDocumentFragment> frag;
+  rv = sink->GetFragment(getter_AddRefs(frag));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIDOMElement> htmlElem;
+  rv = domDoc->CreateElement(NS_LITERAL_STRING("html"),
+                             getter_AddRefs(htmlElem));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  nsCOMPtr<nsIDOMNode> tmpNode;
+  if (frag) {
+    rv = htmlElem->AppendChild(frag, getter_AddRefs(tmpNode));
+    NS_ENSURE_SUCCESS(rv, rv);
+  }
+
+  rv = domDoc->AppendChild(htmlElem, getter_AddRefs(tmpNode));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  // Ensure <head> and <body> exist even for empty or minimal HTML strings.
+  nsCOMPtr<nsIDOMHTMLDocument> htmlDoc = do_QueryInterface(domDoc);
+  if (htmlDoc) {
+    nsCOMPtr<nsIDOMHTMLElement> body;
+    htmlDoc->GetBody(getter_AddRefs(body));
+
+    nsCOMPtr<nsIDOMNodeList> heads;
+    nsresult headRv = domDoc->GetElementsByTagName(NS_LITERAL_STRING("head"),
+                                                   getter_AddRefs(heads));
+    PRUint32 headCount = 0;
+    if (NS_SUCCEEDED(headRv) && heads) {
+      heads->GetLength(&headCount);
+    }
+    if (headCount == 0) {
+      nsCOMPtr<nsIDOMElement> headElem;
+      rv = domDoc->CreateElement(NS_LITERAL_STRING("head"),
+                                 getter_AddRefs(headElem));
+      NS_ENSURE_SUCCESS(rv, rv);
+      nsCOMPtr<nsIDOMNode> bodyNode = do_QueryInterface(body);
+      rv = htmlElem->InsertBefore(headElem, bodyNode, getter_AddRefs(tmpNode));
+      NS_ENSURE_SUCCESS(rv, rv);
+    }
+
+    if (!body) {
+      nsCOMPtr<nsIDOMElement> bodyElem;
+      rv = domDoc->CreateElement(NS_LITERAL_STRING("body"),
+                                 getter_AddRefs(bodyElem));
+      NS_ENSURE_SUCCESS(rv, rv);
+      rv = htmlElem->AppendChild(bodyElem, getter_AddRefs(tmpNode));
+      NS_ENSURE_SUCCESS(rv, rv);
+    }
+  }
+
+  domDoc.swap(*aResult);
+  return NS_OK;
+}
+
 NS_IMETHODIMP 
 nsDOMParser::ParseFromString(const PRUnichar *str, 
                              const char *contentType,
                              nsIDOMDocument **aResult)
 {
   NS_ENSURE_ARG(str);
+  NS_ENSURE_ARG(contentType);
   NS_ENSURE_ARG_POINTER(aResult);
+  *aResult = nsnull;
+
+  if (nsCRT::strcmp(contentType, "text/html") == 0) {
+    return ParseHTMLFromString(str, mOwner, mBaseURI, aResult);
+  }
 
   nsCOMPtr<nsIInputStream> stream;
   PRInt32 contentLength;
@@ -479,10 +682,11 @@ nsDOMParser::ParseFromStream(nsIInputStream *stream,
   NS_ENSURE_ARG_POINTER(aResult);
   *aResult = nsnull;
 
-  // For now, we can only create XML documents.
+  // Support XML, XHTML, and SVG XML document types.
   if ((nsCRT::strcmp(contentType, "text/xml") != 0) &&
       (nsCRT::strcmp(contentType, "application/xml") != 0) &&
-      (nsCRT::strcmp(contentType, "application/xhtml+xml") != 0))
+      (nsCRT::strcmp(contentType, "application/xhtml+xml") != 0) &&
+      (nsCRT::strcmp(contentType, "image/svg+xml") != 0))
     return NS_ERROR_NOT_IMPLEMENTED;
 
   // Put the nsCOMPtr out here so we hold a ref to the stream as needed
@@ -497,65 +701,15 @@ nsDOMParser::ParseFromStream(nsIInputStream *stream,
   }
   
   nsCOMPtr<nsIPrincipal> principal;
-  nsCOMPtr<nsIScriptSecurityManager> secMan = 
-    do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID, &rv);
-  if (NS_SUCCEEDED(rv)) {
-    secMan->GetSubjectPrincipal(getter_AddRefs(principal));
-  }
-
-  // Try to find a base URI for the document we're creating.
   nsCOMPtr<nsIURI> baseURI;
   nsCOMPtr<nsIDOMDocument> contextDoc;
-  if (mOwner) {
-    nsCOMPtr<nsPIDOMWindow> win = do_QueryReferent(mOwner);
-    NS_ENSURE_STATE(win);
-    nsPIDOMWindow* outer = win->GetOuterWindow();
-    NS_ENSURE_STATE(outer && outer->GetCurrentInnerWindow() == win);
-    nsCOMPtr<nsIDOMWindow> window = do_QueryInterface(win);
-    if (window) {
-      window->GetDocument(getter_AddRefs(contextDoc));
-    }
-  } else {
-    nsCOMPtr<nsIXPCNativeCallContext> cc;
-    nsCOMPtr<nsIXPConnect> xpc(do_GetService(nsIXPConnect::GetCID(), &rv));
-    if(NS_SUCCEEDED(rv)) {
-      rv = xpc->GetCurrentNativeCallContext(getter_AddRefs(cc));
-    }
-
-    if (NS_SUCCEEDED(rv) && cc) {
-      JSContext* cx;
-      rv = cc->GetJSContext(&cx);
-      if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
-
-      nsIScriptContext *scriptContext = GetScriptContextFromJSContext(cx);
-      if (scriptContext) {
-        nsCOMPtr<nsIDOMWindow> window =
-          do_QueryInterface(scriptContext->GetGlobalObject());
-
-        if (window) {
-          window->GetDocument(getter_AddRefs(contextDoc));
-        }
-      }
-    }
-  }
+  rv = GetParserContext(mOwner, mBaseURI,
+                        getter_AddRefs(principal),
+                        getter_AddRefs(baseURI),
+                        getter_AddRefs(contextDoc));
+  NS_ENSURE_SUCCESS(rv, rv);
 
   nsCOMPtr<nsIDocument> doc = do_QueryInterface(contextDoc);
-  if (doc) {
-    baseURI = doc->GetBaseURI();
-  }
-
-  if (!baseURI) {
-    // No URI from script environment (we are running from command line, for example).
-    // Create a dummy one.
-    // XXX Is this safe? Could we get the URI from stream or something?
-    if (!mBaseURI) {
-      rv = NS_NewURI(getter_AddRefs(baseURI),
-                     "about:blank" );
-      if (NS_FAILED(rv)) return rv;    
-    } else {
-      baseURI = mBaseURI;
-    }
-  }
 
   // Get and initialize a DOMImplementation
   nsCOMPtr<nsIDOMDOMImplementation> implementation;
@@ -577,12 +731,29 @@ nsDOMParser::ParseFromStream(nsIInputStream *stream,
 
   // Create an empty document from it
   nsCOMPtr<nsIDOMDocument> domDocument;
-  nsAutoString emptyStr;
-  rv = implementation->CreateDocument(emptyStr, 
-                                      emptyStr, 
-                                      nsnull, 
-                                      getter_AddRefs(domDocument));
-  if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
+#ifdef MOZ_SVG
+  if (nsCRT::strcmp(contentType, "image/svg+xml") == 0) {
+    nsCOMPtr<nsIDocument> svgDoc;
+    rv = NS_NewSVGDocument(getter_AddRefs(svgDoc));
+    if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
+
+    if (doc) {
+      svgDoc->SetScriptHandlingObject(doc->GetScriptHandlingObject());
+    }
+    svgDoc->SetDocumentURI(baseURI);
+    svgDoc->SetBaseURI(baseURI);
+    domDocument = do_QueryInterface(svgDoc, &rv);
+    if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
+  } else
+#endif
+  {
+    nsAutoString emptyStr;
+    rv = implementation->CreateDocument(emptyStr, 
+                                        emptyStr, 
+                                        nsnull, 
+                                        getter_AddRefs(domDocument));
+    if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
+  }
 
   // Register as a load listener on the document
   nsCOMPtr<nsIDOMEventReceiver> target(do_QueryInterface(domDocument));

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>DOMParser text/html and image/svg+xml Test</title>
+  <style type="text/css">
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>DOMParser text/html and image/svg+xml Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var resultsDiv = document.getElementById('results');
+    function check(id, cond, msg) {
+      var line = document.createElement('div');
+      line.className = cond ? 'result-pass' : 'result-fail';
+      line.appendChild(document.createTextNode((cond ? 'PASS [' : 'FAIL [') + id + ']: ' + msg));
+      resultsDiv.appendChild(line);
+    }
+
+    try {
+      var dp = new DOMParser();
+
+      /* 1. text/html basic document + implicit close */
+      var hdoc = dp.parseFromString('<!DOCTYPE html><p>hi<b>there</b>', 'text/html');
+      check('domparser-html',
+            hdoc &&
+            (typeof HTMLDocument === 'undefined' || hdoc instanceof HTMLDocument) &&
+            hdoc.documentElement &&
+            hdoc.documentElement.tagName.toUpperCase() === 'HTML' &&
+            hdoc.body &&
+            hdoc.body.innerHTML.toLowerCase() === '<p>hi<b>there</b></p>',
+            'parseFromString(text/html) returns HTMLDocument with parsed body');
+
+      /* 2. text/html inert scripts */
+      window.__dpScriptRan = false;
+      var idoc = dp.parseFromString('<script>window.__dpScriptRan = true;<\/script><p>safe</p>', 'text/html');
+      var scripts = idoc ? idoc.getElementsByTagName('script') : [];
+      check('domparser-html-inert-script',
+            idoc && !window.__dpScriptRan && scripts.length === 1 && idoc.getElementsByTagName('p').length === 1,
+            'scripts inside DOMParser text/html remain inert');
+
+      /* 3. text/html explicit head/title/body */
+      var fdoc = dp.parseFromString('<html><head><title>MyTitle</title></head><body><div id="d1">ok</div></body></html>', 'text/html');
+      var heads = fdoc ? fdoc.getElementsByTagName('head') : [];
+      var titles = fdoc ? fdoc.getElementsByTagName('title') : [];
+      check('domparser-html-head-title',
+            fdoc && heads.length === 1 && titles.length === 1 &&
+            titles[0].textContent === 'MyTitle' &&
+            fdoc.getElementById('d1') && fdoc.getElementById('d1').textContent === 'ok',
+            'parseFromString(text/html) preserves head, title, and body');
+
+      /* 4. text/html empty string still produces html/head/body */
+      var edoc = dp.parseFromString('', 'text/html');
+      check('domparser-html-empty',
+            edoc && edoc.documentElement &&
+            edoc.documentElement.tagName.toUpperCase() === 'HTML' &&
+            edoc.getElementsByTagName('head').length === 1 &&
+            !!edoc.body,
+            'parseFromString("", "text/html") produces html, head, and body');
+
+      /* 5. image/svg+xml */
+      var sdoc = dp.parseFromString('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="5" height="5"/></svg>', 'image/svg+xml');
+      var svgRoot = sdoc ? sdoc.documentElement : null;
+      var rect = svgRoot ? svgRoot.firstChild : null;
+      check('domparser-svg',
+            sdoc && svgRoot &&
+            svgRoot.localName === 'svg' &&
+            svgRoot.namespaceURI === 'http://www.w3.org/2000/svg' &&
+            rect && rect.localName === 'rect' &&
+            rect.namespaceURI === 'http://www.w3.org/2000/svg',
+            'parseFromString(image/svg+xml) returns SVG XMLDocument in SVG namespace');
+
+      /* 6. text/xml regression check */
+      var xdoc = dp.parseFromString('<root><item>1</item></root>', 'text/xml');
+      check('domparser-xml',
+            xdoc && xdoc.documentElement && xdoc.documentElement.nodeName === 'root',
+            'parseFromString(text/xml) continues to work');
+    } catch (e) {
+      check('domparser-exception', false, 'unexpected exception: ' + e);
+    }
+  </script>
+</body>
+</html>
