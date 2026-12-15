@@ -2527,6 +2527,37 @@ nsresult CNavDTD::HandleEndToken(CToken* aToken) {
             }
             return result;
           }
+          if (result == NS_OK && theChildTag == eHTMLTag_userdefined && aToken) {
+            nsAutoString endLower(aToken->GetStringValue());
+            ToLowerCase(endLower);
+            if (endLower.EqualsLiteral("math") || RZInForeignContent(mBodyContext)) {
+              PRInt32 tmplIdx = HasOpenContainer(eHTMLTag_template)
+                ? mBodyContext->LastOf(eHTMLTag_template)
+                : kNotFound;
+              PRInt32 matchIdx = kNotFound;
+              PRInt32 scanIdx;
+              for (scanIdx = mBodyContext->GetCount() - 1; scanIdx >= 0; --scanIdx) {
+                if (tmplIdx != kNotFound && scanIdx <= tmplIdx) {
+                  break;
+                }
+                if (mBodyContext->TagAt(scanIdx) == eHTMLTag_userdefined) {
+                  nsCParserNode* stackNode = mBodyContext->mStack.NodeAt(scanIdx);
+                  if (stackNode && stackNode->mToken) {
+                    nsAutoString openLower(stackNode->mToken->GetStringValue());
+                    ToLowerCase(openLower);
+                    if (openLower.Equals(endLower)) {
+                      matchIdx = scanIdx;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (matchIdx != kNotFound) {
+                result = CloseContainersTo(matchIdx, eHTMLTag_userdefined, PR_FALSE);
+              }
+              return result;
+            }
+          }
           if(result==NS_OK) {
             eHTMLTags theTarget=FindAutoCloseTargetForEndTag(theChildTag,*mBodyContext,mDTDMode);
             if(eHTMLTag_unknown!=theTarget) {

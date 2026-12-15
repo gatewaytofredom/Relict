@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>HTML5 MathML Foreign Content Namespace and mtext Integration Point Test</title>
+</head>
+<body>
+  <div id="math-wrap">
+    <math id="math1">
+      <mrow id="math-mrow">
+        <mi id="math-mi">x</mi>
+        <mo id="math-mo">+</mo>
+        <mn id="math-mn">1</mn>
+      </mrow>
+      <mtext id="math-mtext"><p id="math-p">html-in-mtext</p></mtext>
+      <mi id="math-after-mi">z</mi>
+    </math>
+  </div>
+
+  <div id="math-breakout">
+    <math id="math-b"><p id="math-b-p">broken</p></math>
+  </div>
+
+  <div id="math-unclosed-wrap">
+    <math id="math-unclosed"><mrow><mi id="math-u-mi">y</math>
+    <div id="after-unclosed">ok</div>
+  </div>
+
+  <pre id="out">running...</pre>
+
+  <script type="text/javascript">
+  (function() {
+    var out = [];
+    var MATHML_NS = "http://www.w3.org/1998/Math/MathML";
+    var HTML_NS = "http://www.w3.org/1999/xhtml";
+
+    function check(id, cond, msg) {
+      out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    }
+
+    try {
+      var math1 = document.getElementById("math1");
+      var mrow = document.getElementById("math-mrow");
+      var mi = document.getElementById("math-mi");
+      var mo = document.getElementById("math-mo");
+      var mn = document.getElementById("math-mn");
+      var mtext = document.getElementById("math-mtext");
+      var mathP = document.getElementById("math-p");
+      var afterMi = document.getElementById("math-after-mi");
+
+      check("math-ns",
+            !!math1 && math1.namespaceURI === MATHML_NS &&
+            !!mrow && mrow.namespaceURI === MATHML_NS &&
+            !!mi && mi.namespaceURI === MATHML_NS &&
+            !!mo && mo.namespaceURI === MATHML_NS &&
+            !!mn && mn.namespaceURI === MATHML_NS &&
+            !!mtext && mtext.namespaceURI === MATHML_NS,
+            "math and MathML descendants parse in MathML namespace");
+
+      check("math-mtext-html-ns",
+            !!mathP && mathP.namespaceURI === HTML_NS &&
+            !!mtext && mtext.contains(mathP) && !!math1 && math1.contains(mathP),
+            "p inside mtext switches to HTML namespace and stays inside mtext");
+
+      check("math-after-mtext",
+            !!afterMi && afterMi.namespaceURI === MATHML_NS &&
+            !!math1 && math1.contains(afterMi) && (!mtext || !mtext.contains(afterMi)),
+            "mi after </mtext> is in MathML namespace inside math");
+
+      var mathB = document.getElementById("math-b");
+      var mathBP = document.getElementById("math-b-p");
+      check("math-p-breakout",
+            !!mathB && !!mathBP && mathBP.namespaceURI === HTML_NS && !mathB.contains(mathBP),
+            "p directly inside math breaks out of math in HTML namespace");
+
+      var mathU = document.getElementById("math-unclosed");
+      var mathUMi = document.getElementById("math-u-mi");
+      var afterU = document.getElementById("after-unclosed");
+      check("math-after-unclosed",
+            !!mathU && mathU.namespaceURI === MATHML_NS &&
+            !!mathUMi && mathUMi.namespaceURI === MATHML_NS &&
+            !!afterU && afterU.namespaceURI === HTML_NS && !mathU.contains(afterU),
+            "</math> closes unclosed MathML children so following div is HTML");
+    } catch (ex) {
+      check("exception", false, "" + ex);
+    }
+
+    document.getElementById("out").textContent = out.join("\n");
+  })();
+  </script>
+</body>
+</html>

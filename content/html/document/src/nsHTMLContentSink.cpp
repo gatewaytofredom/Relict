@@ -358,6 +358,8 @@ protected:
   PRInt32 mNumOpenIFRAMES;
   /* RetroZilla (card 056): >0 while inside an inline <svg> element */
   PRInt32 mSVGDepth;
+  /* RetroZilla: >0 while inside an inline <math> element */
+  PRInt32 mMathMLDepth;
   /* RetroZilla (card 149): >0 while parsing inside HTML5 <template> */
   PRInt32 mTemplateDepth;
   nsCOMPtr<nsIRequest> mDummyParserRequest;
@@ -432,6 +434,7 @@ protected:
                     PRInt32 aIndexInContainer);
   PRBool IsMonolithicContainer(nsHTMLTag aTag);
   PRBool IsInSVGContent() const;
+  PRBool IsInMathMLContent() const;
 
   // CanInterrupt parsing related routines
   nsresult AddDummyParserRequest(void);
@@ -931,28 +934,72 @@ static PRBool RZIsSVGIntegrationPoint(nsIContent* aContent)
          tag->Equals(NS_LITERAL_STRING("desc"));
 }
 
-PRBool
-HTMLContentSink::IsInSVGContent() const
+static PRBool RZIsMathMLRootTag(nsHTMLTag aNodeType,
+                                const nsIParserNode& aNode)
 {
-  if (mSVGDepth <= 0) {
+  if (aNodeType != eHTMLTag_userdefined) {
     return PR_FALSE;
   }
-  if (!mCurrentContext) {
+  nsCAutoString tmp(NS_ConvertUTF16toUTF8(aNode.GetText()));
+  ToLowerCase(tmp);
+  return tmp.EqualsLiteral("math");
+}
+
+static PRBool RZIsMathMLIntegrationPoint(nsIContent* aContent)
+{
+  if (!aContent || aContent->GetNameSpaceID() != kNameSpaceID_MathML) {
+    return PR_FALSE;
+  }
+  nsIAtom* tag = aContent->Tag();
+  if (!tag) {
+    return PR_FALSE;
+  }
+  return tag->Equals(NS_LITERAL_STRING("mi")) ||
+         tag->Equals(NS_LITERAL_STRING("mo")) ||
+         tag->Equals(NS_LITERAL_STRING("mn")) ||
+         tag->Equals(NS_LITERAL_STRING("ms")) ||
+         tag->Equals(NS_LITERAL_STRING("mtext"));
+}
+
+static PRBool RZIsInForeignNamespace(SinkContext* aContext,
+                                     PRInt32 aDepth,
+                                     PRInt32 aNameSpaceID)
+{
+  if (aDepth <= 0) {
+    return PR_FALSE;
+  }
+  if (!aContext) {
     return PR_TRUE;
   }
-  for (PRInt32 i = mCurrentContext->mStackPos - 1; i >= 0; --i) {
-    nsIContent* elem = mCurrentContext->mStack[i].mContent;
+  PRInt32 i;
+  for (i = aContext->mStackPos - 1; i >= 0; --i) {
+    nsIContent* elem = aContext->mStack[i].mContent;
     if (!elem) {
       continue;
     }
-    if (elem->GetNameSpaceID() == kNameSpaceID_SVG) {
-      if (RZIsSVGIntegrationPoint(elem)) {
+    if (elem->GetNameSpaceID() == aNameSpaceID) {
+      if (aNameSpaceID == kNameSpaceID_SVG
+          ? RZIsSVGIntegrationPoint(elem)
+          : RZIsMathMLIntegrationPoint(elem)) {
         return PR_FALSE;
       }
       return PR_TRUE;
     }
   }
   return PR_FALSE;
+}
+
+PRBool
+HTMLContentSink::IsInSVGContent() const
+{
+  return RZIsInForeignNamespace(mCurrentContext, mSVGDepth, kNameSpaceID_SVG);
+}
+
+PRBool
+HTMLContentSink::IsInMathMLContent() const
+{
+  return RZIsInForeignNamespace(mCurrentContext, mMathMLDepth,
+                                kNameSpaceID_MathML);
 }
 
 already_AddRefed<nsGenericHTMLElement>
@@ -965,23 +1012,35 @@ HTMLContentSink::CreateContentObject(const nsIParserNode& aNode,
 
   nsCOMPtr<nsINodeInfo> nodeInfo;
 
-  /* RetroZilla (card 056): inside <svg> (or for <svg> itself), create the
-     element in the SVG namespace so NS_NewElement dispatches to the SVG
-     element factory.  Stop at SVG HTML integration points (<foreignObject>,
-     <desc>) so HTML descendants parse in the HTML/XHTML namespace. */
-  if (aNodeType == eHTMLTag_svg || IsInSVGContent()) {
+  /* RetroZilla: inside <svg> or <math> (or for the root tags themselves),
+     create the element in the corresponding foreign namespace so
+     NS_NewElement dispatches to the SVG/MathML element factory.  Stop at
+     HTML/MathML integration points (<foreignObject>, <desc>, <mi>, <mo>,
+     <mn>, <ms>, <mtext>) so HTML descendants parse in HTML/XHTML. */
+  PRBool inSVG = IsInSVGContent();
+  PRBool inMathML = !inSVG && IsInMathMLContent();
+  PRInt32 foreignNS = kNameSpaceID_None;
+  if (inSVG || (!inMathML && aNodeType == eHTMLTag_svg)) {
+    foreignNS = kNameSpaceID_SVG;
+  } else if (inMathML || RZIsMathMLRootTag(aNodeType, aNode)) {
+    foreignNS = kNameSpaceID_MathML;
+  }
+
+  if (foreignNS != kNameSpaceID_None) {
     nsCAutoString tmp(NS_ConvertUTF16toUTF8(aNode.GetText()));
     ToLowerCase(tmp);
-    RZSVGTagNameFixup(tmp);
+    if (foreignNS == kNameSpaceID_SVG) {
+      RZSVGTagNameFixup(tmp);
+    }
     nsCOMPtr<nsIAtom> name = do_GetAtom(tmp);
-    mNodeInfoManager->GetNodeInfo(name, nsnull, kNameSpaceID_SVG,
+    mNodeInfoManager->GetNodeInfo(name, nsnull, foreignNS,
                                   getter_AddRefs(nodeInfo));
     NS_ENSURE_TRUE(nodeInfo, nsnull);
     if (!nodeInfo->GetIDAttributeAtom()) {
       nodeInfo->SetIDAttributeAtom(nsHTMLAtoms::id);
     }
     nsCOMPtr<nsIContent> content;
-    nsresult rv = NS_NewElement(getter_AddRefs(content), kNameSpaceID_SVG,
+    nsresult rv = NS_NewElement(getter_AddRefs(content), foreignNS,
                                 nodeInfo);
     NS_ENSURE_SUCCESS(rv, nsnull);
     NS_ENSURE_TRUE(content, nsnull);
@@ -1323,6 +1382,13 @@ SinkContext::OpenContainer(const nsIParserNode& aNode)
   if (nodeType == eHTMLTag_svg) {
     mSink->mSVGDepth++;
   }
+  /* RetroZilla: entering an inline <math> switches the sink into
+     MathML foreign-content mode */
+  if (content->GetNameSpaceID() == kNameSpaceID_MathML &&
+      content->Tag() &&
+      content->Tag()->Equals(NS_LITERAL_STRING("math"))) {
+    mSink->mMathMLDepth++;
+  }
   /* RetroZilla (card 149): entering <template> redirects parsed children into
      its inert DocumentFragment instead of the live DOM. */
   if (nodeType == eHTMLTag_template) {
@@ -1611,6 +1677,13 @@ SinkContext::CloseContainer(const nsHTMLTag aTag)
   }
 
   nsGenericHTMLElement* content = mStack[mStackPos].mContent;
+  if (content &&
+      content->GetNameSpaceID() == kNameSpaceID_MathML &&
+      content->Tag() &&
+      content->Tag()->Equals(NS_LITERAL_STRING("math")) &&
+      mSink->mMathMLDepth > 0) {
+    mSink->mMathMLDepth--;
+  }
   nsIContent* childTarget = mStack[mStackPos].mChildTarget;
   mStack[mStackPos].mChildTarget = nsnull;
 
@@ -2283,6 +2356,7 @@ NS_NewHTMLContentSink(nsIHTMLContentSink** aResult,
 HTMLContentSink::HTMLContentSink()
 {
   mSVGDepth = 0;
+  mMathMLDepth = 0;
   mTemplateDepth = 0;
   // Note: operator new zeros our memory
 
