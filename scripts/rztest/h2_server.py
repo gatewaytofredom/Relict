@@ -18,9 +18,10 @@ import os
 import socket
 import ssl
 import struct
+import threading
 import urllib.parse
 
-from .hpack import HpackDecoder, HpackError, encode_headers
+from .hpack import HpackDecoder, HpackError, encode_headers, encode_string
 from .obslog import extract_token
 from .tls_server import (
     DEFAULT_CERTFILE,
@@ -100,6 +101,16 @@ def pack_settings(settings_pairs, ack: bool = False) -> bytes:
         return pack_frame(FRAME_SETTINGS, FLAG_ACK, 0, b"")
     payload = b"".join(struct.pack("!HI", sid, val) for sid, val in settings_pairs)
     return pack_frame(FRAME_SETTINGS, 0, 0, payload)
+
+
+def _encode_raw_headers(headers) -> bytes:
+    """Encode (name, value) pairs as raw literal-without-indexing HPACK without lowercasing."""
+    out = bytearray()
+    for name, value in headers:
+        out.append(0x00)
+        out.extend(encode_string(name))
+        out.extend(encode_string(value))
+    return bytes(out)
 
 
 def read_exact(sock, n: int):
@@ -286,6 +297,18 @@ class H2ConnectionHandler:
             elif ftype == FRAME_DATA:
                 self._handle_data(sid, flags, payload)
             elif ftype == FRAME_RST_STREAM:
+                if len(payload) == 4:
+                    err_code = struct.unpack("!I", payload)[0]
+                    st = self.streams.get(sid)
+                    req_path = st.get("path", "") if st else ""
+                    with self.server._rst_lock:
+                        self.server.rst_streams.append(
+                            {
+                                "stream_id": sid,
+                                "error_code": err_code,
+                                "path": req_path,
+                            }
+                        )
                 self.pending_data.pop(sid, None)
                 self.streams.pop(sid, None)
             elif ftype == FRAME_GOAWAY:
@@ -479,6 +502,7 @@ class H2ConnectionHandler:
 
         method = pseudos.get(":method", "GET")
         full_path = pseudos.get(":path", "/")
+        st["path"] = full_path
         body = bytes(st["body"])
         parts = urllib.parse.urlsplit(full_path)
         hdr_lookup = _HeadersLookup(regular)
@@ -628,6 +652,45 @@ class H2ConnectionHandler:
                 self._send_simple(sid, 200, "text/plain", b"auth-ok")
             return
 
+        if sname == "rst-log":
+            with self.server._rst_lock:
+                rst_copy = list(self.server.rst_streams)
+            resp = json.dumps({"rst_streams": rst_copy}, sort_keys=True).encode("utf-8")
+            self._send_simple(sid, 200, "application/json", resp)
+            return
+
+        if sname == "bad-header":
+            kind = (sarg or "crlf-cookie").lower()
+            ctype = "text/plain"
+            resp_body = b"should-not-deliver"
+            if kind == "crlf-cookie":
+                bad_pair = ("x-rz-val", "ok\r\nSet-Cookie: injected=1")
+            elif kind == "split-body":
+                ctype = "text/html"
+                bad_pair = ("x-rz-split", "ok\r\n\r\n<body>split-injected</body>")
+            elif kind == "upper-name":
+                bad_pair = ("X-Upper", "1")
+            elif kind == "space-name":
+                bad_pair = ("bad name", "1")
+            elif kind == "nul-name":
+                bad_pair = ("bad\x00name", "1")
+            elif kind == "colon-name":
+                bad_pair = ("bad:name", "1")
+            elif kind == "nul-value":
+                bad_pair = ("x-rz-nul", "before\x00after")
+            else:
+                bad_pair = ("x-rz-val", "ok\r\nSet-Cookie: injected=1")
+            raw_hdrs = [
+                (":status", "200"),
+                ("content-type", ctype),
+                ("cache-control", "no-store"),
+                bad_pair,
+            ]
+            block = _encode_raw_headers(raw_hdrs)
+            self._send(pack_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, block))
+            self._queue_response_body(sid, resp_body)
+            return
+
         # Default ("normal", "max-streams", etc.)
         resp = json.dumps(
             {"ok": True, "scenario": sname, "method": method, "path": full_path, "body_length": len(body)},
@@ -687,6 +750,8 @@ class RZH2Server(RZTlsServer):
     ):
         self.default_scenario = default_scenario
         self.basic_auth_creds = basic_auth_creds
+        self._rst_lock = threading.Lock()
+        self.rst_streams = []
         super().__init__(
             directory=directory,
             certfile=certfile,

@@ -1,0 +1,11 @@
+{
+  "file": "rz-net-http2-header-validation.htm",
+  "scheme": "h2",
+  "min_pass": 4,
+  "proof": {
+    "prefs": {
+      "network.http.spdy.enabled.http2": false
+    },
+    "expect_fail": ["h2-hdr-crlf-rejected", "h2-hdr-split-body-rejected", "h2-hdr-bad-name-rejected"]
+  }
+}

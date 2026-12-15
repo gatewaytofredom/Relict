@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla HTTP/2 HPACK Header Field Validation Test</title>
+</head>
+<body>
+<div id="out"></div>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  function xhrAsync(method, url) {
+    return new Promise(function(resolve) {
+      var x = new XMLHttpRequest();
+      var settled = false;
+      function finish(ok, status, text) {
+        if (settled) return;
+        settled = true;
+        resolve({ ok: ok, status: status, text: text || "" });
+      }
+      x.open(method, url, true);
+      x.onload = function() { finish(true, x.status, x.responseText); };
+      x.onerror = function() { finish(false, x.status || 0, ""); };
+      x.onabort = function() { finish(false, 0, ""); };
+      x.onreadystatechange = function() {
+        if (x.readyState === 4) {
+          var st = 0;
+          try { st = x.status; } catch (e) { st = 0; }
+          finish(st >= 200 && st < 300, st, x.responseText);
+        }
+      };
+      setTimeout(function() { finish(false, -1, "timeout"); }, 5000);
+      x.send(null);
+    });
+  }
+
+  // 1. CRLF Set-Cookie injection in header value must fail with RST_STREAM(PROTOCOL_ERROR).
+  xhrAsync("GET", "/__rz/h2/bad-header=crlf-cookie").then(function(rCrlf) {
+    var cookieAfterCrlf = document.cookie || "";
+
+    // 2. CRLF+CRLF response splitting in header value must not deliver injected body.
+    return xhrAsync("GET", "/__rz/h2/bad-header=split-body").then(function(rSplit) {
+      // 3. Invalid header names (uppercase, space, NUL, embedded ':') and NUL value.
+      return xhrAsync("GET", "/__rz/h2/bad-header=upper-name").then(function(rUpper) {
+        return xhrAsync("GET", "/__rz/h2/bad-header=space-name").then(function(rSpace) {
+          return xhrAsync("GET", "/__rz/h2/bad-header=nul-name").then(function(rNulName) {
+            return xhrAsync("GET", "/__rz/h2/bad-header=colon-name").then(function(rColon) {
+              return xhrAsync("GET", "/__rz/h2/bad-header=nul-value").then(function(rNulVal) {
+                // 4. Normal well-formed response on the same h2 connection must still succeed.
+                return xhrAsync("GET", "/__rz/h2/normal").then(function(rNormal) {
+                  return xhrAsync("GET", "/__rz/h2/rst-log").then(function(rRstLog) {
+                    return xhrAsync("GET", "/__rz/log").then(function(rLog) {
+                      var logData = null;
+                      try { logData = JSON.parse(rLog.text); } catch (e) {}
+                      var conns = (logData && logData.connections) ? logData.connections : [];
+                      var hasH2 = false;
+                      var i;
+                      for (i = 0; i < conns.length; i++) {
+                        if (conns[i] && conns[i].alpn === "h2") {
+                          hasH2 = true;
+                          break;
+                        }
+                      }
+
+                      var rstData = null;
+                      try { rstData = JSON.parse(rRstLog.text); } catch (e) {}
+                      var rsts = (rstData && rstData.rst_streams) ? rstData.rst_streams : [];
+                      var crlfProtoErr = false;
+                      for (i = 0; i < rsts.length; i++) {
+                        if (rsts[i] && rsts[i].error_code === 1 &&
+                            rsts[i].path && rsts[i].path.indexOf("bad-header=crlf-cookie") !== -1) {
+                          crlfProtoErr = true;
+                          break;
+                        }
+                      }
+
+                      check(
+                        hasH2 && rCrlf.status === 0 && crlfProtoErr &&
+                        cookieAfterCrlf.indexOf("injected") === -1,
+                        "h2-hdr-crlf-rejected",
+                        "h2=" + hasH2 + " status=" + rCrlf.status +
+                        " rstProtoErr=" + crlfProtoErr + " cookie=" + cookieAfterCrlf
+                      );
+
+                      check(
+                        hasH2 && rSplit.status === 0 &&
+                        rSplit.text.indexOf("split-injected") === -1,
+                        "h2-hdr-split-body-rejected",
+                        "h2=" + hasH2 + " status=" + rSplit.status + " len=" + rSplit.text.length
+                      );
+
+                      check(
+                        hasH2 &&
+                        rUpper.status === 0 &&
+                        rSpace.status === 0 &&
+                        rNulName.status === 0 &&
+                        rColon.status === 0 &&
+                        rNulVal.status === 0,
+                        "h2-hdr-bad-name-rejected",
+                        "h2=" + hasH2 +
+                        " upper=" + rUpper.status +
+                        " space=" + rSpace.status +
+                        " nulName=" + rNulName.status +
+                        " colon=" + rColon.status +
+                        " nulVal=" + rNulVal.status
+                      );
+
+                      var normData = null;
+                      try { normData = JSON.parse(rNormal.text); } catch (e) {}
+                      check(
+                        hasH2 && rNormal.status === 200 && !!(normData && normData.ok),
+                        "h2-hdr-valid-ok",
+                        "h2=" + hasH2 + " status=" + rNormal.status
+                      );
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -83,6 +83,12 @@ public:
   static PRBool StaticEntry(PRUint32 index,
                             const char **outName,
                             const char **outValue);
+
+  // Validate an RFC 9113 section 8.2.1 response header field name.
+  static PRBool IsValidHeaderName(const char *data, PRUint32 len);
+
+  // Validate an RFC 9113 section 8.2.1 response header field value.
+  static PRBool IsValidHeaderValue(const char *data, PRUint32 len);
 };
 
 #endif // nsHttp2Hpack_h__

@@ -489,6 +489,47 @@ nsHttp2Hpack::EncodeRequest(nsHttpRequestHead *reqHead,
   return NS_OK;
 }
 
+PRBool
+nsHttp2Hpack::IsValidHeaderName(const char *data, PRUint32 len)
+{
+  if (!data || len == 0) {
+    return PR_FALSE;
+  }
+  PRUint32 start = 0;
+  if (data[0] == ':') {
+    if (len == 1) {
+      return PR_FALSE;
+    }
+    start = 1;
+  }
+  PRUint32 i;
+  for (i = start; i < len; ++i) {
+    PRUint8 c = PRUint8(data[i]);
+    if (c <= 0x20 || c >= 0x7f || (c >= 'A' && c <= 'Z') || c == ':') {
+      return PR_FALSE;
+    }
+  }
+  return PR_TRUE;
+}
+
+PRBool
+nsHttp2Hpack::IsValidHeaderValue(const char *data, PRUint32 len)
+{
+  if (!data && len > 0) {
+    return PR_FALSE;
+  }
+  // Reject NUL, LF, and CR per RFC 9113 section 8.2.1. Leading/trailing OWS
+  // is left intact for web compatibility (nsHttpHeaderArray trims it).
+  PRUint32 i;
+  for (i = 0; i < len; ++i) {
+    PRUint8 c = PRUint8(data[i]);
+    if (c == 0x00 || c == 0x0a || c == 0x0d) {
+      return PR_FALSE;
+    }
+  }
+  return PR_TRUE;
+}
+
 nsresult
 nsHttp2Hpack::DecodeResponse(const PRUint8 *data, PRUint32 len,
                              nsCString &outHttp1Headers,
@@ -553,9 +594,14 @@ nsHttp2Hpack::DecodeResponse(const PRUint8 *data, PRUint32 len,
       }
     }
 
+    if (!IsValidHeaderName(name.get(), name.Length()) ||
+        !IsValidHeaderValue(value.get(), value.Length())) {
+      return NS_ERROR_NET_INTERRUPT;
+    }
+
     if (name.EqualsLiteral(":status")) {
       statusStr = value;
-    } else if (!name.IsEmpty() && name.CharAt(0) != ':') {
+    } else if (name.CharAt(0) != ':') {
       headerLines.Append(name);
       headerLines.AppendLiteral(": ");
       headerLines.Append(value);
