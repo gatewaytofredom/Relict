@@ -1214,6 +1214,12 @@ nsTableOuterFrame::IsAutoWidth(nsIFrame& aTableOrCaption,
         }
       }
       break;
+    case eStyleUnit_Calc:
+      isAuto = PR_FALSE;
+      if (aIsPctWidth && position->mWidth.GetCalcPercentValue() != 0.0f) {
+        *aIsPctWidth = PR_TRUE;
+      }
+      break;
     default:
       break;
   }
@@ -1854,6 +1860,11 @@ IsPctHeight(nsIFrame* aFrame)
     if (eStyleUnit_Percent == position->mHeight.GetUnit()) {
       float percent = position->mHeight.GetPercentValue();
       if (percent > 0.0f) {
+        return PR_TRUE;
+      }
+    }
+    else if (eStyleUnit_Calc == position->mHeight.GetUnit()) {
+      if (position->mHeight.GetCalcPercentValue() != 0.0f) {
         return PR_TRUE;
       }
     }

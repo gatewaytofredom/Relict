@@ -101,6 +101,11 @@ HasPctValue(const nsIFrame* aFrame)
       return PR_TRUE;
     }
   }
+  else if (eStyleUnit_Calc == position->mWidth.GetUnit()) {
+    if (position->mWidth.GetCalcPercentValue() > 0.0f) {
+      return PR_TRUE;
+    }
+  }
   return PR_FALSE;
 }
 
@@ -1091,8 +1096,10 @@ BasicTableLayoutStrategy::AssignNonPctColumnWidths(nscoord                  aMax
       }
       else if (colX < numColsForColsAttr) {
         proportion = 1;
-        if ((eStyleUnit_Percent == colStyleWidth.GetUnit()) &&
-            (colStyleWidth.GetPercentValue() > 0.0f)) {
+        if (((eStyleUnit_Percent == colStyleWidth.GetUnit()) &&
+             (colStyleWidth.GetPercentValue() > 0.0f)) ||
+            ((eStyleUnit_Calc == colStyleWidth.GetUnit()) &&
+             (colStyleWidth.GetCalcPercentValue() > 0.0f))) {
           proportion = WIDTH_NOT_SET;
         }
       }
@@ -1109,6 +1116,11 @@ BasicTableLayoutStrategy::AssignNonPctColumnWidths(nscoord                  aMax
       if (eStyleUnit_Percent == colStyleWidth.GetUnit()) {
         float percent = colStyleWidth.GetPercentValue();
         if (percent > 0.0f) {
+          hasPctCol = PR_TRUE;
+        }
+      }
+      else if (eStyleUnit_Calc == colStyleWidth.GetUnit()) {
+        if (colStyleWidth.GetCalcPercentValue() > 0.0f) {
           hasPctCol = PR_TRUE;
         }
       }
@@ -1268,8 +1280,11 @@ BasicTableLayoutStrategy::CalcPctAdjTableWidth(const nsHTMLReflowState& aReflowS
       if (!originates) continue; // skip  cells that don't originate in the col
       // see if the cell has a style percent width specified
       const nsStylePosition* cellPosition = cellFrame->GetStylePosition();
-      if (eStyleUnit_Percent == cellPosition->mWidth.GetUnit()) {
-        float percent = cellPosition->mWidth.GetPercentValue();
+      if (eStyleUnit_Percent == cellPosition->mWidth.GetUnit() ||
+          eStyleUnit_Calc == cellPosition->mWidth.GetUnit()) {
+        PRBool isCalc = (eStyleUnit_Calc == cellPosition->mWidth.GetUnit());
+        float percent = isCalc ? cellPosition->mWidth.GetCalcPercentValue()
+                               : cellPosition->mWidth.GetPercentValue();
         if (percent > 0.0f) {
           // calculate the preferred width of the cell based on fix, des, widths of the cols it spans
           nscoord cellDesWidth  = 0;
@@ -1283,7 +1298,11 @@ BasicTableLayoutStrategy::CalcPctAdjTableWidth(const nsHTMLReflowState& aReflowS
           }
           // consider the cell's preferred width 
           cellDesWidth = PR_MAX(cellDesWidth, cellFrame->GetMaximumWidth());
-          nscoord colBasis = nsTableFrame::RoundToPixel(NSToCoordRound((float)cellDesWidth / percent), pixelToTwips);
+          nscoord needed = isCalc ? (cellDesWidth - cellPosition->mWidth.GetCalcCoordValue())
+                                  : cellDesWidth;
+          nscoord colBasis = (needed > 0)
+            ? nsTableFrame::RoundToPixel(NSToCoordRound((float)needed / percent), pixelToTwips)
+            : cellDesWidth;
           maxColBasis = PR_MAX(maxColBasis, colBasis);
         }
       }
@@ -1291,13 +1310,20 @@ BasicTableLayoutStrategy::CalcPctAdjTableWidth(const nsHTMLReflowState& aReflowS
     if (-1 == maxColBasis) {
       // see if the col has a style percent width specified
       nsStyleCoord colStyleWidth = colFrame->GetStyleWidth();
-      if (eStyleUnit_Percent == colStyleWidth.GetUnit()) {
-        float percent = colStyleWidth.GetPercentValue();
+      if (eStyleUnit_Percent == colStyleWidth.GetUnit() ||
+          eStyleUnit_Calc == colStyleWidth.GetUnit()) {
+        PRBool isCalc = (eStyleUnit_Calc == colStyleWidth.GetUnit());
+        float percent = isCalc ? colStyleWidth.GetCalcPercentValue()
+                               : colStyleWidth.GetPercentValue();
         maxColBasis = 0;
         if (percent > 0.0f) {
           rawPctValues[colX] = PR_MAX(rawPctValues[colX], percent);
           nscoord desWidth = colFrame->GetWidth(DES_CON); // don't consider DES_ADJ
-          maxColBasis = nsTableFrame::RoundToPixel(NSToCoordRound((float)desWidth / percent), pixelToTwips);
+          nscoord needed = isCalc ? (desWidth - colStyleWidth.GetCalcCoordValue())
+                                  : desWidth;
+          maxColBasis = (needed > 0)
+            ? nsTableFrame::RoundToPixel(NSToCoordRound((float)needed / percent), pixelToTwips)
+            : desWidth;
         }
       }
     }
@@ -1385,7 +1411,7 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
   nsMargin borderPadding = mTableFrame->GetContentAreaOffset(&aReflowState);
   basis -= borderPadding.left + borderPadding.right + mCellSpacingTotal;
 
-  nscoord colPctTotal = 0;
+  float colPctTotal = 0.0f;
 
   struct nsSpannedEle {
     nsSpannedEle *next, *prev;
@@ -1452,6 +1478,27 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
           }
         }
       }
+      else if (eStyleUnit_Calc == cellPosition->mWidth.GetUnit()) {
+        float percent = cellPosition->mWidth.GetCalcPercentValue();
+        if (percent > 0.0f) {
+          nscoord calcBasis = PR_MAX(0, basis);
+          nscoord calcWidth = cellPosition->mWidth.ResolveCalc(calcBasis);
+          if (calcWidth < 0) {
+            calcWidth = 0;
+          }
+          nscoord candWidth = nsTableFrame::RoundToPixel(calcWidth, aPixelToTwips);
+          if (!mIsNavQuirksMode) {
+            // need to add border and padding
+            nsMargin cellBorderPadding = nsTableFrame::GetBorderPadding(nsSize(basis, 0), aPixelToTwips, cellFrame);
+            candWidth += cellBorderPadding.left + cellBorderPadding.right;
+          }
+          if (candWidth > maxColPctWidth) {
+            maxColPctWidth = candWidth;
+            maxColPct = (basis > 0) ? ((float)calcWidth / (float)basis) : percent;
+            percentContributor = cellFrame;
+          }
+        }
+      }
     }
     if (WIDTH_NOT_SET == maxColPctWidth) {
       // see if the col has a style percent width specified
@@ -1460,6 +1507,18 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
         maxColPct = colStyleWidth.GetPercentValue();
         maxColPctWidth = nsTableFrame::RoundToPixel(NSToCoordRound( ((float)basis) * maxColPct ), aPixelToTwips);
       }
+      else if (eStyleUnit_Calc == colStyleWidth.GetUnit()) {
+        float percent = colStyleWidth.GetCalcPercentValue();
+        if (percent > 0.0f) {
+          nscoord calcBasis = PR_MAX(0, basis);
+          nscoord calcWidth = colStyleWidth.ResolveCalc(calcBasis);
+          if (calcWidth < 0) {
+            calcWidth = 0;
+          }
+          maxColPctWidth = nsTableFrame::RoundToPixel(calcWidth, aPixelToTwips);
+          maxColPct = (basis > 0) ? ((float)calcWidth / (float)basis) : percent;
+        }
+      }
     }
     // conflicting pct/fixed widths are recorded. Nav 4.x may be changing the
     // fixed width value if it exceeds the pct value and not recording the pct
@@ -1467,14 +1526,14 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
     if (maxColPctWidth > 0) {
       maxColPctWidth = PR_MAX(maxColPctWidth, colFrame->GetWidth(MIN_CON));
       colFrame->SetWidth(PCT, maxColPctWidth);
-      colPctTotal += NSToCoordRound(100.0f * (float)maxColPct);
+      colPctTotal += 100.0f * maxColPct;
     }
   }
 
   // if the percent total went over 100%, adjustments need to be made to right most cols
-  if (colPctTotal > 100) {
-    ReduceOverSpecifiedPctCols(nsTableFrame::RoundToPixel(NSToCoordRound(((float)(colPctTotal - 100)) * 0.01f * (float)basis), aPixelToTwips));
-    colPctTotal = 100;
+  if (colPctTotal > 100.001f) {
+    ReduceOverSpecifiedPctCols(nsTableFrame::RoundToPixel(NSToCoordRound((colPctTotal - 100.0f) * 0.01f * (float)basis), aPixelToTwips));
+    colPctTotal = 100.0f;
   }
 
   // check to see if a cell spans a percentage col. This will cause the MIN_ADJ,
@@ -1539,6 +1598,22 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
           // need to add border and padding 
           nsMargin cellBorderPadding = nsTableFrame::GetBorderPadding(nsSize(basis, 0), aPixelToTwips, cellFrame);
           cellPctWidth += cellBorderPadding.left + cellBorderPadding.right;
+        }
+      }
+      else if (eStyleUnit_Calc == cellPosition->mWidth.GetUnit()) {
+        float percent = cellPosition->mWidth.GetCalcPercentValue();
+        if (percent > 0.0f) {
+          nscoord calcBasis = PR_MAX(0, basis);
+          nscoord calcWidth = cellPosition->mWidth.ResolveCalc(calcBasis);
+          if (calcWidth < 0) {
+            calcWidth = 0;
+          }
+          cellPctWidth = nsTableFrame::RoundToPixel(calcWidth, aPixelToTwips);
+          if (!mIsNavQuirksMode) {
+            // need to add border and padding
+            nsMargin cellBorderPadding = nsTableFrame::GetBorderPadding(nsSize(basis, 0), aPixelToTwips, cellFrame);
+            cellPctWidth += cellBorderPadding.left + cellBorderPadding.right;
+          }
         }
       }
       if (cellPctWidth > 0) {
@@ -1611,7 +1686,7 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
                 if (newColPctAdjWidth > colFrame->GetWidth(PCT)) {
                   colFrame->SetWidth(PCT_ADJ, newColPctAdjWidth);
                   if(0 != basis) { // I am paranoid
-                    colPctTotal += NSToCoordRound(100.0f *(newColPctAdjWidth-colPctAdjWidth) / (float)basis); 
+                    colPctTotal += 100.0f * (float)(newColPctAdjWidth - colPctAdjWidth) / (float)basis;
                     // accumulate the new distributed percents
                   }
                 }
@@ -1631,8 +1706,8 @@ BasicTableLayoutStrategy::AssignPctColumnWidths(const nsHTMLReflowState& aReflow
   PL_FinishArenaPool(&spanArena);
 
   // if the percent total went over 100%, adjustments need to be made to right most cols
-  if (colPctTotal > 100) {
-    ReduceOverSpecifiedPctCols(nsTableFrame::RoundToPixel(NSToCoordRound(((float)(colPctTotal - 100)) * 0.01f * (float)basis), aPixelToTwips));
+  if (colPctTotal > 100.001f) {
+    ReduceOverSpecifiedPctCols(nsTableFrame::RoundToPixel(NSToCoordRound((colPctTotal - 100.0f) * 0.01f * (float)basis), aPixelToTwips));
   }
 
   // adjust the basis to include table border, padding and cell spacing

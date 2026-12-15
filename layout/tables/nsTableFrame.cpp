@@ -1703,8 +1703,11 @@ ProcessRowInserted(nsTableFrame&   aTableFrame,
 static PRBool 
 IsPctStyleHeight(const nsStylePosition* aStylePosition)
 {
-  return (aStylePosition && 
-          (eStyleUnit_Percent == aStylePosition->mHeight.GetUnit()));
+  if (!aStylePosition) {
+    return PR_FALSE;
+  }
+  nsStyleUnit unit = aStylePosition->mHeight.GetUnit();
+  return (eStyleUnit_Percent == unit) || (eStyleUnit_Calc == unit);
 }
 
 // Return true if aStylePosition has a coord height
@@ -3836,8 +3839,8 @@ nsTableFrame::IsPctHeight(nsStyleContext* aStyleContext)
 {
   PRBool result = PR_FALSE;
   if (aStyleContext) {
-    result = (eStyleUnit_Percent ==
-              aStyleContext->GetStylePosition()->mHeight.GetUnit());
+    nsStyleUnit unit = aStyleContext->GetStylePosition()->mHeight.GetUnit();
+    result = (eStyleUnit_Percent == unit) || (eStyleUnit_Calc == unit);
   }
   return result;
 }
@@ -3923,6 +3926,11 @@ nsTableFrame::CellChangedWidth(const nsTableCellFrame& aCellFrame,
       if (eStyleUnit_Percent == cellPosition->mWidth.GetUnit()) {
         float percent = cellPosition->mWidth.GetPercentValue();
         if (percent > 0.0f) {
+          havePct = PR_TRUE;
+        }
+      }
+      else if (eStyleUnit_Calc == cellPosition->mWidth.GetUnit()) {
+        if (cellPosition->mWidth.GetCalcPercentValue() > 0.0f) {
           havePct = PR_TRUE;
         }
       }
@@ -4058,6 +4066,10 @@ GetPaddingFor(const nsSize&         aBasis,
   if (eStyleUnit_Percent == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.top = CalcPercentPadding(aBasis.height, styleCoord);
   }
+  else if (eStyleUnit_Calc == aPaddingData.mPadding.GetTopUnit()) {
+    aPadding.top = (NS_UNCONSTRAINEDSIZE == aBasis.height)
+                   ? 0 : styleCoord.ResolveCalc(aBasis.height);
+  }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.top = styleCoord.GetCoordValue();
   }
@@ -4065,6 +4077,10 @@ GetPaddingFor(const nsSize&         aBasis,
   aPaddingData.mPadding.GetRight(styleCoord);
   if (eStyleUnit_Percent == aPaddingData.mPadding.GetRightUnit()) {
     aPadding.right = CalcPercentPadding(aBasis.width, styleCoord);
+  }
+  else if (eStyleUnit_Calc == aPaddingData.mPadding.GetRightUnit()) {
+    aPadding.right = (NS_UNCONSTRAINEDSIZE == aBasis.width)
+                     ? 0 : styleCoord.ResolveCalc(aBasis.width);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.right = styleCoord.GetCoordValue();
@@ -4074,6 +4090,10 @@ GetPaddingFor(const nsSize&         aBasis,
   if (eStyleUnit_Percent == aPaddingData.mPadding.GetBottomUnit()) {
     aPadding.bottom = CalcPercentPadding(aBasis.height, styleCoord);
   }
+  else if (eStyleUnit_Calc == aPaddingData.mPadding.GetBottomUnit()) {
+    aPadding.bottom = (NS_UNCONSTRAINEDSIZE == aBasis.height)
+                      ? 0 : styleCoord.ResolveCalc(aBasis.height);
+  }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.bottom = styleCoord.GetCoordValue();
   }
@@ -4081,6 +4101,10 @@ GetPaddingFor(const nsSize&         aBasis,
   aPaddingData.mPadding.GetLeft(styleCoord);
   if (eStyleUnit_Percent == aPaddingData.mPadding.GetLeftUnit()) {
     aPadding.left = CalcPercentPadding(aBasis.width, styleCoord);
+  }
+  else if (eStyleUnit_Calc == aPaddingData.mPadding.GetLeftUnit()) {
+    aPadding.left = (NS_UNCONSTRAINEDSIZE == aBasis.width)
+                    ? 0 : styleCoord.ResolveCalc(aBasis.width);
   }
   else if (eStyleUnit_Coord == aPaddingData.mPadding.GetTopUnit()) {
     aPadding.left = styleCoord.GetCoordValue();
@@ -4214,6 +4238,9 @@ nsTableFrame::IsAutoHeight()
       if (position->mHeight.GetPercentValue() > 0.0f) {
         isAuto = PR_FALSE;
       }
+      break;
+    case eStyleUnit_Calc:
+      isAuto = PR_FALSE;
       break;
     default:
       break;

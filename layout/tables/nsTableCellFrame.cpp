@@ -839,8 +839,9 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
       (eReflowReason_StyleChange == aReflowState.reason)) {
     kidOrigin.MoveTo(leftInset, topInset);
   } else {
-    // handle percent padding-left which was 0 during initial reflow
-    if (eStyleUnit_Percent == aReflowState.mStylePadding->mPadding.GetLeftUnit()) {
+    // handle percent/calc padding-left which was 0 during initial reflow
+    nsStyleUnit padLeftUnit = aReflowState.mStylePadding->mPadding.GetLeftUnit();
+    if (eStyleUnit_Percent == padLeftUnit || eStyleUnit_Calc == padLeftUnit) {
       nsRect kidRect = firstKid->GetRect();
       // only move in the x direction for the same reason as above
       kidOrigin.MoveTo(leftInset, kidRect.y);
@@ -900,7 +901,8 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
   nscoord smallestMinWidth = 0;
   if (eCompatibility_NavQuirks == compatMode) {
     if ((pos->mWidth.GetUnit() != eStyleUnit_Coord)   &&
-        (pos->mWidth.GetUnit() != eStyleUnit_Percent)) {
+        (pos->mWidth.GetUnit() != eStyleUnit_Percent) &&
+        (pos->mWidth.GetUnit() != eStyleUnit_Calc)) {
       if (PR_TRUE == GetContentEmpty()) {
         if (border.left > 0) 
           smallestMinWidth += onePixel;
@@ -926,7 +928,8 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
   }
   if (0 == kidSize.height) {
     if ((pos->mHeight.GetUnit() != eStyleUnit_Coord) &&
-        (pos->mHeight.GetUnit() != eStyleUnit_Percent)) {
+        (pos->mHeight.GetUnit() != eStyleUnit_Percent) &&
+        (pos->mHeight.GetUnit() != eStyleUnit_Calc)) {
       PRInt32 pixHeight = (eCompatibility_NavQuirks == compatMode) ? 1 : 0;
       kidSize.height = NSIntPixelsToTwips(pixHeight, p2t);
     }

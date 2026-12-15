@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla Table Layout calc() Width Test</title>
+<style type="text/css">
+  body { margin: 0; padding: 0; font-family: sans-serif; }
+  .wrap { width: 800px; padding: 0; border: 0; }
+  table { border-collapse: collapse; border-spacing: 0; border: 0; padding: 0; margin: 0; }
+  td { padding: 0; border: 0; }
+
+  #t-fixed { table-layout: fixed; width: calc(100% - 20px); }
+  #t-auto  { table-layout: auto;  width: calc(100% - 20px); }
+
+  #t-fixed-col  { table-layout: fixed; width: 800px; }
+  #t-fixed-cell { table-layout: fixed; width: 800px; }
+  #t-auto-col   { table-layout: auto;  width: 800px; }
+  #t-auto-cell  { table-layout: auto;  width: 800px; }
+</style>
+</head>
+<body>
+  <div class="wrap" id="wrap-fixed">
+    <table id="t-fixed">
+      <tr>
+        <td id="tf-main">Long forum title text that should not wrap per letter</td>
+        <td id="tf-num" style="width: 60px">1</td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="wrap" id="wrap-auto">
+    <table id="t-auto">
+      <tr>
+        <td>Short</td>
+        <td>1</td>
+      </tr>
+    </table>
+  </div>
+
+  <div class="wrap">
+    <table id="t-fixed-col">
+      <col style="width: calc(25% + 20px)">
+      <col>
+      <tr>
+        <td id="fc-c1">A</td>
+        <td id="fc-c2">B</td>
+      </tr>
+    </table>
+
+    <table id="t-fixed-cell">
+      <tr>
+        <td id="ft-c1" style="width: calc(25% + 40px)">A</td>
+        <td id="ft-c2">B</td>
+      </tr>
+    </table>
+
+    <table id="t-auto-col">
+      <col style="width: calc(25% + 20px)">
+      <col>
+      <tr>
+        <td id="ac-c1">A</td>
+        <td id="ac-c2">B</td>
+      </tr>
+    </table>
+
+    <table id="t-auto-cell">
+      <tr>
+        <td id="at-c1" style="width: calc(25% + 40px)">A</td>
+        <td id="at-c2">B</td>
+      </tr>
+    </table>
+  </div>
+
+  <pre id="out"></pre>
+  <script type="text/javascript">
+  (function() {
+    var out = [];
+    function assert(id, cond, msg) {
+      out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    }
+    function approx(a, b) {
+      return Math.abs(a - b) <= 1;
+    }
+
+    try {
+      /* 1. Fixed table with width: calc(100% - 20px) */
+      var wrapFixed = document.getElementById("wrap-fixed");
+      var tFixed = document.getElementById("t-fixed");
+      var tfMain = document.getElementById("tf-main");
+      var tfW = tFixed.offsetWidth;
+      var tfMainW = tfMain.offsetWidth;
+      assert("fixed-table-calc",
+             approx(tfW, 780) && approx(tfMainW, 720),
+             "fixed table width=" + tfW + " (expect 780), main col=" + tfMainW + " (expect 720)");
+
+      wrapFixed.style.width = "600px";
+      var tfResizedW = tFixed.offsetWidth;
+      assert("fixed-table-calc-resize",
+             approx(tfResizedW, 580),
+             "resized fixed table width=" + tfResizedW + " (expect 580)");
+
+      /* 2. Auto table with width: calc(100% - 20px) */
+      var wrapAuto = document.getElementById("wrap-auto");
+      var tAuto = document.getElementById("t-auto");
+      var taW = tAuto.offsetWidth;
+      assert("auto-table-calc",
+             approx(taW, 780),
+             "auto table width=" + taW + " (expect 780)");
+
+      wrapAuto.style.width = "600px";
+      var taResizedW = tAuto.offsetWidth;
+      assert("auto-table-calc-resize",
+             approx(taResizedW, 580),
+             "resized auto table width=" + taResizedW + " (expect 580)");
+
+      /* 3. Cell and column width: calc(<percent> + <length>) in fixed and auto layout */
+      var fc1 = document.getElementById("fc-c1").offsetWidth;
+      var ft1 = document.getElementById("ft-c1").offsetWidth;
+      var ac1 = document.getElementById("ac-c1").offsetWidth;
+      var at1 = document.getElementById("at-c1").offsetWidth;
+      assert("cell-calc",
+             approx(fc1, 220) && approx(ft1, 240) && approx(ac1, 220) && approx(at1, 240),
+             "fixed-col=" + fc1 + " (220), fixed-cell=" + ft1 + " (240), " +
+             "auto-col=" + ac1 + " (220), auto-cell=" + at1 + " (240)");
+    } catch (ex) {
+      assert("exception", false, "unexpected exception: " + ex);
+    }
+
+    document.getElementById("out").appendChild(document.createTextNode(out.join("\n")));
+  })();
+  </script>
+</body>
+</html>

@@ -70,7 +70,8 @@ FixedTableLayoutStrategy::AssignNonPctColumnWidths(nscoord                  aCom
   // NS_ASSERTION(aComputedWidth != NS_UNCONSTRAINEDSIZE, "bad computed width");
   const nsStylePosition* tablePosition = mTableFrame->GetStylePosition();
   PRBool tableIsFixedWidth = eStyleUnit_Coord   == tablePosition->mWidth.GetUnit() ||
-                             eStyleUnit_Percent == tablePosition->mWidth.GetUnit();
+                             eStyleUnit_Percent == tablePosition->mWidth.GetUnit() ||
+                             eStyleUnit_Calc    == tablePosition->mWidth.GetUnit();
 
   PRInt32 numCols = mTableFrame->GetColCount();
   PRInt32 colX;
@@ -131,6 +132,17 @@ FixedTableLayoutStrategy::AssignNonPctColumnWidths(nscoord                  aCom
       colFrame->SetWidth(PCT, colWidths[colX]);
       percTotal+=colWidths[colX];
     }
+    else if ((eStyleUnit_Calc == colPosition->mWidth.GetUnit()) &&
+             (aComputedWidth != NS_UNCONSTRAINEDSIZE)) {
+      nscoord calcBasis = PR_MAX(0, availWidth);
+      nscoord calcWidth = colPosition->mWidth.ResolveCalc(calcBasis);
+      if (calcWidth < 0) {
+        calcWidth = 0;
+      }
+      colWidths[colX] = nsTableFrame::RoundToPixel(calcWidth, pixelToTwips);
+      colFrame->SetWidth(PCT, colWidths[colX]);
+      percTotal += colWidths[colX];
+    }
     else if (eStyleUnit_Proportional == colPosition->mWidth.GetUnit() &&
       colPosition->mWidth.GetIntValue() > 0) {
       propInfo[colX] = colPosition->mWidth.GetIntValue();
@@ -164,6 +176,22 @@ FixedTableLayoutStrategy::AssignNonPctColumnWidths(nscoord                  aCom
           cellWidth = NSToCoordRound(percent * (float) availWidth) + borderPadding.left + borderPadding.right;
           colWidths[colX] = nsTableFrame::RoundToPixel(NSToCoordRound(((float) cellWidth) / ((float) colSpan)),
                                                                       pixelToTwips); 
+          colFrame->SetWidth(PCT, colWidths[colX]);
+          percTotal += colWidths[colX];
+        }
+        else if ((eStyleUnit_Calc == cellPosition->mWidth.GetUnit()) &&
+                 (aComputedWidth != NS_UNCONSTRAINEDSIZE)) {
+          nscoord calcBasis = PR_MAX(0, availWidth);
+          nscoord calcWidth = cellPosition->mWidth.ResolveCalc(calcBasis);
+          if (calcWidth < 0) {
+            calcWidth = 0;
+          }
+          // need to add border and padding into calc width
+          nsMargin borderPadding = nsTableFrame::GetBorderPadding(nsSize(aReflowState.mComputedWidth, 0),
+                                                                  pixelToTwips, cellFrame);
+          cellWidth = calcWidth + borderPadding.left + borderPadding.right;
+          colWidths[colX] = nsTableFrame::RoundToPixel(NSToCoordRound(((float) cellWidth) / ((float) colSpan)),
+                                                                      pixelToTwips);
           colFrame->SetWidth(PCT, colWidths[colX]);
           percTotal += colWidths[colX];
         }
