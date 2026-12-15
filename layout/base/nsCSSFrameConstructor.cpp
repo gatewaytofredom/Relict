@@ -8875,6 +8875,11 @@ GetAdjustedParentFrame(nsIFrame*       aParentFrame,
   return (newParent) ? newParent : aParentFrame;
 }
 
+extern void RZInvalidateHasOnChildMutation(nsIPresShell* aPresShell,
+                                           nsIContent* aContainer,
+                                           nsIContent* aChild,
+                                           PRInt32 aNewIndexInContainer);
+
 nsresult
 nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
                                        PRInt32         aNewIndexInContainer)
@@ -8906,6 +8911,9 @@ nsCSSFrameConstructor::ContentAppended(nsIContent*     aContainer,
 
   }
 #endif // MOZ_XUL
+
+  RZInvalidateHasOnChildMutation(mPresShell, aContainer, nsnull,
+                                 aNewIndexInContainer);
 
   // Get the frame associated with the content
   nsIFrame* parentFrame = GetFrameFor(aContainer);
@@ -9577,6 +9585,10 @@ nsCSSFrameConstructor::ContentInserted(nsIContent*            aContainer,
     return NS_OK;
 #endif // MOZ_XUL
   
+  if (aContainer && !aInReinsertContent) {
+    RZInvalidateHasOnChildMutation(mPresShell, aContainer, aChild, -1);
+  }
+
   // If we have a null parent, then this must be the document element
   // being inserted
   if (! aContainer) {
@@ -10236,6 +10248,10 @@ nsCSSFrameConstructor::ContentRemoved(nsIContent*     aContainer,
   nsFrameManager *frameManager = mPresShell->FrameManager();
   nsPresContext *presContext = mPresShell->GetPresContext();
   nsresult                  rv = NS_OK;
+
+  if (aContainer && !aInReinsertContent) {
+    RZInvalidateHasOnChildMutation(mPresShell, aContainer, aChild, -1);
+  }
 
   // Find the child frame that maps the content
   nsIFrame* childFrame;

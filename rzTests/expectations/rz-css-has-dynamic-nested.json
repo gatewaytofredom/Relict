@@ -1,0 +1,13 @@
+{
+  "file": "rz-css-has-dynamic-nested.htm",
+  "min_pass": 7,
+  "proof": {
+    "prefs": {
+      "layout.css.has-selector.enabled": false
+    },
+    "expect_fail": [
+      "dyn-has-child-append-remove",
+      "deep-has-nested"
+    ]
+  }
+}

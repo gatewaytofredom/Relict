@@ -44,6 +44,9 @@
 #include "nsIStyleRuleProcessor.h"
 
 #define RZ_HAS_MAX_DEPTH 256
+#define RZ_HAS_MAX_PARSE_DEPTH 32
+
+static PRBool gHasAnyHasSelectorParsed = PR_FALSE;
 
 PRBool
 RZIsHasSelectorEnabled()
@@ -218,7 +221,8 @@ CSSParserImpl::ParseHasSelectorList(PRInt32&       aDataMask,
                                     nsCSSSelector& aSelector,
                                     nsresult&      aErrorCode)
 {
-  if (!RZIsHasSelectorEnabled() || mParsingHas) {
+  static PRInt32 sHasParseDepth = 0;
+  if (!RZIsHasSelectorEnabled() || sHasParseDepth >= RZ_HAS_MAX_PARSE_DEPTH) {
     REPORT_UNEXPECTED_TOKEN(PEPseudoSelBadName);
     return eSelectorParsingStatus_Error;
   }
@@ -284,7 +288,7 @@ CSSParserImpl::ParseHasSelectorList(PRInt32&       aDataMask,
     }
   }
 
-  mParsingHas = PR_TRUE;
+  ++sHasParseDepth;
   nsCSSSelectorList* head = nsnull;
   nsCSSSelectorList* tail = nsnull;
 
@@ -300,7 +304,6 @@ CSSParserImpl::ParseHasSelectorList(PRInt32&       aDataMask,
       sub->mSection = mSection;
       sub->mNameSpaceMap = mNameSpaceMap;
       sub->mSheet = mSheet;
-      sub->mParsingHas = PR_TRUE;
 #ifdef MOZ_SVG
       sub->mSVGMode = mSVGMode;
 #endif
@@ -346,7 +349,7 @@ CSSParserImpl::ParseHasSelectorList(PRInt32&       aDataMask,
       rawSub->Release();
     }
   }
-  mParsingHas = PR_FALSE;
+  --sHasParseDepth;
   FreeHasItemStrings(items);
 
   if (!head) {
@@ -377,6 +380,7 @@ CSSParserImpl::ParseHasSelectorList(PRInt32&       aDataMask,
     }
     hasTail->mNext = head;
   }
+  gHasAnyHasSelectorParsed = PR_TRUE;
   return eSelectorParsingStatus_Continue;
 }
 
@@ -693,6 +697,13 @@ SelectorDependsOnChange(nsCSSSelector* aSel,
         return PR_TRUE;
       }
     }
+    for (nsCSSSelectorList* hasItem = cur->mHasList; hasItem;
+         hasItem = hasItem->mNext) {
+      if (SelectorDependsOnChange(hasItem->mSelectors, aContent, aIDAttr,
+                                  aClassAttr, aStateMask, aAttribute)) {
+        return PR_TRUE;
+      }
+    }
   }
   return PR_FALSE;
 }
@@ -737,4 +748,38 @@ RZCheckHasInvalidation(nsPresContext* aPresContext,
       }
     }
   }
+}
+
+void
+RZInvalidateHasOnChildMutation(nsIPresShell* aPresShell,
+                               nsIContent* aContainer,
+                               nsIContent* aChild,
+                               PRInt32 aNewIndexInContainer)
+{
+  if (!aPresShell || !aContainer || !gHasAnyHasSelectorParsed ||
+      !RZIsHasSelectorEnabled()) {
+    return;
+  }
+
+  if (aChild) {
+    if (!aChild->IsContentOfType(nsIContent::eELEMENT)) {
+      return;
+    }
+  } else if (aNewIndexInContainer >= 0) {
+    PRBool hasElement = PR_FALSE;
+    PRUint32 count = aContainer->GetChildCount();
+    PRUint32 i;
+    for (i = PRUint32(aNewIndexInContainer); i < count; ++i) {
+      nsIContent* child = aContainer->GetChildAt(i);
+      if (child && child->IsContentOfType(nsIContent::eELEMENT)) {
+        hasElement = PR_TRUE;
+        break;
+      }
+    }
+    if (!hasElement) {
+      return;
+    }
+  }
+
+  aPresShell->ReconstructStyleData();
 }

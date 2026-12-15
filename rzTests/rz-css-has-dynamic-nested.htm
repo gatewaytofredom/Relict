@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS :has() Dynamic Child Invalidation and Nested :has()</title>
+<style>
+  #p { color: rgb(1, 1, 1); }
+  #p:has(> .added) { color: rgb(0, 0, 100); }
+
+  #outer { color: rgb(3, 3, 3); }
+  #outer:has(.deep-added) { color: rgb(0, 120, 0); }
+
+  #sib-a { color: rgb(4, 4, 4); }
+  #sib-a:has(+ .sib-added) { color: rgb(120, 0, 120); }
+
+  #deep-has, #deep-has-miss, #deep-has-dyn { color: rgb(2, 2, 2); }
+  #deep-has:has(> div:has(> div:has(> span.leaf))) { color: rgb(44, 55, 66); }
+  #deep-has-miss:has(> div:has(> div:has(> span.leaf))) { color: rgb(44, 55, 66); }
+  #deep-has-dyn:has(> div:has(> span.dyn-leaf)) { color: rgb(77, 88, 99); }
+</style>
+</head>
+<body>
+  <pre id="out"></pre>
+
+  <div id="p"><span id="p-base">base</span></div>
+
+  <div id="outer"><div id="inner"><span>base</span></div></div>
+
+  <div><div id="sib-a">a</div><div id="sib-end">end</div></div>
+
+  <div id="deep-has"><div><div><span class="leaf">dh</span></div></div></div>
+  <div id="deep-has-miss"><div><div><span>no-leaf</span></div></div></div>
+  <div id="deep-has-dyn"><div><span id="dyn-leaf-el">x</span></div></div>
+
+<script>
+(function() {
+  var out = [];
+  function colorOf(id) {
+    return window.getComputedStyle(document.getElementById(id), null).getPropertyValue("color");
+  }
+  function assert(tag, cond, msg) {
+    out.push((cond ? "PASS [" : "FAIL [") + tag + "]: " + msg);
+  }
+
+  try {
+    // 1. Dynamic appendChild / removeChild / insertBefore invalidation
+    var p = document.getElementById("p");
+    var added = document.createElement("span");
+    added.className = "added";
+
+    var beforeAppend = colorOf("p");
+    p.appendChild(added);
+    var afterAppend = colorOf("p");
+    p.removeChild(added);
+    var afterRemove = colorOf("p");
+    assert("dyn-has-child-append-remove",
+           beforeAppend === "rgb(1, 1, 1)" &&
+           afterAppend === "rgb(0, 0, 100)" &&
+           afterRemove === "rgb(1, 1, 1)",
+           "appendChild and removeChild invalidate #p:has(> .added)");
+
+    var pBase = document.getElementById("p-base");
+    p.insertBefore(added, pBase);
+    var afterInsert = colorOf("p");
+    p.removeChild(added);
+    var afterInsertRemove = colorOf("p");
+    assert("dyn-has-child-append-remove",
+           afterInsert === "rgb(0, 0, 100)" &&
+           afterInsertRemove === "rgb(1, 1, 1)",
+           "insertBefore and removeChild invalidate #p:has(> .added)");
+
+    var inner = document.getElementById("inner");
+    var deepAdded = document.createElement("em");
+    deepAdded.className = "deep-added";
+    inner.appendChild(deepAdded);
+    var outerAfterAppend = colorOf("outer");
+    inner.removeChild(deepAdded);
+    var outerAfterRemove = colorOf("outer");
+    assert("dyn-has-child-append-remove",
+           outerAfterAppend === "rgb(0, 120, 0)" &&
+           outerAfterRemove === "rgb(3, 3, 3)",
+           "descendant appendChild/removeChild invalidates #outer:has(.deep-added)");
+
+    var sibA = document.getElementById("sib-a");
+    var sibEnd = document.getElementById("sib-end");
+    var sibNew = document.createElement("div");
+    sibNew.className = "sib-added";
+    sibA.parentNode.insertBefore(sibNew, sibEnd);
+    var sibAfterInsert = colorOf("sib-a");
+    sibA.parentNode.removeChild(sibNew);
+    var sibAfterRemove = colorOf("sib-a");
+    assert("dyn-has-child-append-remove",
+           sibAfterInsert === "rgb(120, 0, 120)" &&
+           sibAfterRemove === "rgb(4, 4, 4)",
+           "sibling insertBefore/removeChild invalidates #sib-a:has(+ .sib-added)");
+
+    // 2. Nested :has() matching and dynamic invalidation
+    assert("deep-has-nested",
+           colorOf("deep-has") === "rgb(44, 55, 66)",
+           "3-deep nested :has(> div:has(> div:has(> span.leaf))) matches");
+
+    assert("deep-has-nested",
+           colorOf("deep-has-miss") === "rgb(2, 2, 2)",
+           "3-deep nested :has() does not match when inner leaf class missing");
+
+    var dynLeafBefore = colorOf("deep-has-dyn");
+    document.getElementById("dyn-leaf-el").className = "dyn-leaf";
+    var dynLeafAfter = colorOf("deep-has-dyn");
+    document.getElementById("dyn-leaf-el").className = "";
+    var dynLeafReset = colorOf("deep-has-dyn");
+    assert("deep-has-nested",
+           dynLeafBefore === "rgb(2, 2, 2)" &&
+           dynLeafAfter === "rgb(77, 88, 99)" &&
+           dynLeafReset === "rgb(2, 2, 2)",
+           "dynamic class change inside nested :has() invalidates outer :has()");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
