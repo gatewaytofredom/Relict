@@ -252,45 +252,48 @@ nsresult nsWebPDecoder::FinishDecode()
         free(pixels);
         return NS_ERROR_OUT_OF_MEMORY;
     }
-    size_t colorBytes = (size_t)bpr * (size_t)height;
-    color = (PRUint8*)malloc(colorBytes);
+    color = (PRUint8*)malloc((size_t)bpr);
     if (!color) { free(pixels); return NS_ERROR_OUT_OF_MEMORY; }
     if (hasAlpha) {
-        size_t alphaBytes = (size_t)abpr * (size_t)height;
-        alpha = (PRUint8*)malloc(alphaBytes);
+        alpha = (PRUint8*)malloc((size_t)abpr);
         if (!alpha) { free(pixels); free(color); return NS_ERROR_OUT_OF_MEMORY; }
     }
 
+    /* Upload one row at a time: gfxImageFrame::SetImageData/SetAlphaData flip
+     * each row individually on MOZ_PLATFORM_IMAGES_BOTTOM_TO_TOP (Win32), so
+     * bulk height*stride calls fail bounds checks on Windows. */
+    rv = NS_OK;
     for (y = 0; y < height; ++y) {
         const rz_u32* src = pixels + (size_t)y * width;
-        PRUint8* dst = color + (size_t)y * bpr;
-        PRUint8* adst = alpha ? alpha + (size_t)y * abpr : nsnull;
+        memset(color, 0, (size_t)bpr);
+        if (alpha)
+            memset(alpha, 0, (size_t)abpr);
         for (x = 0; x < width; ++x) {
             rz_u32 px = src[x];
 #if defined(WORDS_BIGENDIAN) || defined(IS_BIG_ENDIAN)
-            dst[x * 3 + 0] = (PRUint8)((px >> 16) & 0xff); /* R */
-            dst[x * 3 + 1] = (PRUint8)((px >> 8) & 0xff);  /* G */
-            dst[x * 3 + 2] = (PRUint8)(px & 0xff);         /* B */
+            color[x * 3 + 0] = (PRUint8)((px >> 16) & 0xff); /* R */
+            color[x * 3 + 1] = (PRUint8)((px >> 8) & 0xff);  /* G */
+            color[x * 3 + 2] = (PRUint8)(px & 0xff);         /* B */
 #else
-            dst[x * 3 + 0] = (PRUint8)(px & 0xff);         /* B */
-            dst[x * 3 + 1] = (PRUint8)((px >> 8) & 0xff);  /* G */
-            dst[x * 3 + 2] = (PRUint8)((px >> 16) & 0xff); /* R */
+            color[x * 3 + 0] = (PRUint8)(px & 0xff);         /* B */
+            color[x * 3 + 1] = (PRUint8)((px >> 8) & 0xff);  /* G */
+            color[x * 3 + 2] = (PRUint8)((px >> 16) & 0xff); /* R */
 #endif
-            if (adst)
-                adst[x] = (PRUint8)((px >> 24) & 0xff);    /* A */
+            if (alpha)
+                alpha[x] = (PRUint8)((px >> 24) & 0xff);     /* A */
+        }
+        rv = mFrame->SetImageData(color, bpr, (PRUint32)y * bpr);
+        if (NS_FAILED(rv)) break;
+        if (alpha) {
+            rv = mFrame->SetAlphaData(alpha, abpr, (PRUint32)y * abpr);
+            if (NS_FAILED(rv)) break;
         }
     }
     free(pixels);
-
-    rv = mFrame->SetImageData(color, (PRUint32)bpr * (PRUint32)height, 0);
     free(color);
-    NS_ENSURE_SUCCESS(rv, rv);
-
-    if (alpha) {
-        rv = mFrame->SetAlphaData(alpha, (PRUint32)abpr * (PRUint32)height, 0);
+    if (alpha)
         free(alpha);
-        NS_ENSURE_SUCCESS(rv, rv);
-    }
+    NS_ENSURE_SUCCESS(rv, rv);
 
     mFrame->SetMutable(PR_FALSE);
 

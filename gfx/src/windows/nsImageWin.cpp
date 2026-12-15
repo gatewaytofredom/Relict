@@ -168,6 +168,7 @@ nsresult nsImageWin::Init(PRInt32 aWidth, PRInt32 aHeight, PRInt32 aDepth,
     mBHead = nsnull;
     return NS_ERROR_OUT_OF_MEMORY;
   }
+  memset(mImageBits, 0, mSizeImage);
 
   // Need to clear the entire buffer so an incrementally loaded image
   // will not have garbage rendered for the unloaded bits.
@@ -210,6 +211,7 @@ nsresult nsImageWin::Init(PRInt32 aWidth, PRInt32 aHeight, PRInt32 aDepth,
       mImageBits = nsnull;
       return NS_ERROR_OUT_OF_MEMORY;
     }
+    memset(mAlphaBits, 0, mARowBytes * aHeight);
   }
 
 

@@ -243,8 +243,10 @@ nsresult nsSVGDecoder::DecodeIfComplete(PRBool aForce)
   mFrame->GetImageBytesPerRow(&bpr);
   {
     PRUint32 abpr = 0;
-    PRUint8 *colorBits = nsnull;
-    PRUint8 *alphaBits = nsnull;
+    PRUint8 *colorRow = nsnull;
+    PRUint8 *alphaRow = nsnull;
+    PRBool isOneBitAlpha = (format == gfxIFormats::RGB_A1 ||
+                            format == gfxIFormats::BGR_A1);
 
     mFrame->GetAlphaBytesPerRow(&abpr);
 
@@ -257,30 +259,31 @@ nsresult nsSVGDecoder::DecodeIfComplete(PRBool aForce)
       return NS_ERROR_OUT_OF_MEMORY;
     }
 
-    PRUint32 colorBytes = bpr * (PRUint32)height;
-    PRUint32 alphaBytes = abpr * (PRUint32)height;
-    colorBits = (PRUint8 *)nsMemory::Alloc(colorBytes);
-    alphaBits = (PRUint8 *)nsMemory::Alloc(alphaBytes);
-    if (!colorBits || !alphaBits) {
-      if (colorBits) nsMemory::Free(colorBits);
-      if (alphaBits) nsMemory::Free(alphaBits);
+    colorRow = (PRUint8 *)nsMemory::Alloc(bpr);
+    alphaRow = (PRUint8 *)nsMemory::Alloc(abpr);
+    if (!colorRow || !alphaRow) {
+      if (colorRow) nsMemory::Free(colorRow);
+      if (alphaRow) nsMemory::Free(alphaRow);
       nsMemory::Free(pixels);
       mError = PR_TRUE;
       if (mObserver) mObserver->OnStopDecode(nsnull, NS_ERROR_OUT_OF_MEMORY, nsnull);
       return NS_ERROR_OUT_OF_MEMORY;
     }
 
-    /* split the packed RGBA buffer into color and alpha planes, honoring
-     * the frame's row strides (which may be padded) */
+    /* Split packed RGBA into color and alpha planes one row at a time.
+     * gfxImageFrame::SetImageData/SetAlphaData flip each row individually on
+     * MOZ_PLATFORM_IMAGES_BOTTOM_TO_TOP (Win32), so bulk height*stride calls
+     * fail bounds checks and leave frame buffers uninitialized. */
+    rv = NS_OK;
     {
       PRInt32 x, y;
       for (y = 0; y < height; y++) {
         const PRUint8 *srcRow = pixels + (size_t)y * (size_t)width * 4;
-        PRUint8 *dstRow = colorBits + (size_t)y * bpr;
-        PRUint8 *aRow = alphaBits + (size_t)y * abpr;
+        memset(colorRow, 0, bpr);
+        memset(alphaRow, 0, abpr);
         for (x = 0; x < width; x++) {
           const PRUint8 *src = srcRow + (size_t)x * 4;
-          PRUint8 *dst = dstRow + (size_t)x * 3;
+          PRUint8 *dst = colorRow + (size_t)x * 3;
 #if defined(XP_WIN) || defined(XP_OS2) || defined(XP_BEOS) || defined(MOZ_WIDGET_PHOTON)
           dst[0] = src[2]; /* B */
           dst[1] = src[1]; /* G */
@@ -290,16 +293,28 @@ nsresult nsSVGDecoder::DecodeIfComplete(PRBool aForce)
           dst[1] = src[1]; /* G */
           dst[2] = src[2]; /* B */
 #endif
-          aRow[x] = src[3];
+          if (isOneBitAlpha) {
+            if (src[3] >= 128) {
+              alphaRow[x >> 3] |= (PRUint8)(0x80 >> (x & 7));
+            }
+          } else {
+            alphaRow[x] = src[3];
+          }
         }
+        rv = mFrame->SetAlphaData(alphaRow, abpr, (PRUint32)y * abpr);
+        if (NS_FAILED(rv)) break;
+        rv = mFrame->SetImageData(colorRow, bpr, (PRUint32)y * bpr);
+        if (NS_FAILED(rv)) break;
       }
     }
     nsMemory::Free(pixels);
-
-    mFrame->SetAlphaData(alphaBits, abpr * (PRUint32)height, 0);
-    mFrame->SetImageData(colorBits, bpr * (PRUint32)height, 0);
-    nsMemory::Free(alphaBits);
-    nsMemory::Free(colorBits);
+    nsMemory::Free(alphaRow);
+    nsMemory::Free(colorRow);
+    if (NS_FAILED(rv)) {
+      mError = PR_TRUE;
+      if (mObserver) mObserver->OnStopDecode(nsnull, rv, nsnull);
+      return rv;
+    }
   }
 
   if (mObserver) {
