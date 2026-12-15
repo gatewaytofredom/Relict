@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla Encoding Edge Cases (TextEncoder.encodeInto, TextDecoder fatal/stream/utf-16le)</title>
+</head>
+<body>
+<h1>RetroZilla Encoding Edge Cases</h1>
+<div id="results">running...</div>
+<script type="text/javascript">
+  function check(id, name, cond) {
+    var div = document.getElementById('results');
+    var line = document.createElement('div');
+    line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+    div.appendChild(line);
+  }
+  function section(id, name, fn) {
+    try {
+      fn();
+    } catch (ex) {
+      check(id, name + ' (exception: ' + ex + ')', false);
+    }
+  }
+
+  section('textdecoder-fatal-stream', 'TextDecoder fatal TypeError and stream:true multi-byte reassembly', function() {
+    var tdFatal = new TextDecoder('utf-8', { fatal: true });
+    var fatalTypeErr = false;
+    try {
+      tdFatal.decode(new Uint8Array([0xFF, 0xFE]));
+    } catch (e) {
+      fatalTypeErr = (e instanceof TypeError);
+    }
+
+    var fatalStreamErr = false;
+    try {
+      var tdFS = new TextDecoder('utf-8', { fatal: true });
+      tdFS.decode(new Uint8Array([0xF0, 0x9F]), { stream: true });
+      tdFS.decode(new Uint8Array([0x41]), { stream: false });
+    } catch (e2) {
+      fatalStreamErr = (e2 instanceof TypeError);
+    }
+
+    var tdStream = new TextDecoder('utf-8');
+    var p1 = tdStream.decode(new Uint8Array([0xF0, 0x9F]), { stream: true });
+    var p2 = tdStream.decode(new Uint8Array([0x98, 0x80]), { stream: false });
+
+    var tdBom = new TextDecoder('utf-8');
+    var b1 = tdBom.decode(new Uint8Array([0xEF, 0xBB]), { stream: true });
+    var b2 = tdBom.decode(new Uint8Array([0xBF, 0x68, 0x69]), { stream: false });
+
+    check('textdecoder-fatal-stream',
+      'fatal throws TypeError and stream:true reassembles split emoji and BOM across stream:false',
+      fatalTypeErr && fatalStreamErr && (p1 + p2 === '\uD83D\uDE00') && (b1 + b2 === 'hi'));
+  });
+
+  section('textdecoder-utf16-encodeinto', 'TextDecoder utf-16le/be and TextEncoder.prototype.encodeInto', function() {
+    var td16 = new TextDecoder('utf-16le');
+    var u16ok = (td16.encoding === 'utf-16le') &&
+                (td16.decode(new Uint8Array([0x41, 0x00, 0x42, 0x00])) === 'AB');
+
+    var td16s = new TextDecoder('utf-16le');
+    var s1 = td16s.decode(new Uint8Array([0x3D, 0xD8, 0x00]), { stream: true });
+    var s2 = td16s.decode(new Uint8Array([0xDE]), { stream: false });
+    var u16StreamOk = (s1 + s2 === '\uD83D\uDE00');
+
+    var td16be = new TextDecoder('utf-16be');
+    var u16beOk = (td16be.encoding === 'utf-16be') &&
+                  (td16be.decode(new Uint8Array([0xFE, 0xFF, 0x00, 0x41])) === 'A');
+
+    var te = new TextEncoder();
+    var hasEncodeInto = (typeof te.encodeInto === 'function');
+    var buf1 = new Uint8Array(5);
+    var r1 = hasEncodeInto ? te.encodeInto('A\uD83D\uDE00Z', buf1) : null;
+    var buf2 = new Uint8Array(4);
+    var r2 = hasEncodeInto ? te.encodeInto('A\uD83D\uDE00Z', buf2) : null;
+
+    var eiOk = hasEncodeInto &&
+               r1.read === 3 && r1.written === 5 &&
+               buf1[0] === 0x41 && buf1[1] === 0xF0 && buf1[4] === 0x80 &&
+               r2.read === 1 && r2.written === 1 && buf2[1] === 0;
+
+    check('textdecoder-utf16-encodeinto',
+      'utf-16le/utf-16be decode and TextEncoder.encodeInto read/written boundaries',
+      u16ok && u16StreamOk && u16beOk && eiOk);
+  });
+</script>
+</body>
+</html>

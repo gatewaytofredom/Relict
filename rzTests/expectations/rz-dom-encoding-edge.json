@@ -1,0 +1,13 @@
+{
+  "file": "rz-dom-encoding-edge.htm",
+  "min_pass": 2,
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.encoding.enabled": false
+    },
+    "expect_fail": [
+      "textdecoder-fatal-stream",
+      "textdecoder-utf16-encodeinto"
+    ]
+  }
+}
