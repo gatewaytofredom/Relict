@@ -91,6 +91,7 @@ typedef enum REOp {
     REOP_CLASS         = 22, /* character class with index */
     REOP_NCLASS        = 23, /* negated character class with index */
     REOP_SIMPLE_END    = 23, /* end of 'simple opcodes' */
+    REOP_UCPROP        = 24, /* Unicode property escape \p{...}/\P{...} */
     REOP_QUANT         = 25, /* quantified atom: atom{1,2} */
     REOP_STAR          = 26, /* zero or more occurrences of kid */
     REOP_PLUS          = 27, /* one or more occurrences of kid */
@@ -120,6 +121,9 @@ typedef enum REOp {
     REOP_CONCAT        = 57, /* concatenation of terms (parse time only) */
     REOP_UCPAIR        = 58, /* astral char as UTF-16 surrogate pair:
                                 two inline jschar operands (unicode mode) */
+    REOP_LOOKBEHIND    = 59, /* zero width positive lookbehind assertion */
+    REOP_LOOKBEHIND_NOT = 60,/* zero width negative lookbehind assertion */
+    REOP_LOOKBEHINDTEST = 61,/* sentinel at end of lookbehind child */
 
     REOP_END
 } REOp;
@@ -166,6 +170,20 @@ struct RENode {
 
 #define CLASS_CACHE_SIZE    4
 
+typedef struct NamedGroupNode {
+    const jschar            *name;
+    size_t                  length;
+    size_t                  parenIndex;
+    struct NamedGroupNode   *next;
+} NamedGroupNode;
+
+typedef struct NamedBackrefNode {
+    RENode                  *node;
+    const jschar            *name;
+    size_t                  length;
+    struct NamedBackrefNode *next;
+} NamedBackrefNode;
+
 typedef struct CompilerState {
     JSContext       *context;
     JSTokenStream   *tokenStream; /* For reporting errors */
@@ -183,6 +201,10 @@ typedef struct CompilerState {
         size_t length;              /* since they're often the same */
         size_t index;
     } classCache[CLASS_CACHE_SIZE];
+    NamedGroupNode  *groupsHead;
+    NamedGroupNode  *groupsTail;
+    size_t          groupCount;
+    NamedBackrefNode *namedBackrefs;
     uint16          flags;
 } CompilerState;
 
@@ -341,6 +363,8 @@ typedef struct REGlobalData {
     JSArenaPool     pool;           /* It's faster to use one malloc'd pool
                                        than to malloc/free the three items
                                        that are allocated from this pool */
+    jsbytecode      *startpc;       /* non-NULL for lookbehind sub-match */
+    const jschar    *lookbehindEnd; /* target end cp for lookbehind */
 } REGlobalData;
 
 /*
@@ -410,6 +434,607 @@ isASCIIHexDigit(jschar c, uintN *digit)
         return JS_TRUE;
     }
     return JS_FALSE;
+}
+
+static JSBool
+ParseGroupName(CompilerState *state, const jschar **namep, size_t *lenp)
+{
+    const jschar *start = state->cp;
+    const jschar *p = start;
+    jschar c;
+
+    if (p >= state->cpend) {
+        js_ReportCompileErrorNumber(state->context, state->tokenStream,
+                                    JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_UNTERMINATED_REGEXP);
+        return JS_FALSE;
+    }
+    c = *p;
+    if (!JS_ISIDSTART(c)) {
+        js_ReportCompileErrorNumber(state->context, state->tokenStream,
+                                    JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_UNTERMINATED_REGEXP);
+        return JS_FALSE;
+    }
+    p++;
+    while (p < state->cpend && *p != '>') {
+        c = *p;
+        if (!JS_ISIDENT(c)) {
+            js_ReportCompileErrorNumber(state->context, state->tokenStream,
+                                        JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_UNTERMINATED_REGEXP);
+            return JS_FALSE;
+        }
+        p++;
+    }
+    if (p >= state->cpend || *p != '>') {
+        js_ReportCompileErrorNumber(state->context, state->tokenStream,
+                                    JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_UNTERMINATED_REGEXP);
+        return JS_FALSE;
+    }
+    *namep = start;
+    *lenp = (size_t)(p - start);
+    state->cp = p + 1;
+    return JS_TRUE;
+}
+
+static JSBool
+AddNamedGroup(CompilerState *state, const jschar *name, size_t len,
+              size_t parenIndex)
+{
+    NamedGroupNode *g;
+
+    for (g = state->groupsHead; g; g = g->next) {
+        if (g->length == len &&
+            memcmp(g->name, name, len * sizeof(jschar)) == 0) {
+            js_ReportCompileErrorNumber(state->context, state->tokenStream,
+                                        JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_UNTERMINATED_REGEXP);
+            return JS_FALSE;
+        }
+    }
+    JS_ARENA_ALLOCATE_CAST(g, NamedGroupNode *, &state->context->tempPool,
+                           sizeof(NamedGroupNode));
+    if (!g) {
+        JS_ReportOutOfMemory(state->context);
+        return JS_FALSE;
+    }
+    g->name = name;
+    g->length = len;
+    g->parenIndex = parenIndex;
+    g->next = NULL;
+    if (state->groupsTail)
+        state->groupsTail->next = g;
+    else
+        state->groupsHead = g;
+    state->groupsTail = g;
+    state->groupCount++;
+    return JS_TRUE;
+}
+
+size_t
+js_FindRegExpGroup(JSRegExp *re, const jschar *name, size_t length)
+{
+    size_t i;
+
+    if (!re || !re->groupList)
+        return 0;
+    for (i = 0; i < re->groupCount; i++) {
+        if (re->groupList[i].length == length &&
+            memcmp(re->groupList[i].name, name,
+                   length * sizeof(jschar)) == 0) {
+            return re->groupList[i].parenIndex + 1;
+        }
+    }
+    return 0;
+}
+
+static void
+ComputeRENodeLengths(RENode *node, size_t *minLenp, size_t *maxLenp,
+                     uintN depth)
+{
+    size_t totalMin = 0;
+    size_t totalMax = 0;
+    size_t kmin, kmax, kmin2, kmax2;
+    uintN qmin, qmax;
+
+    if (depth > 64) {
+        *minLenp = 0;
+        *maxLenp = 0xFFFF;
+        return;
+    }
+
+    while (node) {
+        kmin = 0;
+        kmax = 0;
+        switch (node->op) {
+        case REOP_EMPTY:
+        case REOP_BOL:
+        case REOP_EOL:
+        case REOP_WBDRY:
+        case REOP_WNONBDRY:
+        case REOP_ASSERT:
+        case REOP_ASSERT_NOT:
+        case REOP_LOOKBEHIND:
+        case REOP_LOOKBEHIND_NOT:
+            break;
+        case REOP_DOT:
+        case REOP_DIGIT:
+        case REOP_NONDIGIT:
+        case REOP_ALNUM:
+        case REOP_NONALNUM:
+        case REOP_SPACE:
+        case REOP_NONSPACE:
+        case REOP_FLAT1:
+        case REOP_FLAT1i:
+        case REOP_UCFLAT1:
+        case REOP_UCFLAT1i:
+        case REOP_CLASS:
+        case REOP_NCLASS:
+            kmin = 1;
+            kmax = 1;
+            break;
+        case REOP_UCPAIR:
+            kmin = 2;
+            kmax = 2;
+            break;
+        case REOP_UCPROP:
+            kmin = 1;
+            kmax = 2;
+            break;
+        case REOP_FLAT:
+        case REOP_FLATi:
+        case REOP_UCFLAT:
+        case REOP_UCFLATi:
+            kmin = node->u.flat.length;
+            kmax = node->u.flat.length;
+            break;
+        case REOP_LPAREN:
+        case REOP_LPARENNON:
+            ComputeRENodeLengths((RENode *) node->kid, &kmin, &kmax,
+                                 depth + 1);
+            break;
+        case REOP_ALT:
+            ComputeRENodeLengths((RENode *) node->kid, &kmin, &kmax,
+                                 depth + 1);
+            ComputeRENodeLengths((RENode *) node->u.kid2, &kmin2, &kmax2,
+                                 depth + 1);
+            if (kmin2 < kmin)
+                kmin = kmin2;
+            if (kmax2 > kmax)
+                kmax = kmax2;
+            break;
+        case REOP_ALTPREREQ:
+        case REOP_ALTPREREQ2:
+            ComputeRENodeLengths((RENode *) node->kid, &kmin, &kmax,
+                                 depth + 1);
+            ComputeRENodeLengths(node->u.altprereq.kid2, &kmin2, &kmax2,
+                                 depth + 1);
+            if (kmin2 < kmin)
+                kmin = kmin2;
+            if (kmax2 > kmax)
+                kmax = kmax2;
+            break;
+        case REOP_QUANT:
+            ComputeRENodeLengths((RENode *) node->kid, &kmin, &kmax,
+                                 depth + 1);
+            qmin = node->u.range.min;
+            qmax = node->u.range.max;
+            if (qmin == 0) {
+                kmin = 0;
+            } else if (kmin > 0) {
+                if (qmin > 0xFFFF / kmin)
+                    kmin = 0xFFFF;
+                else
+                    kmin *= qmin;
+            }
+            if (qmax == (uintN) -1 || kmax >= 0xFFFF) {
+                kmax = (kmax == 0 && qmax != (uintN) -1) ? 0 : 0xFFFF;
+            } else if (kmax > 0) {
+                if (qmax > 0xFFFF / kmax)
+                    kmax = 0xFFFF;
+                else
+                    kmax *= qmax;
+            }
+            break;
+        default:
+            kmin = 0;
+            kmax = 0xFFFF;
+            break;
+        }
+        totalMin += kmin;
+        if (totalMin > 0xFFFF)
+            totalMin = 0xFFFF;
+        if (totalMax >= 0xFFFF || kmax >= 0xFFFF) {
+            totalMax = 0xFFFF;
+        } else {
+            totalMax += kmax;
+            if (totalMax > 0xFFFF)
+                totalMax = 0xFFFF;
+        }
+        node = node->next;
+    }
+    *minLenp = totalMin;
+    *maxLenp = totalMax;
+}
+
+typedef enum REUnicodeProp {
+    REUCP_L = 0,
+    REUCP_LU,
+    REUCP_LL,
+    REUCP_LT,
+    REUCP_LM,
+    REUCP_LO,
+    REUCP_LC,
+    REUCP_M,
+    REUCP_MN,
+    REUCP_ME,
+    REUCP_MC,
+    REUCP_N,
+    REUCP_ND,
+    REUCP_NL,
+    REUCP_NO,
+    REUCP_Z,
+    REUCP_ZS,
+    REUCP_ZL,
+    REUCP_ZP,
+    REUCP_C,
+    REUCP_CN,
+    REUCP_CC,
+    REUCP_CF,
+    REUCP_CO,
+    REUCP_CS,
+    REUCP_P,
+    REUCP_PD,
+    REUCP_PS,
+    REUCP_PE,
+    REUCP_PC,
+    REUCP_PO,
+    REUCP_S,
+    REUCP_SM,
+    REUCP_SC,
+    REUCP_SK,
+    REUCP_SO,
+    REUCP_ASCII,
+    REUCP_AHEX,
+    REUCP_ALPHA,
+    REUCP_ANY,
+    REUCP_ASSIGNED,
+    REUCP_HEX,
+    REUCP_IDS,
+    REUCP_IDC,
+    REUCP_LOWER,
+    REUCP_UPPER,
+    REUCP_SPACE,
+    REUCP_EMOJI,
+    REUCP_SC_LATIN,
+    REUCP_SC_GREEK,
+    REUCP_SC_CYRILLIC,
+    REUCP_SC_HAN,
+    REUCP_SC_HIRAGANA,
+    REUCP_SC_KATAKANA,
+    REUCP_SC_COMMON
+} REUnicodeProp;
+
+typedef struct REUCPNameEntry {
+    const char  *name;
+    uint8       propId;
+} REUCPNameEntry;
+
+static const REUCPNameEntry reUCPGeneralCats[] = {
+    {"L", REUCP_L}, {"Letter", REUCP_L},
+    {"Lu", REUCP_LU}, {"Uppercase_Letter", REUCP_LU},
+    {"Ll", REUCP_LL}, {"Lowercase_Letter", REUCP_LL},
+    {"Lt", REUCP_LT}, {"Titlecase_Letter", REUCP_LT},
+    {"Lm", REUCP_LM}, {"Modifier_Letter", REUCP_LM},
+    {"Lo", REUCP_LO}, {"Other_Letter", REUCP_LO},
+    {"LC", REUCP_LC}, {"Cased_Letter", REUCP_LC},
+    {"M", REUCP_M}, {"Mark", REUCP_M},
+    {"Mn", REUCP_MN}, {"Nonspacing_Mark", REUCP_MN},
+    {"Me", REUCP_ME}, {"Enclosing_Mark", REUCP_ME},
+    {"Mc", REUCP_MC}, {"Spacing_Mark", REUCP_MC},
+    {"N", REUCP_N}, {"Number", REUCP_N},
+    {"Nd", REUCP_ND}, {"Decimal_Number", REUCP_ND}, {"digit", REUCP_ND},
+    {"Nl", REUCP_NL}, {"Letter_Number", REUCP_NL},
+    {"No", REUCP_NO}, {"Other_Number", REUCP_NO},
+    {"Z", REUCP_Z}, {"Separator", REUCP_Z},
+    {"Zs", REUCP_ZS}, {"Space_Separator", REUCP_ZS},
+    {"Zl", REUCP_ZL}, {"Line_Separator", REUCP_ZL},
+    {"Zp", REUCP_ZP}, {"Paragraph_Separator", REUCP_ZP},
+    {"C", REUCP_C}, {"Other", REUCP_C},
+    {"Cn", REUCP_CN}, {"Unassigned", REUCP_CN},
+    {"Cc", REUCP_CC}, {"Control", REUCP_CC}, {"cntrl", REUCP_CC},
+    {"Cf", REUCP_CF}, {"Format", REUCP_CF},
+    {"Co", REUCP_CO}, {"Private_Use", REUCP_CO},
+    {"Cs", REUCP_CS}, {"Surrogate", REUCP_CS},
+    {"P", REUCP_P}, {"Punctuation", REUCP_P}, {"punct", REUCP_P},
+    {"Pd", REUCP_PD}, {"Dash_Punctuation", REUCP_PD},
+    {"Ps", REUCP_PS}, {"Open_Punctuation", REUCP_PS},
+    {"Pe", REUCP_PE}, {"Close_Punctuation", REUCP_PE},
+    {"Pc", REUCP_PC}, {"Connector_Punctuation", REUCP_PC},
+    {"Po", REUCP_PO}, {"Other_Punctuation", REUCP_PO},
+    {"S", REUCP_S}, {"Symbol", REUCP_S},
+    {"Sm", REUCP_SM}, {"Math_Symbol", REUCP_SM},
+    {"Sc", REUCP_SC}, {"Currency_Symbol", REUCP_SC},
+    {"Sk", REUCP_SK}, {"Modifier_Symbol", REUCP_SK},
+    {"So", REUCP_SO}, {"Other_Symbol", REUCP_SO},
+    {NULL, 0}
+};
+
+static const REUCPNameEntry reUCPBinaryProps[] = {
+    {"ASCII", REUCP_ASCII},
+    {"ASCII_Hex_Digit", REUCP_AHEX}, {"AHex", REUCP_AHEX},
+    {"Alphabetic", REUCP_ALPHA}, {"Alpha", REUCP_ALPHA},
+    {"Any", REUCP_ANY},
+    {"Assigned", REUCP_ASSIGNED},
+    {"Hex_Digit", REUCP_HEX}, {"Hex", REUCP_HEX},
+    {"ID_Start", REUCP_IDS}, {"IDS", REUCP_IDS},
+    {"ID_Continue", REUCP_IDC}, {"IDC", REUCP_IDC},
+    {"Lowercase", REUCP_LOWER}, {"Lower", REUCP_LOWER},
+    {"Uppercase", REUCP_UPPER}, {"Upper", REUCP_UPPER},
+    {"White_Space", REUCP_SPACE}, {"space", REUCP_SPACE},
+    {"Emoji", REUCP_EMOJI},
+    {"Extended_Pictographic", REUCP_EMOJI},
+    {NULL, 0}
+};
+
+static const REUCPNameEntry reUCPScripts[] = {
+    {"Latin", REUCP_SC_LATIN}, {"Latn", REUCP_SC_LATIN},
+    {"Greek", REUCP_SC_GREEK}, {"Grek", REUCP_SC_GREEK},
+    {"Cyrillic", REUCP_SC_CYRILLIC}, {"Cyrl", REUCP_SC_CYRILLIC},
+    {"Han", REUCP_SC_HAN}, {"Hani", REUCP_SC_HAN},
+    {"Hiragana", REUCP_SC_HIRAGANA}, {"Hira", REUCP_SC_HIRAGANA},
+    {"Katakana", REUCP_SC_KATAKANA}, {"Kana", REUCP_SC_KATAKANA},
+    {"Common", REUCP_SC_COMMON}, {"Zyyy", REUCP_SC_COMMON},
+    {NULL, 0}
+};
+
+static JSBool
+MatchASCIIString(const jschar *s, size_t len, const char *lit)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+        if (!lit[i] || s[i] != (jschar)(unsigned char)lit[i])
+            return JS_FALSE;
+    }
+    return lit[len] == '\0';
+}
+
+static JSBool
+LookupUCPTable(const REUCPNameEntry *table, const jschar *name, size_t len,
+               uintN *propIdp)
+{
+    size_t i;
+
+    for (i = 0; table[i].name; i++) {
+        if (MatchASCIIString(name, len, table[i].name)) {
+            *propIdp = table[i].propId;
+            return JS_TRUE;
+        }
+    }
+    return JS_FALSE;
+}
+
+static JSBool
+ParseUnicodePropertyEscape(const jschar **srcp, const jschar *end,
+                           uintN *propIdp)
+{
+    const jschar *src = *srcp;
+    const jschar *name;
+    const jschar *eq = NULL;
+    size_t len, plen, vlen;
+    const jschar *val;
+
+    if (src >= end || *src != '{')
+        return JS_FALSE;
+    src++;
+    name = src;
+    while (src < end && *src != '}') {
+        if (*src == '=' && !eq)
+            eq = src;
+        src++;
+    }
+    if (src >= end || *src != '}' || src == name)
+        return JS_FALSE;
+
+    len = (size_t)(src - name);
+    *srcp = src + 1;
+
+    if (eq) {
+        plen = (size_t)(eq - name);
+        val = eq + 1;
+        vlen = (size_t)(src - val);
+        if (vlen == 0)
+            return JS_FALSE;
+        if (MatchASCIIString(name, plen, "General_Category") ||
+            MatchASCIIString(name, plen, "gc")) {
+            return LookupUCPTable(reUCPGeneralCats, val, vlen, propIdp);
+        }
+        if (MatchASCIIString(name, plen, "Script") ||
+            MatchASCIIString(name, plen, "sc") ||
+            MatchASCIIString(name, plen, "Script_Extensions") ||
+            MatchASCIIString(name, plen, "scx")) {
+            return LookupUCPTable(reUCPScripts, val, vlen, propIdp);
+        }
+        return JS_FALSE;
+    }
+
+    if (LookupUCPTable(reUCPGeneralCats, name, len, propIdp))
+        return JS_TRUE;
+    return LookupUCPTable(reUCPBinaryProps, name, len, propIdp);
+}
+
+static JSBool
+MatchUnicodeProperty(uint32 cp, uintN propId)
+{
+    uintN ct;
+
+    if (propId == REUCP_ANY)
+        return cp <= 0x10FFFF;
+    if (propId == REUCP_ASCII)
+        return cp <= 0x7F;
+    if (propId == REUCP_AHEX) {
+        return (cp >= '0' && cp <= '9') ||
+               (cp >= 'A' && cp <= 'F') ||
+               (cp >= 'a' && cp <= 'f');
+    }
+    if (propId == REUCP_HEX) {
+        return (cp >= '0' && cp <= '9') ||
+               (cp >= 'A' && cp <= 'F') ||
+               (cp >= 'a' && cp <= 'f') ||
+               (cp >= 0xFF10 && cp <= 0xFF19) ||
+               (cp >= 0xFF21 && cp <= 0xFF26) ||
+               (cp >= 0xFF41 && cp <= 0xFF46);
+    }
+
+    if (cp > 0xFFFF) {
+        switch (propId) {
+        case REUCP_L:
+        case REUCP_ALPHA:
+        case REUCP_IDS:
+        case REUCP_IDC:
+            return (cp >= 0x1D400 && cp <= 0x1D7FF) ||
+                   (cp >= 0x20000 && cp <= 0x2EBE0) ||
+                   (cp >= 0x30000 && cp <= 0x323AF);
+        case REUCP_N:
+        case REUCP_ND:
+            return cp >= 0x1D7CE && cp <= 0x1D7FF;
+        case REUCP_S:
+        case REUCP_SO:
+        case REUCP_EMOJI:
+            return cp >= 0x1F000 && cp <= 0x1FAFF;
+        case REUCP_SC_HAN:
+            return (cp >= 0x20000 && cp <= 0x2EBE0) ||
+                   (cp >= 0x30000 && cp <= 0x323AF);
+        case REUCP_ASSIGNED:
+            return (cp >= 0x10000 && cp <= 0x10FFFF);
+        default:
+            return JS_FALSE;
+        }
+    }
+
+    ct = JS_CTYPE((jschar)cp);
+    switch (propId) {
+    case REUCP_L:
+        return ct >= JSCT_UPPERCASE_LETTER && ct <= JSCT_OTHER_LETTER;
+    case REUCP_LU:
+    case REUCP_UPPER:
+        return ct == JSCT_UPPERCASE_LETTER;
+    case REUCP_LL:
+    case REUCP_LOWER:
+        return ct == JSCT_LOWERCASE_LETTER;
+    case REUCP_LT:
+        return ct == JSCT_TITLECASE_LETTER;
+    case REUCP_LM:
+        return ct == JSCT_MODIFIER_LETTER;
+    case REUCP_LO:
+        return ct == JSCT_OTHER_LETTER;
+    case REUCP_LC:
+        return ct >= JSCT_UPPERCASE_LETTER && ct <= JSCT_TITLECASE_LETTER;
+    case REUCP_M:
+        return ct >= JSCT_NON_SPACING_MARK && ct <= JSCT_COMBINING_SPACING_MARK;
+    case REUCP_MN:
+        return ct == JSCT_NON_SPACING_MARK;
+    case REUCP_ME:
+        return ct == JSCT_ENCLOSING_MARK;
+    case REUCP_MC:
+        return ct == JSCT_COMBINING_SPACING_MARK;
+    case REUCP_N:
+        return ct >= JSCT_DECIMAL_DIGIT_NUMBER && ct <= JSCT_OTHER_NUMBER;
+    case REUCP_ND:
+        return ct == JSCT_DECIMAL_DIGIT_NUMBER;
+    case REUCP_NL:
+        return ct == JSCT_LETTER_NUMBER;
+    case REUCP_NO:
+        return ct == JSCT_OTHER_NUMBER;
+    case REUCP_Z:
+        return ct >= JSCT_SPACE_SEPARATOR && ct <= JSCT_PARAGRAPH_SEPARATOR;
+    case REUCP_ZS:
+        return ct == JSCT_SPACE_SEPARATOR;
+    case REUCP_ZL:
+        return ct == JSCT_LINE_SEPARATOR;
+    case REUCP_ZP:
+        return ct == JSCT_PARAGRAPH_SEPARATOR;
+    case REUCP_C:
+        return ct == JSCT_UNASSIGNED || ct == JSCT_CONTROL ||
+               ct == JSCT_FORMAT || ct == JSCT_PRIVATE_USE ||
+               ct == JSCT_SURROGATE;
+    case REUCP_CN:
+        return ct == JSCT_UNASSIGNED;
+    case REUCP_CC:
+        return ct == JSCT_CONTROL;
+    case REUCP_CF:
+        return ct == JSCT_FORMAT;
+    case REUCP_CO:
+        return ct == JSCT_PRIVATE_USE;
+    case REUCP_CS:
+        return ct == JSCT_SURROGATE;
+    case REUCP_P:
+        return ct >= JSCT_DASH_PUNCTUATION && ct <= JSCT_OTHER_PUNCTUATION;
+    case REUCP_PD:
+        return ct == JSCT_DASH_PUNCTUATION;
+    case REUCP_PS:
+        return ct == JSCT_START_PUNCTUATION;
+    case REUCP_PE:
+        return ct == JSCT_END_PUNCTUATION;
+    case REUCP_PC:
+        return ct == JSCT_CONNECTOR_PUNCTUATION;
+    case REUCP_PO:
+        return ct == JSCT_OTHER_PUNCTUATION;
+    case REUCP_S:
+        return ct >= JSCT_MATH_SYMBOL && ct <= JSCT_OTHER_SYMBOL;
+    case REUCP_SM:
+        return ct == JSCT_MATH_SYMBOL;
+    case REUCP_SC:
+        return ct == JSCT_CURRENCY_SYMBOL;
+    case REUCP_SK:
+        return ct == JSCT_MODIFIER_SYMBOL;
+    case REUCP_SO:
+        return ct == JSCT_OTHER_SYMBOL;
+    case REUCP_ASSIGNED:
+        return ct != JSCT_UNASSIGNED;
+    case REUCP_ALPHA:
+    case REUCP_IDS:
+        return JS_ISLETTER((jschar)cp);
+    case REUCP_IDC:
+        return JS_ISIDPART((jschar)cp);
+    case REUCP_SPACE:
+        return JS_ISSPACE((jschar)cp);
+    case REUCP_EMOJI:
+        return (cp >= 0x2600 && cp <= 0x27BF) ||
+               (cp >= 0x2B50 && cp <= 0x2B55) ||
+               cp == 0x231A || cp == 0x231B || cp == 0x23F0 || cp == 0x23F3;
+    case REUCP_SC_LATIN:
+        return ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+                (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) ||
+                (cp >= 0x1E00 && cp <= 0x1EFF)) &&
+               JS_ISLETTER((jschar)cp);
+    case REUCP_SC_GREEK:
+        return ((cp >= 0x0370 && cp <= 0x03FF) ||
+                (cp >= 0x1F00 && cp <= 0x1FFF)) &&
+               JS_ISLETTER((jschar)cp);
+    case REUCP_SC_CYRILLIC:
+        return (cp >= 0x0400 && cp <= 0x052F) && JS_ISLETTER((jschar)cp);
+    case REUCP_SC_HAN:
+        return (cp >= 0x4E00 && cp <= 0x9FFF) ||
+               (cp >= 0x3400 && cp <= 0x4DBF) ||
+               (cp >= 0xF900 && cp <= 0xFAFF);
+    case REUCP_SC_HIRAGANA:
+        return cp >= 0x3041 && cp <= 0x309F;
+    case REUCP_SC_KATAKANA:
+        return (cp >= 0x30A0 && cp <= 0x30FF) ||
+               (cp >= 0xFF65 && cp <= 0xFF9F);
+    case REUCP_SC_COMMON:
+        return ct != JSCT_UNASSIGNED &&
+               !(cp >= 'A' && cp <= 'Z') && !(cp >= 'a' && cp <= 'z') &&
+               !(cp >= 0x00C0 && cp <= 0x052F && JS_ISLETTER((jschar)cp)) &&
+               !(cp >= 0x3041 && cp <= 0x30FF) &&
+               !(cp >= 0x4E00 && cp <= 0x9FFF);
+    default:
+        return JS_FALSE;
+    }
 }
 
 
@@ -501,6 +1126,8 @@ ProcessOp(CompilerState *state, REOpData *opData, RENode **operandStack,
 
     case REOP_ASSERT:
     case REOP_ASSERT_NOT:
+    case REOP_LOOKBEHIND:
+    case REOP_LOOKBEHIND_NOT:
     case REOP_LPARENNON:
     case REOP_LPAREN:
         /* These should have been processed by a close paren. */
@@ -581,23 +1208,56 @@ ParseRegExp(CompilerState *state)
                     *state->cp == '?' &&
                     (state->cp[1] == '=' ||
                      state->cp[1] == '!' ||
-                     state->cp[1] == ':')) {
-                    switch (state->cp[1]) {
-                    case '=':
-                        op = REOP_ASSERT;
-                        /* ASSERT, <next>, ... ASSERTTEST */
-                        state->progLength += 4;
-                        break;
-                    case '!':
-                        op = REOP_ASSERT_NOT;
-                        /* ASSERTNOT, <next>, ... ASSERTNOTTEST */
-                        state->progLength += 4;
-                        break;
-                    default:
-                        op = REOP_LPARENNON;
-                        break;
+                     state->cp[1] == ':' ||
+                     state->cp[1] == '<')) {
+                    if (state->cp[1] == '<') {
+                        if (state->cp + 2 < state->cpend &&
+                            (state->cp[2] == '=' || state->cp[2] == '!')) {
+                            op = (state->cp[2] == '=') ? REOP_LOOKBEHIND
+                                                        : REOP_LOOKBEHIND_NOT;
+                            /* LOOKBEHIND, <next>, <min>, <max>, ... TEST */
+                            state->progLength += 8;
+                            state->cp += 3;
+                        } else {
+                            const jschar *gname;
+                            size_t glen;
+
+                            state->cp += 2;
+                            if (!ParseGroupName(state, &gname, &glen))
+                                goto out;
+                            if (state->parenCount == 65535) {
+                                js_ReportCompileErrorNumber(state->context,
+                                                            state->tokenStream,
+                                                            JSREPORT_TS |
+                                                            JSREPORT_ERROR,
+                                                            JSMSG_TOO_MANY_PARENS);
+                                goto out;
+                            }
+                            if (!AddNamedGroup(state, gname, glen, parenIndex))
+                                goto out;
+                            op = REOP_LPAREN;
+                            state->progLength
+                                += 2 * (1 + GetCompactIndexWidth(parenIndex));
+                            state->parenCount++;
+                        }
+                    } else {
+                        switch (state->cp[1]) {
+                        case '=':
+                            op = REOP_ASSERT;
+                            /* ASSERT, <next>, ... ASSERTTEST */
+                            state->progLength += 4;
+                            break;
+                        case '!':
+                            op = REOP_ASSERT_NOT;
+                            /* ASSERTNOT, <next>, ... ASSERTNOTTEST */
+                            state->progLength += 4;
+                            break;
+                        default:
+                            op = REOP_LPARENNON;
+                            break;
+                        }
+                        state->cp += 2;
                     }
-                    state->cp += 2;
                 } else {
                     op = REOP_LPAREN;
                     /* LPAREN, <index>, ... RPAREN, <index> */
@@ -630,6 +1290,8 @@ ParseRegExp(CompilerState *state)
                     }
                     if (operatorStack[i].op == REOP_ASSERT ||
                         operatorStack[i].op == REOP_ASSERT_NOT ||
+                        operatorStack[i].op == REOP_LOOKBEHIND ||
+                        operatorStack[i].op == REOP_LOOKBEHIND_NOT ||
                         operatorStack[i].op == REOP_LPARENNON ||
                         operatorStack[i].op == REOP_LPAREN) {
                         break;
@@ -708,6 +1370,8 @@ restartOperator:
                 }
                 if (operatorStack[i].op == REOP_ASSERT ||
                     operatorStack[i].op == REOP_ASSERT_NOT ||
+                    operatorStack[i].op == REOP_LOOKBEHIND ||
+                    operatorStack[i].op == REOP_LOOKBEHIND_NOT ||
                     operatorStack[i].op == REOP_LPARENNON ||
                     operatorStack[i].op == REOP_LPAREN) {
                     break;
@@ -722,6 +1386,8 @@ restartOperator:
                 switch (operatorStack[operatorSP].op) {
                 case REOP_ASSERT:
                 case REOP_ASSERT_NOT:
+                case REOP_LOOKBEHIND:
+                case REOP_LOOKBEHIND_NOT:
                 case REOP_LPAREN:
                     operand = NewRENode(state, operatorStack[operatorSP].op);
                     if (!operand)
@@ -1018,6 +1684,30 @@ lexHex:
                 }
                 target->u.ucclass.bmsize = 65535;
                 return JS_TRUE;
+            case 'p':
+            case 'P':
+                if (state->flags & JSREG_UNICODE) {
+                    uintN propId;
+
+                    if (inRange) {
+                        JS_ReportErrorNumber(state->context,
+                                             js_GetErrorMessage, NULL,
+                                             JSMSG_BAD_CLASS_RANGE);
+                        return JS_FALSE;
+                    }
+                    if (!ParseUnicodePropertyEscape(&src, end, &propId)) {
+                        JS_ReportErrorNumber(state->context,
+                                             js_GetErrorMessage, NULL,
+                                             JSMSG_UNTERMINATED_REGEXP);
+                        return JS_FALSE;
+                    }
+                    localMax = (c == 'p' && propId == REUCP_ASCII) ? 0x7F
+                                                                   : 65535;
+                    skipChar = JS_TRUE;
+                    break;
+                }
+                localMax = c;
+                break;
             case '0':
             case '1':
             case '2':
@@ -1388,6 +2078,65 @@ doSimple:
         case 'W':
             state->result = NewRENode(state, REOP_NONALNUM);
             goto doSimple;
+        case 'p':
+        case 'P':
+            if (state->flags & JSREG_UNICODE) {
+                uintN propId;
+
+                if (!ParseUnicodePropertyEscape(&state->cp, state->cpend,
+                                                &propId)) {
+                    js_ReportCompileErrorNumber(state->context,
+                                                state->tokenStream,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_UNTERMINATED_REGEXP);
+                    return JS_FALSE;
+                }
+                state->result = NewRENode(state, REOP_UCPROP);
+                if (!state->result)
+                    return JS_FALSE;
+                state->result->u.flat.chr = (jschar) propId;
+                state->result->u.flat.length = (c == 'P') ? 1 : 0;
+                /* UCPROP, <propId>, <negated> */
+                state->progLength += 3;
+                break;
+            }
+            goto doFlat;
+        case 'k':
+            if (state->cp < state->cpend && *state->cp == '<') {
+                const jschar *gname;
+                size_t glen;
+                NamedBackrefNode *nb;
+
+                state->cp++;
+                if (!ParseGroupName(state, &gname, &glen))
+                    return JS_FALSE;
+                state->result = NewRENode(state, REOP_BACKREF);
+                if (!state->result)
+                    return JS_FALSE;
+                JS_ARENA_ALLOCATE_CAST(nb, NamedBackrefNode *,
+                                       &state->context->tempPool,
+                                       sizeof(NamedBackrefNode));
+                if (!nb) {
+                    JS_ReportOutOfMemory(state->context);
+                    return JS_FALSE;
+                }
+                nb->node = state->result;
+                nb->name = gname;
+                nb->length = glen;
+                nb->next = state->namedBackrefs;
+                state->namedBackrefs = nb;
+                /* BACKREF + up to 3 bytes compact index */
+                state->progLength += 4;
+                break;
+            }
+            if (state->flags & JSREG_UNICODE) {
+                js_ReportCompileErrorNumber(state->context,
+                                            state->tokenStream,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_INVALID_BACKREF);
+                return JS_FALSE;
+            }
+            goto doFlat;
         /* IdentityEscape */
         default:
             state->result = NewRENode(state, REOP_FLAT);
@@ -1892,6 +2641,11 @@ EmitREBytecode(CompilerState *state, JSRegExp *re, size_t treeDepth,
             pc += ARG_LEN;
             break;
 
+        case REOP_UCPROP:
+            *pc++ = (jsbytecode) t->u.flat.chr;
+            *pc++ = (jsbytecode) t->u.flat.length;
+            break;
+
         case REOP_ASSERT:
             JS_ASSERT(emitStateSP);
             emitStateSP->nextTermFixup = pc;
@@ -1906,6 +2660,7 @@ EmitREBytecode(CompilerState *state, JSRegExp *re, size_t treeDepth,
 
         case REOP_ASSERTTEST:
         case REOP_ASSERTNOTTEST:
+        case REOP_LOOKBEHINDTEST:
             if (!SetForwardJumpOffset(emitStateSP->nextTermFixup, pc))
                 goto jump_too_big;
             break;
@@ -1920,6 +2675,28 @@ EmitREBytecode(CompilerState *state, JSRegExp *re, size_t treeDepth,
             JS_ASSERT((size_t)(emitStateSP - emitStateStack) <= treeDepth);
             t = (RENode *) t->kid;
             op = t->op;
+            continue;
+
+        case REOP_LOOKBEHIND:
+        case REOP_LOOKBEHIND_NOT:
+            {
+                size_t minLen, maxLen;
+
+                JS_ASSERT(emitStateSP);
+                emitStateSP->nextTermFixup = pc;
+                pc += OFFSET_LEN;
+                ComputeRENodeLengths((RENode *) t->kid, &minLen, &maxLen, 0);
+                SET_ARG(pc, (uint16) minLen);
+                pc += ARG_LEN;
+                SET_ARG(pc, (uint16) maxLen);
+                pc += ARG_LEN;
+                emitStateSP->continueNode = t;
+                emitStateSP->continueOp = REOP_LOOKBEHINDTEST;
+                ++emitStateSP;
+                JS_ASSERT((size_t)(emitStateSP - emitStateStack) <= treeDepth);
+                t = (RENode *) t->kid;
+                op = t->op;
+            }
             continue;
 
         case REOP_QUANT:
@@ -2026,6 +2803,10 @@ js_NewRegExp(JSContext *cx, JSTokenStream *ts,
     state.progLength = 0;
     state.treeDepth = 0;
     state.classBitmapsMem = 0;
+    state.groupsHead = NULL;
+    state.groupsTail = NULL;
+    state.groupCount = 0;
+    state.namedBackrefs = NULL;
     for (i = 0; i < CLASS_CACHE_SIZE; i++)
         state.classCache[i].start = NULL;
 
@@ -2038,8 +2819,30 @@ js_NewRegExp(JSContext *cx, JSTokenStream *ts,
         state.progLength += 1 + GetCompactIndexWidth(0)
                           + GetCompactIndexWidth(len);
     } else {
+        NamedBackrefNode *nb;
+
         if (!ParseRegExp(&state))
             goto out;
+        for (nb = state.namedBackrefs; nb; nb = nb->next) {
+            NamedGroupNode *g;
+            JSBool found = JS_FALSE;
+
+            for (g = state.groupsHead; g; g = g->next) {
+                if (g->length == nb->length &&
+                    memcmp(g->name, nb->name,
+                           nb->length * sizeof(jschar)) == 0) {
+                    nb->node->u.parenIndex = g->parenIndex;
+                    found = JS_TRUE;
+                    break;
+                }
+            }
+            if (!found) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_INVALID_BACKREF);
+                goto out;
+            }
+        }
     }
     resize = offsetof(JSRegExp, program) + state.progLength + 1;
     re = (JSRegExp *) JS_malloc(cx, resize);
@@ -2047,6 +2850,8 @@ js_NewRegExp(JSContext *cx, JSTokenStream *ts,
         goto out;
 
     re->nrefs = 1;
+    re->groupCount = 0;
+    re->groupList = NULL;
     JS_ASSERT(state.classBitmapsMem <= CLASS_BITMAPS_MEM_LIMIT);
     re->classCount = state.classCount;
     if (re->classCount) {
@@ -2061,6 +2866,35 @@ js_NewRegExp(JSContext *cx, JSTokenStream *ts,
             re->classList[i].converted = JS_FALSE;
     } else {
         re->classList = NULL;
+    }
+    if (state.groupCount) {
+        NamedGroupNode *g;
+        size_t gi = 0;
+
+        re->groupList = (JSRegExpGroup *)
+            JS_malloc(cx, state.groupCount * sizeof(JSRegExpGroup));
+        if (!re->groupList) {
+            js_DestroyRegExp(cx, re);
+            re = NULL;
+            goto out;
+        }
+        for (g = state.groupsHead; g; g = g->next) {
+            jschar *nameCopy = (jschar *)
+                JS_malloc(cx, (g->length + 1) * sizeof(jschar));
+            if (!nameCopy) {
+                re->groupCount = gi;
+                js_DestroyRegExp(cx, re);
+                re = NULL;
+                goto out;
+            }
+            memcpy(nameCopy, g->name, g->length * sizeof(jschar));
+            nameCopy[g->length] = 0;
+            re->groupList[gi].name = nameCopy;
+            re->groupList[gi].length = g->length;
+            re->groupList[gi].parenIndex = g->parenIndex;
+            gi++;
+        }
+        re->groupCount = gi;
     }
     endPC = EmitREBytecode(&state, re, state.treeDepth, re->program, state.result);
     if (!endPC) {
@@ -2526,6 +3360,26 @@ ProcessCharSet(REGlobalData *gData, RECharSet *charSet)
                     if (!JS_ISWORD(i))
                         AddCharacterToCharSet(charSet, (jschar)i);
                 continue;
+            case 'p':
+            case 'P':
+                if (gData->regexp->flags & JSREG_UNICODE) {
+                    uintN propId;
+                    uint32 ch;
+                    uintN neg = (c == 'P') ? 1 : 0;
+
+                    if (!ParseUnicodePropertyEscape(&src, end, &propId)) {
+                        JS_ReportErrorNumber(gData->cx, js_GetErrorMessage,
+                                             NULL, JSMSG_UNTERMINATED_REGEXP);
+                        return JS_FALSE;
+                    }
+                    for (ch = 0; ch <= (uint32)charSet->length; ch++) {
+                        if ((MatchUnicodeProperty(ch, propId) ? 1 : 0) ^ neg)
+                            AddCharacterToCharSet(charSet, (jschar)ch);
+                    }
+                    continue;
+                }
+                thisCh = c;
+                break;
             default:
                 thisCh = c;
                 break;
@@ -2581,6 +3435,12 @@ js_DestroyRegExp(JSContext *cx, JSRegExp *re)
                 re->classList[i].u.bits = NULL;
             }
             JS_free(cx, re->classList);
+        }
+        if (re->groupList) {
+            size_t gi;
+            for (gi = 0; gi < re->groupCount; gi++)
+                JS_free(cx, re->groupList[gi].name);
+            JS_free(cx, re->groupList);
         }
         JS_free(cx, re);
     }
@@ -2801,6 +3661,28 @@ SimpleMatch(REGlobalData *gData, REMatchState *x, REOp op,
             }
         }
         break;
+    case REOP_UCPROP:
+        {
+            uintN propId = (uintN) *pc++;
+            JSBool negated = (JSBool) *pc++;
+            if (x->cp != gData->cpend) {
+                uint32 cp = (uint32) *x->cp;
+                size_t adv = 1;
+                if (cp >= 0xD800 && cp <= 0xDBFF && x->cp + 1 < gData->cpend) {
+                    uint32 lo = (uint32) x->cp[1];
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                        adv = 2;
+                    }
+                }
+                if ((MatchUnicodeProperty(cp, propId) ? 1 : 0) ^
+                    (negated ? 1 : 0)) {
+                    result = x;
+                    result->cp += adv;
+                }
+            }
+        }
+        break;
     default:
         JS_ASSERT(JS_FALSE);
     }
@@ -2812,6 +3694,78 @@ SimpleMatch(REGlobalData *gData, REMatchState *x, REOp op,
     }
     x->cp = startcp;
     return NULL;
+}
+
+static REMatchState *
+InitMatch(JSContext *cx, REGlobalData *gData, JSRegExp *re);
+
+static REMatchState *
+ExecuteREBytecode(REGlobalData *gData, REMatchState *x);
+
+static JSBool
+EvalLookbehind(REGlobalData *gData, REMatchState *x, jsbytecode *childpc,
+               size_t minLen, size_t maxLen, JSBool isPos)
+{
+    const jschar *targetCp = x->cp;
+    const jschar *minStart;
+    const jschar *maxStart;
+    const jschar *startCp;
+    size_t avail = (size_t)(targetCp - gData->cpbegin);
+    REGlobalData subData;
+    REMatchState *subX;
+    REMatchState *subRes;
+
+    if (avail < minLen)
+        return JS_FALSE;
+
+    maxStart = targetCp - minLen;
+    if (maxLen >= 0xFFFF || avail <= maxLen)
+        minStart = gData->cpbegin;
+    else
+        minStart = targetCp - maxLen;
+
+    JS_InitArenaPool(&subData.pool, "re_lb", 1024, 4);
+    subX = InitMatch(gData->cx, &subData, gData->regexp);
+    if (!subX) {
+        gData->ok = subData.ok;
+        JS_FinishArenaPool(&subData.pool);
+        return JS_FALSE;
+    }
+    subData.cpbegin = gData->cpbegin;
+    subData.cpend = gData->cpend;
+    subData.startpc = childpc;
+    subData.lookbehindEnd = targetCp;
+
+    for (startCp = maxStart; ; startCp--) {
+        subX->cp = startCp;
+        if (gData->regexp->parenCount > 0) {
+            memcpy(subX->parens, x->parens,
+                   sizeof(RECapture) * gData->regexp->parenCount);
+        }
+        subData.backTrackSP = subData.backTrackStack;
+        subData.cursz = 0;
+        subData.stateStackTop = 0;
+
+        subRes = ExecuteREBytecode(&subData, subX);
+        if (!subData.ok) {
+            gData->ok = JS_FALSE;
+            JS_FinishArenaPool(&subData.pool);
+            return JS_FALSE;
+        }
+        if (subRes) {
+            if (isPos && gData->regexp->parenCount > 0) {
+                memcpy(x->parens, subRes->parens,
+                       sizeof(RECapture) * gData->regexp->parenCount);
+            }
+            JS_FinishArenaPool(&subData.pool);
+            return JS_TRUE;
+        }
+        if (startCp == minStart)
+            break;
+    }
+
+    JS_FinishArenaPool(&subData.pool);
+    return JS_FALSE;
 }
 
 static REMatchState *
@@ -2844,14 +3798,14 @@ ExecuteREBytecode(REGlobalData *gData, REMatchState *x)
     JS_END_MACRO
 
     JSBool anchor;
-    jsbytecode *pc = gData->regexp->program;
+    jsbytecode *pc = gData->startpc ? gData->startpc : gData->regexp->program;
     REOp op = (REOp) *pc++;
 
     /*
      * If the first node is a simple match, step the index into the string
      * until that match is made, or fail if it can't be found at all.
      */
-    if (REOP_IS_SIMPLE(op)) {
+    if (REOP_IS_SIMPLE(op) && !gData->lookbehindEnd) {
         anchor = JS_FALSE;
         while (x->cp <= gData->cpend) {
             nextpc = pc;    /* reset back to start each time */
@@ -3076,6 +4030,38 @@ ExecuteREBytecode(REGlobalData *gData, REMatchState *x)
             case REOP_END:
                 if (x)
                     return x;
+                break;
+
+            case REOP_LOOKBEHIND:
+            case REOP_LOOKBEHIND_NOT:
+                {
+                    JSBool isPos = (op == REOP_LOOKBEHIND);
+                    JSBool matched;
+                    size_t minLen, maxLen;
+
+                    nextpc = pc + GET_OFFSET(pc);
+                    pc += ARG_LEN;
+                    minLen = GET_ARG(pc);
+                    pc += ARG_LEN;
+                    maxLen = GET_ARG(pc);
+                    pc += ARG_LEN;
+                    matched = EvalLookbehind(gData, x, pc, minLen, maxLen,
+                                             isPos);
+                    if (!gData->ok)
+                        return NULL;
+                    if (matched == isPos) {
+                        pc = nextpc;
+                        op = (REOp) *pc++;
+                        continue;
+                    }
+                    result = NULL;
+                }
+                break;
+
+            case REOP_LOOKBEHINDTEST:
+                if (x && x->cp == gData->lookbehindEnd)
+                    return x;
+                result = NULL;
                 break;
 
             case REOP_STAR:
@@ -3410,6 +4396,8 @@ InitMatch(JSContext *cx, REGlobalData *gData, JSRegExp *re)
     gData->cx = cx;
     gData->regexp = re;
     gData->ok = JS_TRUE;
+    gData->startpc = NULL;
+    gData->lookbehindEnd = NULL;
 
     JS_ARENA_ALLOCATE_CAST(result, REMatchState *,
                            &gData->pool,
@@ -3446,6 +4434,173 @@ js_RegExpStatics_clear(JSContext *cx, JSRegExpStatics *res)
         JS_free(cx, res->moreParens);
         res->moreParens = NULL;
     }
+}
+
+static JSBool
+MakeIndexPair(JSContext *cx, jsint startIdx, jsint endIdx, jsval *vp)
+{
+    jsval pair[2];
+    JSObject *arr;
+
+    pair[0] = INT_TO_JSVAL(startIdx);
+    pair[1] = INT_TO_JSVAL(endIdx);
+    arr = js_NewArrayObject(cx, 2, pair);
+    if (!arr)
+        return JS_FALSE;
+    *vp = OBJECT_TO_JSVAL(arr);
+    return JS_TRUE;
+}
+
+static JSBool
+PopulateNamedGroups(JSContext *cx, JSObject *matchObj, JSRegExp *re,
+                    REMatchState *result, const jschar *cpbegin)
+{
+    JSAtom *groupsAtom;
+    JSObject *groupsObj;
+    size_t i;
+
+    groupsAtom = js_Atomize(cx, "groups", 6, 0);
+    if (!groupsAtom)
+        return JS_FALSE;
+
+    if (re->groupCount == 0) {
+        return js_DefineProperty(cx, matchObj, ATOM_TO_JSID(groupsAtom),
+                                 JSVAL_VOID, JS_PropertyStub, JS_PropertyStub,
+                                 JSPROP_ENUMERATE, NULL);
+    }
+
+    groupsObj = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!groupsObj)
+        return JS_FALSE;
+    OBJ_SET_PROTO(cx, groupsObj, NULL);
+
+    if (!js_DefineProperty(cx, matchObj, ATOM_TO_JSID(groupsAtom),
+                           OBJECT_TO_JSVAL(groupsObj),
+                           JS_PropertyStub, JS_PropertyStub,
+                           JSPROP_ENUMERATE, NULL)) {
+        return JS_FALSE;
+    }
+
+    for (i = 0; i < re->groupCount; i++) {
+        RECapture *cap = &result->parens[re->groupList[i].parenIndex];
+        JSAtom *nameAtom;
+        jsval val;
+
+        nameAtom = js_AtomizeChars(cx, re->groupList[i].name,
+                                   re->groupList[i].length, 0);
+        if (!nameAtom)
+            return JS_FALSE;
+        if (cap->index == -1) {
+            val = JSVAL_VOID;
+        } else {
+            JSString *s = js_NewStringCopyN(cx, cpbegin + cap->index,
+                                            cap->length, 0);
+            if (!s)
+                return JS_FALSE;
+            val = STRING_TO_JSVAL(s);
+        }
+        if (!js_DefineProperty(cx, groupsObj, ATOM_TO_JSID(nameAtom), val,
+                               JS_PropertyStub, JS_PropertyStub,
+                               JSPROP_ENUMERATE, NULL)) {
+            return JS_FALSE;
+        }
+    }
+    return JS_TRUE;
+}
+
+static JSBool
+PopulateMatchIndices(JSContext *cx, JSObject *matchObj, JSRegExp *re,
+                     REMatchState *result, size_t matchStart, size_t matchLen)
+{
+    JSAtom *indicesAtom;
+    JSAtom *groupsAtom;
+    JSObject *indicesObj;
+    JSObject *indicesGroupsObj;
+    jsval pairVal;
+    size_t num;
+    size_t i;
+
+    indicesAtom = js_Atomize(cx, "indices", 7, 0);
+    if (!indicesAtom)
+        return JS_FALSE;
+    groupsAtom = js_Atomize(cx, "groups", 6, 0);
+    if (!groupsAtom)
+        return JS_FALSE;
+
+    indicesObj = js_NewArrayObject(cx, 0, NULL);
+    if (!indicesObj)
+        return JS_FALSE;
+    if (!js_DefineProperty(cx, matchObj, ATOM_TO_JSID(indicesAtom),
+                           OBJECT_TO_JSVAL(indicesObj),
+                           JS_PropertyStub, JS_PropertyStub,
+                           JSPROP_ENUMERATE, NULL)) {
+        return JS_FALSE;
+    }
+
+    if (!MakeIndexPair(cx, (jsint) matchStart,
+                       (jsint) (matchStart + matchLen), &pairVal) ||
+        !js_DefineProperty(cx, indicesObj, INT_TO_JSID(0), pairVal,
+                           JS_PropertyStub, JS_PropertyStub,
+                           JSPROP_ENUMERATE, NULL)) {
+        return JS_FALSE;
+    }
+
+    for (num = 0; num < re->parenCount; num++) {
+        RECapture *cap = &result->parens[num];
+
+        if (cap->index == -1) {
+            pairVal = JSVAL_VOID;
+        } else if (!MakeIndexPair(cx, (jsint) cap->index,
+                                  (jsint) (cap->index + cap->length),
+                                  &pairVal)) {
+            return JS_FALSE;
+        }
+        if (!js_DefineProperty(cx, indicesObj, INT_TO_JSID(num + 1), pairVal,
+                               JS_PropertyStub, JS_PropertyStub,
+                               JSPROP_ENUMERATE, NULL)) {
+            return JS_FALSE;
+        }
+    }
+
+    if (re->groupCount == 0) {
+        return js_DefineProperty(cx, indicesObj, ATOM_TO_JSID(groupsAtom),
+                                 JSVAL_VOID, JS_PropertyStub, JS_PropertyStub,
+                                 JSPROP_ENUMERATE, NULL);
+    }
+
+    indicesGroupsObj = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!indicesGroupsObj)
+        return JS_FALSE;
+    OBJ_SET_PROTO(cx, indicesGroupsObj, NULL);
+    if (!js_DefineProperty(cx, indicesObj, ATOM_TO_JSID(groupsAtom),
+                           OBJECT_TO_JSVAL(indicesGroupsObj),
+                           JS_PropertyStub, JS_PropertyStub,
+                           JSPROP_ENUMERATE, NULL)) {
+        return JS_FALSE;
+    }
+
+    for (i = 0; i < re->groupCount; i++) {
+        RECapture *cap = &result->parens[re->groupList[i].parenIndex];
+        JSAtom *nameAtom;
+
+        nameAtom = js_AtomizeChars(cx, re->groupList[i].name,
+                                   re->groupList[i].length, 0);
+        if (!nameAtom)
+            return JS_FALSE;
+        if (cap->index == -1) {
+            pairVal = JSVAL_VOID;
+        } else if (!MakeIndexPair(cx, (jsint) cap->index,
+                                  (jsint) (cap->index + cap->length),
+                                  &pairVal)) {
+            return JS_FALSE;
+        }
+        if (!js_DefineProperty(cx, indicesGroupsObj, ATOM_TO_JSID(nameAtom),
+                               pairVal, JS_PropertyStub, JS_PropertyStub,
+                               JSPROP_ENUMERATE, NULL)) {
+            return JS_FALSE;
+        }
+    }
+    return JS_TRUE;
 }
 
 JSBool
@@ -3638,6 +4793,21 @@ js_ExecuteRegExp(JSContext *cx, JSRegExp *re, JSString *str, size_t *indexp,
                ATOM_TO_JSID(cx->runtime->atomState.indexAtom));
         DEFVAL(STRING_TO_JSVAL(str),
                ATOM_TO_JSID(cx->runtime->atomState.inputAtom));
+        ok = PopulateNamedGroups(cx, obj, re, result, gData.cpbegin);
+        if (!ok) {
+            cx->weakRoots.newborn[GCX_OBJECT] = NULL;
+            cx->weakRoots.newborn[GCX_STRING] = NULL;
+            goto out;
+        }
+        if (re->flags & JSREG_HASINDICES) {
+            ok = PopulateMatchIndices(cx, obj, re, result,
+                                      start + gData.skipped, matchlen);
+            if (!ok) {
+                cx->weakRoots.newborn[GCX_OBJECT] = NULL;
+                cx->weakRoots.newborn[GCX_STRING] = NULL;
+                goto out;
+            }
+        }
     }
 
 #undef DEFVAL

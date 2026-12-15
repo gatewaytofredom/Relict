@@ -120,17 +120,32 @@ typedef struct RECharSet {
 
 typedef struct RENode RENode;
 
+typedef struct JSRegExpGroup {
+    jschar  *name;
+    size_t  length;
+    size_t  parenIndex;
+} JSRegExpGroup;
+
 struct JSRegExp {
-    jsrefcount   nrefs;         /* reference count */
-    uint16       flags;         /* flags, see jsapi.h's JSREG_* defines */
-    uint16       cloneIndex;    /* index in fp->vars or funobj->slots of
+    jsrefcount      nrefs;      /* reference count */
+    uint16          flags;      /* flags, see jsapi.h's JSREG_* defines */
+    uint16          cloneIndex; /* index in fp->vars or funobj->slots of
                                    cloned regexp object */
-    size_t       parenCount;    /* number of parenthesized submatches */
-    size_t       classCount;    /* count [...] bitmaps */
-    RECharSet    *classList;    /* list of [...] bitmaps */
-    JSString     *source;       /* locked source string, sans // */
-    jsbytecode   program[1];    /* regular expression bytecode */
+    size_t          parenCount; /* number of parenthesized submatches */
+    size_t          classCount; /* count [...] bitmaps */
+    RECharSet       *classList; /* list of [...] bitmaps */
+    size_t          groupCount; /* number of named capture groups */
+    JSRegExpGroup   *groupList; /* array of named capture groups */
+    JSString        *source;    /* locked source string, sans // */
+    jsbytecode      program[1]; /* regular expression bytecode */
 };
+
+/*
+ * Look up a named capture group on re.  Returns 1-based paren index if found,
+ * or 0 if no group with that name exists.
+ */
+extern size_t
+js_FindRegExpGroup(JSRegExp *re, const jschar *name, size_t length);
 
 extern JSRegExp *
 js_NewRegExp(JSContext *cx, JSTokenStream *ts,

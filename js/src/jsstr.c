@@ -1381,6 +1381,21 @@ interpret_dollar(JSContext *cx, jschar *dp, jschar *ep, ReplaceData *rdata,
         return &res->leftContext;
       case '\'':
         return &res->rightContext;
+      case '<':
+        if (rdata->base.regexp && rdata->base.regexp->groupCount > 0) {
+            for (cp = dp + 2; cp < ep; cp++) {
+                if (*cp == '>') {
+                    size_t idx = js_FindRegExpGroup(rdata->base.regexp,
+                                                    dp + 2,
+                                                    (size_t)(cp - (dp + 2)));
+                    *skip = (size_t)((cp + 1) - dp);
+                    if (idx == 0)
+                        return &js_EmptySubString;
+                    return REGEXP_PAREN_SUBSTRING(res, idx - 1);
+                }
+            }
+        }
+        break;
     }
     return NULL;
 }
