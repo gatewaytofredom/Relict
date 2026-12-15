@@ -2569,8 +2569,13 @@ obj_fromEntries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     jsint i;
     JSTempValueRooter tvr;
 
-    if (argc < 1 || !js_ValueToObject(cx, argv[0], &src))
+    if (!js_ValueToObject(cx, argc > 0 ? argv[0] : JSVAL_VOID, &src))
         return JS_FALSE;
+    if (!src) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NO_PROPERTIES, "items");
+        return JS_FALSE;
+    }
     result = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
     if (!result)
         return JS_FALSE;
@@ -2672,8 +2677,13 @@ obj_groupBy(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     JSBool done;
     JSTempValueRooter tvr;
 
-    if (argc < 1 || !js_ValueToObject(cx, argv[0], &src))
+    if (!js_ValueToObject(cx, argc > 0 ? argv[0] : JSVAL_VOID, &src))
         return JS_FALSE;
+    if (!src) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NO_PROPERTIES, "items");
+        return JS_FALSE;
+    }
     if (argc < 2 || JSVAL_IS_PRIMITIVE(argv[1]) ||
         !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[1]))) {
         JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
