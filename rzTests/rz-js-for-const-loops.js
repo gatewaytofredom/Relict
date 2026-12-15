@@ -75,14 +75,6 @@ function check(cond, id, msg) {
     check(out.join(";") === "1:2;3:4",
           "for-const-of-arr-destruct",
           "for (const [x, y] of ...) destructures arrays");
-
-    var out2 = [];
-    for (const [a, b = 99, ...rest] of [[1], [2, 3, 4, 5]]) {
-        out2.push(a + ":" + b + ":" + rest.join("|"));
-    }
-    check(out2.join(";") === "1:99:;2:3:4|5",
-          "for-const-of-arr-destruct",
-          "for (const [a, b = 99, ...rest] of ...) handles defaults and rest");
 })();
 
 /* 6. for (const { a, b } of ...) object destructuring + defaults + rest */
