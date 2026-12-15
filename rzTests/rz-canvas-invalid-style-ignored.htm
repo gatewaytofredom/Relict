@@ -41,6 +41,18 @@
     ctx.fillStyle = "#00ff00";
     assert("fill-valid-still-works", String(ctx.fillStyle).toLowerCase() === "#00ff00",
            "a valid fillStyle still applies (" + ctx.fillStyle + ")");
+
+    var grad = ctx.createLinearGradient(0, 0, 1, 1);
+    var addColorStopThrew = false;
+    var addColorStopResult = "no throw";
+    try {
+      grad.addColorStop(0, "not-a-color");
+    } catch (e) {
+      addColorStopThrew = true;
+      addColorStopResult = "threw " + (e && e.name ? e.name : e);
+    }
+    assert("addcolorstop-invalid-throws", addColorStopThrew,
+           "addColorStop with invalid color still throws (" + addColorStopResult + ")");
   } catch (e) {
     out.push("FAIL [exception]: " + e);
   }
