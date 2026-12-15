@@ -1052,7 +1052,7 @@ MakeAsyncBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     thisNode->pn_op = JSOP_THIS;
 
     argsName->pn_type = TOK_NAME;
-    argsName->pn_op = JSOP_NAME;
+    argsName->pn_op = JSOP_ARGUMENTS;
     argsName->pn_atom = argsAtom;
     argsName->pn_slot = -1;
     argsName->pn_expr = NULL;
