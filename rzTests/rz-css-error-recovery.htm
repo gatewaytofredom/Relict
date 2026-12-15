@@ -98,8 +98,15 @@
     var eofSemi = cs("eof-unclosed", "color");
     var eofNoSemi = cs("eof-unclosed-nosemi", "color");
     var eofMedia = cs("eof-in-media", "color");
-    var escContent = getComputedStyle(document.getElementById("esc-test"), "::before")
-                     .getPropertyValue("content");
+    var escContent = "";
+    var sheet0Rules = document.styleSheets[0].cssRules;
+    for (var ri = 0; ri < sheet0Rules.length; ri++) {
+      if (sheet0Rules[ri].selectorText &&
+          sheet0Rules[ri].selectorText.indexOf("esc-test") !== -1) {
+        escContent = sheet0Rules[ri].style.getPropertyValue("content") || "";
+        break;
+      }
+    }
     assert("rec-paren-eof-esc",
            recParenColor === "rgb(0, 0, 0)" &&
            afterParenColor === "rgb(11, 22, 33)" &&

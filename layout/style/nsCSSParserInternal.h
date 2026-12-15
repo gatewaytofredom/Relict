@@ -590,7 +590,6 @@ protected:
   PRPackedBool  mRecordingDeclTokens : 1;
   PRPackedBool  mSawVarFunction : 1;
   PRPackedBool  mParsingHas : 1;
-  PRPackedBool  mSawTokenError : 1;
 
   nsAutoString  mDeclRawValue;
   nsVoidArray   mLayers;
@@ -598,8 +597,6 @@ protected:
   PRInt32       mNestingDepth;
   PRInt32       mLightDarkDepth;
   PRInt32       mColorFuncDepth;
-  PRInt32       mDeclParenDepth;
-  PRInt32       mDeclBracketDepth;
 
   PRInt32 RegisterLayer(const nsAString& aName);
   PRBool  GetLayerName(PRInt32 aIndex, nsAString& aOutName);

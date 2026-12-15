@@ -204,10 +204,7 @@ CSSParserImpl::CSSParserImpl()
     mNestingDepth(0),
     mLightDarkDepth(0),
     mColorFuncDepth(0),
-    mDeclParenDepth(0),
-    mDeclBracketDepth(0),
-    mParsingHas(PR_FALSE),
-    mSawTokenError(PR_FALSE)
+    mParsingHas(PR_FALSE)
 #ifdef DEBUG
     , mScannerInited(PR_FALSE)
 #endif
@@ -220,9 +217,7 @@ CSSParserImpl::~CSSParserImpl()
 {
   mData.AssertInitialState();
   mTempData.AssertInitialState();
-  mSawTokenError = PR_FALSE;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  mDeclRawValue.Truncate();
   ClearLayers();
 }
 
@@ -673,9 +668,7 @@ CSSParserImpl::ParseProperty(const nsCSSProperty aPropID,
   
   mData.AssertInitialState();
   mTempData.AssertInitialState();
-  mSawTokenError = PR_FALSE;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  mDeclRawValue.Truncate();
   aDeclaration->ExpandTo(&mData);
   nsresult result = NS_OK;
   if (ParseProperty(errorCode, aPropID)) {
@@ -843,21 +836,6 @@ PRBool CSSParserImpl::GetToken(nsresult& aErrorCode, PRBool aSkipWS)
       if (!mScanner.Next(aErrorCode, mToken)) {
         break;
       }
-      if (mRecordingDeclTokens) {
-        if (eCSSToken_Error == mToken.mType) {
-          mSawTokenError = PR_TRUE;
-        } else if (eCSSToken_Symbol == mToken.mType) {
-          if ('(' == mToken.mSymbol) {
-            ++mDeclParenDepth;
-          } else if (')' == mToken.mSymbol && mDeclParenDepth > 0) {
-            --mDeclParenDepth;
-          } else if ('[' == mToken.mSymbol) {
-            ++mDeclBracketDepth;
-          } else if (']' == mToken.mSymbol && mDeclBracketDepth > 0) {
-            --mDeclBracketDepth;
-          }
-        }
-      }
       if (mRecordingDeclTokens &&
           !(mToken.IsSymbol(';') || mToken.IsSymbol('}'))) {
         if (eCSSToken_Function == mToken.mType &&
@@ -988,24 +966,54 @@ PRBool CSSParserImpl::GetNonCloseParenToken(nsresult& aErrorCode, PRBool aSkipWS
   return PR_TRUE;
 }
 
+static PRInt32
+RZCountUnclosedDelims(const nsAString& aRaw, PRUnichar aOpen, PRUnichar aClose)
+{
+  PRInt32 depth = 0;
+  PRUint32 len = aRaw.Length();
+  PRUnichar quote = 0;
+  PRBool escaped = PR_FALSE;
+  PRUint32 i;
+  for (i = 0; i < len; ++i) {
+    PRUnichar ch = aRaw[i];
+    if (escaped) {
+      escaped = PR_FALSE;
+      continue;
+    }
+    if (quote != 0) {
+      if (ch == PRUnichar('\\')) {
+        escaped = PR_TRUE;
+      } else if (ch == quote) {
+        quote = 0;
+      }
+      continue;
+    }
+    if (ch == PRUnichar('"') || ch == PRUnichar('\'')) {
+      quote = ch;
+    } else if (ch == aOpen) {
+      ++depth;
+    } else if (ch == aClose && depth > 0) {
+      --depth;
+    }
+  }
+  return depth;
+}
+
 PRBool
 CSSParserImpl::SkipDeclaration(nsresult& aErrorCode, PRBool aCheckForBraces)
 {
-  if (mSawTokenError) {
+  if (eCSSToken_Error == mToken.mType) {
     // An unclosed string terminates at newline (eCSSToken_Error) so the
     // following line can still be parsed as the next declaration.
-    mSawTokenError = PR_FALSE;
-    mDeclParenDepth = 0;
-    mDeclBracketDepth = 0;
-    if (mHavePushBack && eCSSToken_Error == mToken.mType) {
+    if (mHavePushBack) {
       mHavePushBack = PR_FALSE;
     }
+    mDeclRawValue.Truncate();
     return PR_TRUE;
   }
-  PRInt32 parenDepth = mDeclParenDepth;
-  PRInt32 bracketDepth = mDeclBracketDepth;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  PRInt32 parenDepth = RZCountUnclosedDelims(mDeclRawValue, '(', ')');
+  PRInt32 bracketDepth = RZCountUnclosedDelims(mDeclRawValue, '[', ']');
+  mDeclRawValue.Truncate();
   nsCSSToken* tk = &mToken;
   for (;;) {
     PRBool wasPushBack = mHavePushBack;
@@ -2896,9 +2904,7 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
                                 PRBool* aChanged)
 {
   mTempData.AssertInitialState();
-  mSawTokenError = PR_FALSE;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  mDeclRawValue.Truncate();
 
   // Get property name
   nsCSSToken* tk = &mToken;
@@ -3131,9 +3137,7 @@ CSSParserImpl::ClearTempData(nsCSSProperty aPropID)
     mTempData.ClearProperty(aPropID);
   }
   mTempData.AssertInitialState();
-  mSawTokenError = PR_FALSE;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  mDeclRawValue.Truncate();
 }
 
 void
@@ -3152,9 +3156,7 @@ CSSParserImpl::TransferTempData(nsCSSDeclaration* aDeclaration,
                        aMustCallValueAppended, aChanged);
   }
   mTempData.AssertInitialState();
-  mSawTokenError = PR_FALSE;
-  mDeclParenDepth = 0;
-  mDeclBracketDepth = 0;
+  mDeclRawValue.Truncate();
 }
 
 // Perhaps the transferring code should be in nsCSSExpandedDataBlock, in
