@@ -6886,9 +6886,14 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     // Create the grid container frame
     rv = NS_NewGridContainerFrame(mPresShell, &newFrame);
     if (NS_SUCCEEDED(rv)) {
+      PRBool isOutOfFlow =
+        aDisplay->IsAbsolutelyPositioned() || aDisplay->IsFloating();
       rv = ConstructBlock(aState, aDisplay, aContent,
-                          aParentFrame, nsnull, aStyleContext, &newFrame,
-                          aFrameItems, PR_FALSE);
+                          isOutOfFlow ? aState.GetGeometricParent(aDisplay, aParentFrame)
+                                      : aParentFrame,
+                          isOutOfFlow ? aParentFrame : nsnull,
+                          aStyleContext, &newFrame,
+                          aFrameItems, aDisplay->IsPositioned());
       addedToFrameList = PR_TRUE;
     }
   }
@@ -6900,9 +6905,14 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     }
     rv = NS_NewFlexContainerFrame(mPresShell, &newFrame);
     if (NS_SUCCEEDED(rv)) {
+      PRBool isOutOfFlow =
+        aDisplay->IsAbsolutelyPositioned() || aDisplay->IsFloating();
       rv = ConstructBlock(aState, aDisplay, aContent,
-                          aParentFrame, nsnull, aStyleContext, &newFrame,
-                          aFrameItems, PR_FALSE);
+                          isOutOfFlow ? aState.GetGeometricParent(aDisplay, aParentFrame)
+                                      : aParentFrame,
+                          isOutOfFlow ? aParentFrame : nsnull,
+                          aStyleContext, &newFrame,
+                          aFrameItems, aDisplay->IsPositioned());
       addedToFrameList = PR_TRUE;
     }
   }
