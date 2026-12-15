@@ -188,6 +188,11 @@ json_parse_string_raw(JSONParser *p, JSString **out)
             }
             p->pos++;
         } else {
+            if (c < 0x20) {
+                JS_free(cx, buf);
+                json_report_syntax_error(cx);
+                return JS_FALSE;
+            }
             buf[i++] = c;
             p->pos++;
         }
@@ -441,12 +446,162 @@ json_parse_value(JSONParser *p, jsval *vp)
 }
 
 static JSBool
+json_internalize_property(JSContext *cx, JSObject *holder, JSString *name,
+                          jsval reviver, jsuint depth, jsval *rval);
+
+static JSBool
+json_revive_child(JSContext *cx, JSObject *obj, JSString *propName,
+                  jsval reviver, jsuint depth,
+                  jsval *keyvalRoot, jsval *newElemRoot)
+{
+    jsval dummy;
+
+    *keyvalRoot = STRING_TO_JSVAL(propName);
+    *newElemRoot = JSVAL_VOID;
+    if (!json_internalize_property(cx, obj, propName, reviver,
+                                   depth + 1, newElemRoot)) {
+        return JS_FALSE;
+    }
+    if (JSVAL_IS_VOID(*newElemRoot)) {
+        return JS_DeleteUCProperty2(cx, obj,
+                                    JS_GetStringChars(propName),
+                                    JS_GetStringLength(propName),
+                                    &dummy);
+    }
+    return JS_DefineUCProperty(cx, obj,
+                               JS_GetStringChars(propName),
+                               JS_GetStringLength(propName),
+                               *newElemRoot, NULL, NULL,
+                               JSPROP_ENUMERATE);
+}
+
+static JSBool
+json_internalize_property(JSContext *cx, JSObject *holder, JSString *name,
+                          jsval reviver, jsuint depth, jsval *rval)
+{
+    jsval holderval, nameval, val, keyval, newElem, res;
+    jsval args[2];
+    JSBool ok;
+
+    if (depth > 512) {
+        JS_ReportError(cx, "too much recursion");
+        return JS_FALSE;
+    }
+
+    holderval = OBJECT_TO_JSVAL(holder);
+    nameval = STRING_TO_JSVAL(name);
+    val = JSVAL_VOID;
+    keyval = JSVAL_VOID;
+    newElem = JSVAL_VOID;
+
+    if (!JS_AddRoot(cx, &holderval))
+        return JS_FALSE;
+    if (!JS_AddRoot(cx, &nameval)) {
+        JS_RemoveRoot(cx, &holderval);
+        return JS_FALSE;
+    }
+    if (!JS_AddRoot(cx, &val)) {
+        JS_RemoveRoot(cx, &nameval);
+        JS_RemoveRoot(cx, &holderval);
+        return JS_FALSE;
+    }
+    if (!JS_AddRoot(cx, &keyval)) {
+        JS_RemoveRoot(cx, &val);
+        JS_RemoveRoot(cx, &nameval);
+        JS_RemoveRoot(cx, &holderval);
+        return JS_FALSE;
+    }
+    if (!JS_AddRoot(cx, &newElem)) {
+        JS_RemoveRoot(cx, &keyval);
+        JS_RemoveRoot(cx, &val);
+        JS_RemoveRoot(cx, &nameval);
+        JS_RemoveRoot(cx, &holderval);
+        return JS_FALSE;
+    }
+
+    ok = JS_GetUCProperty(cx, holder, JS_GetStringChars(name),
+                          JS_GetStringLength(name), &val);
+    if (ok && !JSVAL_IS_PRIMITIVE(val)) {
+        JSObject *obj;
+        obj = JSVAL_TO_OBJECT(val);
+        if (JS_IsArrayObject(cx, obj)) {
+            jsuint len, i;
+            if (!JS_GetArrayLength(cx, obj, &len)) {
+                ok = JS_FALSE;
+            } else {
+                for (i = 0; i < len; i++) {
+                    char idxbuf[16];
+                    JSString *elemName;
+
+                    JS_snprintf(idxbuf, sizeof(idxbuf), "%u", (unsigned int) i);
+                    elemName = JS_NewStringCopyZ(cx, idxbuf);
+                    if (!elemName ||
+                        !json_revive_child(cx, obj, elemName, reviver, depth,
+                                           &keyval, &newElem)) {
+                        ok = JS_FALSE;
+                        break;
+                    }
+                }
+            }
+        } else {
+            JSIdArray *ida;
+            jsint i, len;
+            ida = JS_Enumerate(cx, obj);
+            if (!ida) {
+                ok = JS_FALSE;
+            } else {
+                len = ida->length;
+                for (i = 0; i < len; i++) {
+                    jsval idval;
+                    JSString *propName;
+
+                    if (!JS_IdToValue(cx, ida->vector[i], &idval))
+                        continue;
+                    if (JSVAL_IS_STRING(idval)) {
+                        propName = JSVAL_TO_STRING(idval);
+                    } else if (JSVAL_IS_INT(idval)) {
+                        propName = JS_ValueToString(cx, idval);
+                        if (!propName) {
+                            ok = JS_FALSE;
+                            break;
+                        }
+                    } else {
+                        continue;
+                    }
+                    if (!json_revive_child(cx, obj, propName, reviver, depth,
+                                           &keyval, &newElem)) {
+                        ok = JS_FALSE;
+                        break;
+                    }
+                }
+                JS_DestroyIdArray(cx, ida);
+            }
+        }
+    }
+
+    if (ok) {
+        args[0] = nameval;
+        args[1] = val;
+        res = JSVAL_VOID;
+        ok = JS_CallFunctionValue(cx, holder, reviver, 2, args, &res);
+        if (ok)
+            *rval = res;
+    }
+
+    JS_RemoveRoot(cx, &newElem);
+    JS_RemoveRoot(cx, &keyval);
+    JS_RemoveRoot(cx, &val);
+    JS_RemoveRoot(cx, &nameval);
+    JS_RemoveRoot(cx, &holderval);
+    return ok;
+}
+
+static JSBool
 json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSString *str;
     JSONParser p;
     jsval reviver, result;
-    JSObject *reviverObj;
     JSBool ok;
 
     if (argc < 1 || !JSVAL_IS_STRING(argv[0])) {
@@ -470,33 +625,50 @@ json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
         }
     }
     if (ok && argc >= 2 && !JSVAL_IS_VOID(argv[1]) && !JSVAL_IS_NULL(argv[1])) {
-        /* reviver support: walk the result */
+        /* reviver support: walk the result bottom-up */
         reviver = argv[1];
         if (JSVAL_IS_OBJECT(reviver) &&
             JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(reviver))) {
             JSObject *holder;
-            jsval key, newval;
+            JSString *rootName;
+            jsval holderval, rootNameVal, newval;
+
             holder = JS_NewObject(cx, &js_ObjectClass, NULL, NULL);
             if (!holder) {
                 JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
             }
-            key = JSVAL_VOID;
-            JS_AddRoot(cx, &key);
-            if (!JS_SetProperty(cx, holder, "", &result)) {
-                JS_RemoveRoot(cx, &key);
-                JS_LeaveLocalRootScope(cx);
-                return JS_FALSE;
-            }
+            holderval = OBJECT_TO_JSVAL(holder);
+            rootNameVal = JSVAL_VOID;
             newval = JSVAL_VOID;
-            if (!JS_CallFunctionValue(cx, holder, reviver, 2, &key, &newval)) {
-                JS_RemoveRoot(cx, &key);
+            JS_AddRoot(cx, &holderval);
+            JS_AddRoot(cx, &rootNameVal);
+            JS_AddRoot(cx, &newval);
+
+            rootName = JS_NewStringCopyZ(cx, "");
+            if (!rootName) {
+                JS_RemoveRoot(cx, &newval);
+                JS_RemoveRoot(cx, &rootNameVal);
+                JS_RemoveRoot(cx, &holderval);
                 JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
             }
-            JS_RemoveRoot(cx, &key);
-            /* For simplicity, reviver is called on root only */
+            rootNameVal = STRING_TO_JSVAL(rootName);
+
+            if (!JS_DefineProperty(cx, holder, "", result, NULL, NULL,
+                                   JSPROP_ENUMERATE) ||
+                !json_internalize_property(cx, holder, rootName, reviver,
+                                           0, &newval)) {
+                JS_RemoveRoot(cx, &newval);
+                JS_RemoveRoot(cx, &rootNameVal);
+                JS_RemoveRoot(cx, &holderval);
+                JS_LeaveLocalRootScope(cx);
+                return JS_FALSE;
+            }
             result = newval;
+            JS_RemoveRoot(cx, &newval);
+            JS_RemoveRoot(cx, &rootNameVal);
+            JS_RemoveRoot(cx, &holderval);
         }
     }
     JS_LeaveLocalRootScopeWithResult(cx, result);
