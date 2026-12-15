@@ -1,0 +1,14 @@
+{
+  "file": "rz-net-cors-xhr2-blob.htm",
+  "min_pass": 21,
+  "proof": {
+    "prefs": {
+      "dom.xhr.cors.enabled": false
+    },
+    "expect_fail": [
+      "cors-origin-header-sent",
+      "cors-acao-star-allows",
+      "cors-fetch-blob-star"
+    ]
+  }
+}

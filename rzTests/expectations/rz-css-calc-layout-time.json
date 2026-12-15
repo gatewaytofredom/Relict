@@ -1,0 +1,14 @@
+{
+  "file": "rz-css-calc-layout-time.htm",
+  "min_pass": 9,
+  "proof": {
+    "prefs": {
+      "layout.css.calc-layout-time.enabled": false
+    },
+    "expect_fail": [
+      "calc-flex-auto-container",
+      "calc-grid-tracks",
+      "calc-gradient-stops"
+    ]
+  }
+}

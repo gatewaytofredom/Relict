@@ -1,0 +1,28 @@
+{
+  "file": "rz-dom-matchmedia-messaging.htm",
+  "min_pass": 13,
+  "prefs": {
+    "dom.disable_window_move_resize": false
+  },
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.matchmedia.enabled": false,
+      "retrozilla.dom.messaging.enabled": false
+    },
+    "expect_fail": [
+      "matchmedia-api",
+      "matchmedia-width",
+      "matchmedia-features",
+      "matchmedia-syntax",
+      "matchmedia-resize",
+      "matchmedia-resize-fire",
+      "postmessage-deliver",
+      "postmessage-origin",
+      "postmessage-event",
+      "messagechannel-api",
+      "messagechannel-deliver",
+      "messagechannel-close",
+      "messagechannel-reply"
+    ]
+  }
+}

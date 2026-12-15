@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Color 4: rgb()/rgba() and hsl()/hsla() aliases, modern mixing, rounding</title>
+<style>
+  div.c { width: 10px; height: 10px; background-color: rgb(1, 2, 3); }
+  #rgb-alpha { background-color: rgb(255, 0, 0, 0.5); }
+  #rgba-noalpha { background-color: rgba(0, 0, 255); }
+  #hsl-alpha { background-color: hsl(120, 100%, 50%, 0.5); }
+  #hsla-noalpha { background-color: hsla(120, 100%, 50%); }
+  #mixed { background-color: rgb(255 50% 0); }
+  #round-modern { background-color: rgb(127.6 0 0); }
+  #round-legacy { background-color: rgb(10.4, 20.6, 0); }
+  #legacy-mixed { background-color: rgb(255, 50%, 0); }
+  #rgba-ok { background-color: rgba(0, 128, 0, 0.25); }
+</style>
+</head>
+<body>
+<div class="c" id="rgb-alpha"></div>
+<div class="c" id="rgba-noalpha"></div>
+<div class="c" id="hsl-alpha"></div>
+<div class="c" id="hsla-noalpha"></div>
+<div class="c" id="mixed"></div>
+<div class="c" id="round-modern"></div>
+<div class="c" id="round-legacy"></div>
+<div class="c" id="legacy-mixed"></div>
+<div class="c" id="rgba-ok"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  /* Read "rgb(r, g, b)" or "rgba(r, g, b, a)" into [r, g, b, a]. */
+  function color(id) {
+    var v = getComputedStyle(document.getElementById(id), null).backgroundColor;
+    var m = v.match(/[\d.]+/g) || [];
+    var a = m.length > 3 ? parseFloat(m[3]) : 1;
+    return { s: v, r: +m[0], g: +m[1], b: +m[2], a: a };
+  }
+  /* Also verify alpha through canvas, which uses the same CSS color parser.
+     Returns [r, g, b, a 0..255]. */
+  var cv = document.createElement("canvas");
+  cv.width = 1; cv.height = 1;
+  var cx = cv.getContext("2d");
+  function paint(str) {
+    cx.clearRect(0, 0, 1, 1);
+    cx.fillStyle = "rgb(1, 2, 3)";
+    try { cx.fillStyle = str; } catch (e) { /* invalid: keep rgb(1, 2, 3) */ }
+    cx.fillRect(0, 0, 1, 1);
+    var d = cx.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3]];
+  }
+  /* Paint str and a reference spelling of the same color; they must match.
+     Comparing to a reference avoids depending on how getImageData rounds. */
+  function checkPaint(id, str, ref, desc) {
+    var p = paint(str), q = paint(ref), ok = true, i;
+    for (i = 0; i < 4; i++) {
+      if (Math.abs(p[i] - q[i]) > 1) ok = false;
+    }
+    assert(id, ok, desc + " (" + str + " painted " + p.join(",") +
+           ", " + ref + " painted " + q.join(",") + ")");
+  }
+  function check(id, want, desc) {
+    var c = color(id);
+    var ok = c.r === want[0] && c.g === want[1] && c.b === want[2] &&
+             Math.abs(c.a - want[3]) < 0.01;
+    assert(id, ok, desc + " (got " + c.s + ")");
+  }
+  try {
+    check("rgb-alpha", [255, 0, 0, 0.5], "rgb() with a 4th comma alpha is valid");
+    checkPaint("rgb-alpha-paint", "rgb(255, 0, 0, 0.5)", "rgba(255, 0, 0, 0.5)",
+               "rgb() 4th comma alpha is applied");
+    check("rgba-noalpha", [0, 0, 255, 1], "rgba() without alpha is opaque");
+    check("hsl-alpha", [0, 255, 0, 0.5], "hsl() with a 4th comma alpha is valid");
+    checkPaint("hsl-alpha-paint", "hsl(120, 100%, 50%, 0.5)", "rgba(0, 255, 0, 0.5)",
+               "hsl() 4th comma alpha is applied");
+    check("hsla-noalpha", [0, 255, 0, 1], "hsla() without alpha is opaque");
+    check("mixed", [255, 128, 0, 1], "modern rgb() mixes numbers and percentages");
+    check("round-modern", [128, 0, 0, 1], "rgb() rounds fractional channels");
+    check("round-legacy", [10, 21, 0, 1], "legacy rgb() accepts and rounds fractions");
+    check("legacy-mixed", [1, 2, 3, 1], "legacy rgb() still rejects mixed types");
+    check("rgba-ok", [0, 128, 0, 0.25], "plain rgba() still valid");
+    checkPaint("hsla-noalpha-paint", "hsla(240, 100%, 50%)", "rgb(0, 0, 255)",
+               "hsla() without alpha paints opaque");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

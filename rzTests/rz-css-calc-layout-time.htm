@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla Layout-Time CSS calc(% + px) Test</title>
+<style type="text/css">
+  body { margin: 0; padding: 0; font-family: sans-serif; }
+  #resize-parent {
+    width: 400px;
+    padding: 0;
+    border: 0;
+  }
+  #resize-child {
+    width: calc(100% - 20px);
+    height: 20px;
+    background: #336699;
+  }
+  #resize-pad {
+    width: 100px;
+    height: 20px;
+    padding-left: calc(10% + 5px);
+    background: #669933;
+  }
+  #flex-outer {
+    display: flex;
+    width: 400px;
+  }
+  .flex-col {
+    flex: 1;
+  }
+  #flex-calc-child {
+    width: calc(100% - 20px);
+    height: 20px;
+    background: #996633;
+  }
+  #grid-box {
+    display: grid;
+    width: 400px;
+    grid-template-columns: calc(50% - 10px) calc(50% - 10px);
+    column-gap: 20px;
+  }
+  #grid-fr-box {
+    display: grid;
+    width: 400px;
+    grid-template-columns: calc(50% - 10px) 1fr;
+  }
+  .gitem {
+    height: 20px;
+    background: #4477aa;
+  }
+  #grad-linear {
+    width: 200px;
+    height: 40px;
+    background-image: linear-gradient(to right, red calc(50% + 10px), blue);
+  }
+  #grad-radial {
+    width: 200px;
+    height: 40px;
+    background-image: radial-gradient(red calc(25% + 10px), blue calc(75% - 10px));
+  }
+</style>
+</head>
+<body>
+  <div id="resize-parent">
+    <div id="resize-child"></div>
+    <div id="resize-pad"></div>
+  </div>
+  <div id="flex-outer">
+    <div class="flex-col"><div id="flex-calc-child"></div></div>
+    <div class="flex-col"></div>
+  </div>
+  <div id="grid-box">
+    <div class="gitem" id="g1"></div>
+    <div class="gitem" id="g2"></div>
+  </div>
+  <div id="grid-fr-box">
+    <div class="gitem" id="gf1"></div>
+    <div class="gitem" id="gf2"></div>
+  </div>
+  <div id="grad-linear"></div>
+  <div id="grad-radial"></div>
+  <div id="dyn"></div>
+  <pre id="out"></pre>
+  <script type="text/javascript">
+  (function() {
+    var out = [];
+    function assert(id, cond, msg) {
+      out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    }
+    function approx(a, b) {
+      return Math.abs(a - b) <= 1;
+    }
+
+    try {
+      /* 1. Dynamic container resize for width and padding calc(% + px) */
+      var parent = document.getElementById("resize-parent");
+      var child = document.getElementById("resize-child");
+      var padEl = document.getElementById("resize-pad");
+
+      var initW = child.offsetWidth;
+      var initPad = parseFloat(window.getComputedStyle(padEl, null).paddingLeft);
+      assert("calc-container-initial",
+             approx(initW, 380) && approx(initPad, 45),
+             "initial width=" + initW + " (expect 380), padding-left=" + initPad + " (expect 45)");
+
+      parent.style.width = "600px";
+      var resizedW = child.offsetWidth;
+      var resizedPad = parseFloat(window.getComputedStyle(padEl, null).paddingLeft);
+      assert("calc-container-resize",
+             approx(resizedW, 580) && approx(resizedPad, 65),
+             "resized width=" + resizedW + " (expect 580), padding-left=" + resizedPad + " (expect 65)");
+
+      /* Auto-sized flex container holding calc(100% - 20px) child */
+      var flexChildW = document.getElementById("flex-calc-child").offsetWidth;
+      assert("calc-flex-auto-container",
+             approx(flexChildW, 180),
+             "flex item child calc(100% - 20px) width=" + flexChildW + " (expect 180)");
+
+      /* 2. CSS Grid tracks with calc(% - px) */
+      var gridBox = document.getElementById("grid-box");
+      var g1 = document.getElementById("g1");
+      var g2 = document.getElementById("g2");
+      var r1 = g1.getBoundingClientRect();
+      var r2 = g2.getBoundingClientRect();
+      assert("calc-grid-tracks",
+             approx(r1.width, 190) && approx(r2.width, 190) && approx(r2.left - r1.right, 20),
+             "grid calc(50% - 10px) tracks: w1=" + Math.round(r1.width) +
+             " w2=" + Math.round(r2.width) + " gap=" + Math.round(r2.left - r1.right));
+
+      gridBox.style.width = "600px";
+      var r1b = g1.getBoundingClientRect();
+      var r2b = g2.getBoundingClientRect();
+      assert("calc-grid-tracks-resize",
+             approx(r1b.width, 290) && approx(r2b.width, 290),
+             "resized grid calc(50% - 10px) tracks: w1=" + Math.round(r1b.width) +
+             " w2=" + Math.round(r2b.width));
+
+      var rf1 = document.getElementById("gf1").getBoundingClientRect();
+      var rf2 = document.getElementById("gf2").getBoundingClientRect();
+      assert("calc-grid-tracks-fr",
+             approx(rf1.width, 190) && approx(rf2.width, 210),
+             "grid calc(50% - 10px) 1fr tracks: w1=" + Math.round(rf1.width) +
+             " w2=" + Math.round(rf2.width));
+
+      /* 3. Gradient stops with calc(% + px) */
+      var dyn = document.getElementById("dyn");
+      dyn.style.backgroundImage = "";
+      dyn.style.backgroundImage = "linear-gradient(to right, red calc(50% + 10px), blue)";
+      var linVal = dyn.style.backgroundImage;
+      assert("calc-gradient-stops",
+             linVal.indexOf("linear-gradient") !== -1 && linVal.indexOf("calc(") !== -1,
+             "linear-gradient calc() stop parsed (" + linVal + ")");
+
+      dyn.style.backgroundImage = "";
+      dyn.style.backgroundImage = "radial-gradient(red calc(25% + 10px), blue calc(75% - 10px))";
+      var radVal = dyn.style.backgroundImage;
+      assert("calc-gradient-radial-stops",
+             radVal.indexOf("radial-gradient") !== -1 && radVal.indexOf("calc(") !== -1,
+             "radial-gradient calc() stops parsed (" + radVal + ")");
+
+      var glRect = document.getElementById("grad-linear").getBoundingClientRect();
+      assert("calc-gradient-render-box",
+             approx(glRect.width, 200) && approx(glRect.height, 40),
+             "gradient box rendered (" + Math.round(glRect.width) + "x" + Math.round(glRect.height) + ")");
+    } catch (ex) {
+      assert("exception", false, "unexpected exception: " + ex);
+    }
+
+    document.getElementById("out").appendChild(document.createTextNode(out.join("\n")));
+  })();
+  </script>
+</body>
+</html>

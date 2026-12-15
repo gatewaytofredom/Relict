@@ -301,10 +301,34 @@ public:
                                     PRBool& aOutIsLength);
 
   /**
+   * Return PR_TRUE if aValue is a parsed CSS math AST array
+   * (calc/min/max/clamp or arithmetic sub-expression).
+   */
+  static PRBool RZIsCSSMathValue(const nsCSSValue& aValue);
+
+  /**
+   * Evaluate a CSS math AST node at layout or paint time, resolving
+   * percentages against aPercentBasis (in twips) when aPercentDefinite
+   * is PR_TRUE.  Outputs twips in aOutTwips.
+   */
+  static PRBool RZEvalMathValue(const nsCSSValue& aNode,
+                                nsStyleContext* aStyleContext,
+                                nsPresContext* aPresContext,
+                                double aPercentBasis,
+                                PRBool aPercentDefinite,
+                                double& aOutTwips);
+
+  /**
    * Return PR_TRUE if aFrame is visible and participates in hit-testing
    * (pointer-events is not none).
    */
   static PRBool IsVisibleForHitTesting(nsIFrame* aFrame);
+
+  /**
+   * RetroZilla: return PR_TRUE if aPt (in aFrame's coordinate space) falls
+   * inside the frame's clip-path: inset() shape, if any.
+   */
+  static PRBool PointInClipPathInset(nsIFrame* aFrame, const nsPoint& aPt);
 
 };
 

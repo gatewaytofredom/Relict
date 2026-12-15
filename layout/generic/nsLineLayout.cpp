@@ -1548,10 +1548,14 @@ nsLineLayout::DumpPerSpanData(PerSpanData* psd, PRInt32 aIndent)
 PRBool
 nsLineLayout::IsPercentageUnitSides(const nsStyleSides* aSides)
 {
-  return eStyleUnit_Percent == aSides->GetLeftUnit()
-      || eStyleUnit_Percent == aSides->GetRightUnit()
-      || eStyleUnit_Percent == aSides->GetTopUnit()
-      || eStyleUnit_Percent == aSides->GetBottomUnit();
+  nsStyleUnit l = aSides->GetLeftUnit();
+  nsStyleUnit r = aSides->GetRightUnit();
+  nsStyleUnit t = aSides->GetTopUnit();
+  nsStyleUnit b = aSides->GetBottomUnit();
+  return eStyleUnit_Percent == l || eStyleUnit_Calc == l
+      || eStyleUnit_Percent == r || eStyleUnit_Calc == r
+      || eStyleUnit_Percent == t || eStyleUnit_Calc == t
+      || eStyleUnit_Percent == b || eStyleUnit_Calc == b;
 }
 
 PRBool
@@ -1578,11 +1582,17 @@ nsLineLayout::IsPercentageAwareReplacedElement(nsPresContext *aPresContext,
 
       const nsStylePosition* pos = aFrame->GetStylePosition();
       if (eStyleUnit_Percent == pos->mWidth.GetUnit()
+        || eStyleUnit_Calc == pos->mWidth.GetUnit()
         || eStyleUnit_Percent == pos->mMaxWidth.GetUnit()
+        || eStyleUnit_Calc == pos->mMaxWidth.GetUnit()
         || eStyleUnit_Percent == pos->mMinWidth.GetUnit()
+        || eStyleUnit_Calc == pos->mMinWidth.GetUnit()
         || eStyleUnit_Percent == pos->mHeight.GetUnit()
+        || eStyleUnit_Calc == pos->mHeight.GetUnit()
         || eStyleUnit_Percent == pos->mMinHeight.GetUnit()
+        || eStyleUnit_Calc == pos->mMinHeight.GetUnit()
         || eStyleUnit_Percent == pos->mMaxHeight.GetUnit()
+        || eStyleUnit_Calc == pos->mMaxHeight.GetUnit()
         || IsPercentageUnitSides(&pos->mOffset)) { // XXX need more here!!!
         return PR_TRUE;
       }

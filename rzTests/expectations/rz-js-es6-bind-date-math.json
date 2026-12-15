@@ -1,0 +1,10 @@
+{
+  "file": "rz-js-es6-bind-date-math.js",
+  "min_pass": 43,
+  "proof": {
+    "scheme": "https",
+    "expect_fail": [
+      "proof-control"
+    ]
+  }
+}

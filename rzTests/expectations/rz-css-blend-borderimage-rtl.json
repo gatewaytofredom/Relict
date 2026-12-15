@@ -1,0 +1,14 @@
+{
+  "file": "rz-css-blend-borderimage-rtl.htm",
+  "min_pass": 17,
+  "proof": {
+    "prefs": {
+      "layout.css.blend-borderimage-rtl.enabled": false
+    },
+    "expect_fail": [
+      "mix-blend-mode",
+      "border-image",
+      "logical-rtl"
+    ]
+  }
+}

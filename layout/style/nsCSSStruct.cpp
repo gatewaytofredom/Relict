@@ -253,7 +253,8 @@ nsCSSText::nsCSSText(const nsCSSText& aCopy)
     mWordBreak(aCopy.mWordBreak),
     mOverflowWrap(aCopy.mOverflowWrap),
     mWebkitTextFillColor(aCopy.mWebkitTextFillColor),
-    mTextOverflow(aCopy.mTextOverflow)
+    mTextOverflow(aCopy.mTextOverflow),
+    mWebkitLineClamp(aCopy.mWebkitLineClamp)
 {
   MOZ_COUNT_CTOR(nsCSSText);
 }
@@ -298,6 +299,7 @@ void nsCSSText::List(FILE* out, PRInt32 aIndent) const
   mLineHeight.AppendToString(buffer, eCSSProperty_line_height);
   mWhiteSpace.AppendToString(buffer, eCSSProperty_white_space);
   mTextOverflow.AppendToString(buffer, eCSSProperty_text_overflow);
+  mWebkitLineClamp.AppendToString(buffer, eCSSProperty__webkit_line_clamp);
   fputs(NS_LossyConvertUCS2toASCII(buffer).get(), out);
 }
 #endif
@@ -530,6 +532,7 @@ nsCSSDisplay::nsCSSDisplay(const nsCSSDisplay& aCopy)
     mObjectFit(aCopy.mObjectFit),
     /* RetroZilla (card 214) */
     mFilter(aCopy.mFilter),
+    mMixBlendMode(aCopy.mMixBlendMode),
     mAnimationName(aCopy.mAnimationName),
     mAnimationDuration(aCopy.mAnimationDuration),
     mAnimationTimingFunction(aCopy.mAnimationTimingFunction),
@@ -611,7 +614,18 @@ nsCSSMargin::nsCSSMargin(const nsCSSMargin& aCopy)
     mOutlineOffset(aCopy.mOutlineOffset),
     mOutlineRadius(aCopy.mOutlineRadius),
     mFloatEdge(aCopy.mFloatEdge),
-    mBoxShadow(aCopy.mBoxShadow)
+    mBoxShadow(aCopy.mBoxShadow),
+    mBorderStartWidth(aCopy.mBorderStartWidth),
+    mBorderStartStyle(aCopy.mBorderStartStyle),
+    mBorderStartColor(aCopy.mBorderStartColor),
+    mBorderEndWidth(aCopy.mBorderEndWidth),
+    mBorderEndStyle(aCopy.mBorderEndStyle),
+    mBorderEndColor(aCopy.mBorderEndColor),
+    mBorderImageSource(aCopy.mBorderImageSource),
+    mBorderImageSlice(aCopy.mBorderImageSlice),
+    mBorderImageWidth(aCopy.mBorderImageWidth),
+    mBorderImageOutset(aCopy.mBorderImageOutset),
+    mBorderImageRepeat(aCopy.mBorderImageRepeat)
 {
   MOZ_COUNT_CTOR(nsCSSMargin);
 }
@@ -700,6 +714,8 @@ nsCSSPosition::nsCSSPosition(const nsCSSPosition& aCopy)
     mMaxHeight(aCopy.mMaxHeight),
     mBoxSizing(aCopy.mBoxSizing),
     mOffset(aCopy.mOffset),
+    mOffsetStart(aCopy.mOffsetStart),
+    mOffsetEnd(aCopy.mOffsetEnd),
     mZIndex(aCopy.mZIndex)
 {
   MOZ_COUNT_CTOR(nsCSSPosition);

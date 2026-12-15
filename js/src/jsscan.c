@@ -1482,6 +1482,12 @@ retry:
                 ADD_TO_TOKENBUF(c);
                 c = GetChar(ts);
                 radix = 16;
+            } else if (JS_TOLOWER(c) == 'b' || JS_TOLOWER(c) == 'o') {
+                /* RetroZilla (ES2015): 0b/0o literals.  The prefix char is
+                   consumed but not stored in the token buffer, so
+                   js_strtointeger() parses the digits in the given radix. */
+                radix = (JS_TOLOWER(c) == 'b') ? 2 : 8;
+                c = GetChar(ts);
             } else if (JS7_ISDEC(c)) {
                 radix = 8;
             }
@@ -1490,6 +1496,8 @@ retry:
         while (JS7_ISHEX(c)) {
             if (radix < 16) {
                 if (JS7_ISLET(c))
+                    break;
+                if (radix == 2 && c > '1')
                     break;
 
                 /*
@@ -1952,6 +1960,15 @@ retry:
         break;
 
       case '*':
+        /* RetroZilla (ES2016): '**' exponentiation.  No JSOP_POW exists (the
+           interpreter opcode table is owned elsewhere), so the parser
+           recognizes '**' as TOK_STAR whose t_op carries the JSOP_POS marker
+           and rewrites the node to a Math.pow() call. */
+        if (MatchChar(ts, '*')) {
+            tp->t_op = JSOP_POS;    /* marker for '**', see jsparse.c */
+            tt = MatchChar(ts, '=') ? TOK_ASSIGN : TOK_STAR;
+            break;
+        }
         tp->t_op = JSOP_MUL;
         tt = MatchChar(ts, '=') ? TOK_ASSIGN : TOK_STAR;
         break;

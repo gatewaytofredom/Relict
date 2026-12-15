@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla PNG-in-ICO / JPEG EXIF orientation / APNG frames Test</title>
+  <style type="text/css">
+    .pass { color: green; }
+    .fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>PNG-in-ICO / JPEG EXIF orientation / APNG frames Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, desc, cond) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.className = cond ? 'pass' : 'fail';
+      line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + desc));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+
+    function finish() {
+      var summary = document.createElement('div');
+      summary.appendChild(document.createTextNode(
+        failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'
+      ));
+      document.getElementById('results').appendChild(summary);
+    }
+
+    function pixelAt(img, x, y) {
+      var c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      var ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      var d = ctx.getImageData(x, y, 1, 1).data;
+      return [d[0], d[1], d[2], d[3]];
+    }
+
+    function near(px, r, g, b, tol) {
+      return Math.abs(px[0] - r) <= tol && Math.abs(px[1] - g) <= tol &&
+             Math.abs(px[2] - b) <= tol;
+    }
+
+    var pending = 3;
+    var icoOk = false, icoDetail = 'not loaded';
+    var exifOk = false, exifDetail = 'not loaded';
+    var apngOk = false, apngDetail = 'not loaded';
+
+    function doneOne() {
+      pending--;
+      if (pending > 0) return;
+      check('ico-png', 'PNG-encoded ICO (256x256 favicon) decodes with correct dims and pixels (' + icoDetail + ')', icoOk);
+      check('jpeg-exif', 'JPEG EXIF orientation 6/8/3 decodes with corrected dims/orientation (' + exifDetail + ')', exifOk);
+      check('apng', 'APNG decodes multiple frames cleanly (' + apngDetail + ')', apngOk);
+      finish();
+    }
+
+    // ---- 1. PNG-in-ICO ----
+    (function() {
+      var img = new Image();
+      img.onload = function() {
+        var dimsOk = (img.naturalWidth === 256 && img.naturalHeight === 256);
+        var pxOk = false;
+        try {
+          var tl = pixelAt(img, 10, 10);
+          var tr = pixelAt(img, 200, 10);
+          var bl = pixelAt(img, 10, 200);
+          var br = pixelAt(img, 200, 200);
+          pxOk = near(tl, 255, 0, 0, 2) && near(tr, 0, 255, 0, 2) &&
+                 near(bl, 0, 0, 255, 2) && near(br, 255, 255, 0, 2);
+          icoDetail = img.naturalWidth + 'x' + img.naturalHeight +
+                      ' px TL=' + tl + ' TR=' + tr + ' BL=' + bl + ' BR=' + br;
+        } catch (e) {
+          icoDetail = 'pixel read threw: ' + e;
+        }
+        icoOk = dimsOk && pxOk;
+        doneOne();
+      };
+      img.onerror = function() { icoDetail = 'load error'; doneOne(); };
+      img.src = 'rz-img-ico-exif-apng.ico';
+    })();
+
+    // ---- 2. JPEG EXIF orientation ----
+    (function() {
+      var results = [];
+      var urls = [
+        ['rz-img-ico-exif-apng-o6.jpg', 12, 16, 'orient6'],
+        ['rz-img-ico-exif-apng-o8.jpg', 12, 16, 'orient8'],
+        ['rz-img-ico-exif-apng-o3.jpg', 16, 12, 'orient3']
+      ];
+      var left = urls.length;
+      var px6ok = false;
+      urls.forEach(function(u) {
+        var img = new Image();
+        img.onload = function() {
+          var ok = (img.naturalWidth === u[1] && img.naturalHeight === u[2]);
+          results.push(u[3] + '=' + img.naturalWidth + 'x' + img.naturalHeight + (ok ? ' ok' : ' BAD'));
+          if (u[3] === 'orient6') {
+            try {
+              // stored 16x12 TL=red TR=green BL=blue BR=white; 90 CW gives
+              // displayed 12x16 TL=blue TR=red BL=white BR=green
+              var tl = pixelAt(img, 2, 2);
+              var tr = pixelAt(img, 9, 2);
+              var bl = pixelAt(img, 2, 13);
+              var br = pixelAt(img, 9, 13);
+              px6ok = near(tl, 0, 0, 255, 60) && near(tr, 255, 0, 0, 60) &&
+                      near(bl, 255, 255, 255, 60) && near(br, 0, 255, 0, 60);
+              results.push('orient6 px TL=' + tl + ' TR=' + tr + ' BL=' + bl + ' BR=' + br);
+            } catch (e) {
+              results.push('orient6 px threw: ' + e);
+            }
+          }
+          if (--left === 0) {
+            exifOk = (results.length >= 3) && px6ok &&
+                     results.join(' ').indexOf('BAD') === -1;
+            exifDetail = results.join('; ');
+            doneOne();
+          }
+        };
+        img.onerror = function() {
+          results.push(u[3] + '=load error');
+          if (--left === 0) {
+            exifDetail = results.join('; ');
+            doneOne();
+          }
+        };
+        img.src = u[0];
+      });
+    })();
+
+    // ---- 3. APNG multi-frame ----
+    // The container holds a single frame, so decoding all APNG frames
+    // leaves the LAST frame (blue) visible; a plain single-frame decode
+    // of the IDAT would leave frame 1 (red).
+    (function() {
+      var img = new Image();
+      img.onload = function() {
+        var dimsOk = (img.naturalWidth === 8 && img.naturalHeight === 8);
+        var pxOk = false;
+        try {
+          var px = pixelAt(img, 4, 4);
+          pxOk = near(px, 0, 0, 255, 2);
+          apngDetail = 'dims=' + img.naturalWidth + 'x' + img.naturalHeight +
+                       ' center px=' + px;
+        } catch (e) {
+          apngDetail = 'pixel read threw: ' + e;
+        }
+        apngOk = dimsOk && pxOk;
+        doneOne();
+      };
+      img.onerror = function() { apngDetail = 'load error'; doneOne(); };
+      img.src = 'rz-img-ico-exif-apng.png';
+    })();
+
+    // safety timeout so the page always reports
+    setTimeout(function() {
+      if (pending > 0) {
+        pending = 0;
+        check('ico-png', 'PNG-encoded ICO (256x256 favicon) decodes with correct dims and pixels (' + icoDetail + ')', icoOk);
+        check('jpeg-exif', 'JPEG EXIF orientation 6/8/3 decodes with corrected dims/orientation (' + exifDetail + ')', exifOk);
+        check('apng', 'APNG decodes multiple frames cleanly (' + apngDetail + ')', apngOk);
+        finish();
+      }
+    }, 20000);
+  </script>
+</body>
+</html>

@@ -60,14 +60,16 @@ struct nsRZFilterOp {
 
 struct nsRZViewFilter {
   PRUint8      mCount;
+  PRUint8      mBlendMode;
   nsRZFilterOp mOps[NS_RZ_MAX_FILTER_OPS];
 
-  nsRZViewFilter() : mCount(0) {}
+  nsRZViewFilter() : mCount(0), mBlendMode(0) {}
 
   PRBool HasColorFilter() const { return mCount > 0; }
+  PRBool HasBlendMode() const { return mBlendMode != 0; }
 
   PRBool Equals(const nsRZViewFilter& aOther) const {
-    if (mCount != aOther.mCount) {
+    if (mCount != aOther.mCount || mBlendMode != aOther.mBlendMode) {
       return PR_FALSE;
     }
     PRUint8 i;
@@ -295,6 +297,7 @@ public:
   /* RetroZilla (card 214): CSS color filter on view */
   const nsRZViewFilter& GetColorFilter() const { return mColorFilter; }
   PRBool HasColorFilter() const { return mColorFilter.HasColorFilter(); }
+  PRBool HasBlendMode() const { return mColorFilter.HasBlendMode(); }
 
   /**
    * Used to ask a view if it has any areas within its bounding box

@@ -31,7 +31,8 @@ class TestReleaseHelpers(unittest.TestCase):
             self.assertTrue(release.scaffold_changelog_entry("2.4.0-alpha.1", cl))
             self.assertFalse(release.scaffold_changelog_entry("2.4.0-alpha.1", cl))
             sec = release.extract_changelog_section("2.4.0-alpha.1", cl)
-            self.assertIn("Highlights", sec)
+            self.assertIn("Changes", sec)
+            self.assertIn("Technical Details", sec)
 
     def test_package_linux_dereferences_symlinks_and_excludes_tools(self):
         with tempfile.TemporaryDirectory() as tmp:

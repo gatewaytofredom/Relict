@@ -219,6 +219,7 @@ RZ_ApplyWin32DllDirectory(const RZOsCaps *aCaps, const RZOsProcTable *aProcs)
 {
   if (aCaps->os_tier >= RZ_OS_TIER_WINXP && aProcs->pSetDllDirectoryA) {
     if (aProcs->pSetDllDirectoryA("")) {
+      RZ_SetWin32DllDirHardened(PR_TRUE);
       RZ_ConfinementLog("win32: SetDllDirectoryA(\"\") enabled");
     } else {
       RZ_ConfinementLog("win32: SetDllDirectoryA(\"\") failed");

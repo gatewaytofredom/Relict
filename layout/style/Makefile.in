@@ -60,6 +60,7 @@ REQUIRES	= xpcom \
 		  necko \
 		  mimetype \
 		  webshell \
+		  appshell \
 		  docshell \
 		  htmlparser \
 		  uconv \
@@ -133,6 +134,7 @@ CPPSRCS		= \
 		nsCSSParser.cpp \
 		nsCSSParserAnimations.cpp \
 		nsCSSParserAtRules.cpp \
+		nsCSSParserBorderImage.cpp \
 		nsCSSParserColor.cpp \
 		nsCSSParserGrid.cpp \
 		nsCSSParserValues.cpp \

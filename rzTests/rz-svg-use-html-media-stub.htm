@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="40" viewBox="0 0 120 40"><style>.hot{fill:#00ff00;stroke:#0000ff;stroke-width:2}.cold{fill:#ff0000}</style><defs><symbol id="sym1"><rect class="hot" x="0" y="0" width="20" height="20"/></symbol><g id="grp1"><circle class="cold" cx="5" cy="5" r="5"/></g></defs><use xlink:href="#sym1" x="0" y="0"/><use href="#grp1" x="30" y="5"/><rect class="hot" x="60" y="5" width="20" height="20"/><circle class="cold" cx="105" cy="15" r="8"/></svg>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla SVG &lt;use&gt;/&lt;style&gt;, &lt;a download&gt;, HTMLMediaElement stub test</title>
+<style>
+  body { margin: 0; font: 14px/1.2 sans-serif; }
+  .result-pass { color: green; font-weight: bold; }
+  .result-fail { color: red; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>SVG use/style, a download, media stub</h1>
+
+<!-- inline SVG <a href> -->
+<svg id="inlsvg" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="30" height="30" viewBox="0 0 30 30"><a id="svga" href="#frag" xlink:href="#frag"><rect id="svgrect" x="2" y="2" width="10" height="10" fill="#00ff00"/></a></svg>
+
+<!-- HTML <a download> -->
+<a id="htmla" href="rz-svg-use-html-media-stub.htm" download="dl.txt">dl</a>
+
+<!-- media elements probed by sites -->
+<video id="vid"></video>
+<audio id="aud"></audio>
+
+<div id="results">running...</div>
+<script type="text/javascript">
+var failures = 0;
+function check(id, desc, cond) {
+  var div = document.getElementById('results');
+  var line = document.createElement('div');
+  line.className = cond ? 'result-pass' : 'result-fail';
+  line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + desc));
+  div.appendChild(line);
+  if (!cond) failures++;
+}
+function svgUrl(svg) {
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+function pixel(img, x, y) {
+  var c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  var ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  var d = ctx.getImageData(x, y, 1, 1).data;
+  return { r: d[0], g: d[1], b: d[2], a: d[3] };
+}
+function near(px, r, g, b, a, tol) {
+  return Math.abs(px.r - r) <= tol && Math.abs(px.g - g) <= tol &&
+         Math.abs(px.b - b) <= tol && Math.abs(px.a - a) <= tol;
+}
+
+var pending = 0;
+function done() {
+  if (pending > 0) return;
+  var summary = document.createElement('div');
+  summary.appendChild(document.createTextNode(
+    failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+  document.getElementById('results').appendChild(summary);
+}
+
+/* ---------------- svg-img-use: SVG-in-<img> rasterizer ---------------- */
+pending++;
+var selfImg = new Image();
+selfImg.onload = function() {
+  pending--;
+  try {
+    check('svg-img-use-self-load', 'self-image (page sniffed as image/svg+xml) loads at 120x40, got ' + selfImg.naturalWidth + 'x' + selfImg.naturalHeight,
+          selfImg.naturalWidth === 120 && selfImg.naturalHeight === 40);
+    check('svg-img-use-symbol', 'use -> symbol -> rect with class fill is green at (10,10)',
+          near(pixel(selfImg, 10, 10), 0, 255, 0, 255, 40));
+    check('svg-img-use-group', 'use -> g -> circle with class fill is red at (35,10)',
+          near(pixel(selfImg, 35, 10), 255, 0, 0, 255, 40));
+    check('svg-img-use-class-fill', 'style class fill applies to direct rect at (70,15)',
+          near(pixel(selfImg, 70, 15), 0, 255, 0, 255, 40));
+    check('svg-img-use-class-stroke', 'style class stroke paints rect edge blue at (60,15)',
+          pixel(selfImg, 60, 15).b > 150 && pixel(selfImg, 60, 15).g < 120);
+    check('svg-img-use-direct-class', 'style class applies to direct circle at (105,15)',
+          near(pixel(selfImg, 105, 15), 255, 0, 0, 255, 40));
+  } catch (e) {
+    check('svg-img-use-pixels', 'pixel checks threw ' + e, false);
+  }
+  done();
+};
+selfImg.onerror = function() {
+  pending--;
+  check('svg-img-use-self-load', 'self-image failed to load (rasterizer hung or rejected)', false);
+  done();
+};
+selfImg.src = 'rz-svg-use-html-media-stub.htm';
+
+/* data: URL path still decodes and is drawable (canvas is tainted, so only
+   size + drawImage are asserted here).  The same image also carries a cyclic
+   <use> pair: if the rasterizer recursed without a guard, decoding would
+   never finish (or crash), so a completed load proves termination. */
+pending++;
+var dataImg = new Image();
+dataImg.onload = function() {
+  pending--;
+  try {
+    var drew = false;
+    var c = document.createElement('canvas');
+    c.width = 40; c.height = 20;
+    c.getContext('2d').drawImage(dataImg, 0, 0);
+    drew = true;
+    check('svg-img-use-data-url', 'data:image/svg+xml with use/symbol/style loads 40x20 and drawImage does not throw, got ' + dataImg.naturalWidth + 'x' + dataImg.naturalHeight + ' drew=' + drew,
+          dataImg.naturalWidth === 40 && dataImg.naturalHeight === 20 && drew);
+  } catch (e) {
+    check('svg-img-use-data-url', 'drawImage threw ' + e, false);
+  }
+  done();
+};
+dataImg.onerror = function() {
+  pending--;
+  check('svg-img-use-data-url', 'data:image/svg+xml failed to load', false);
+  done();
+};
+dataImg.src = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20"><style>.k{fill:#0000ff}</style><defs><symbol id="s"><rect class="k" width="40" height="20"/></symbol><g id="loopA"><use xlink:href="#loopB"/></g><g id="loopB"><use xlink:href="#loopA"/></g></defs><use xlink:href="#s"/><use xlink:href="#loopA" x="30"/></svg>');
+pending++;
+var loopImg = new Image();
+loopImg.onload = function() {
+  pending--;
+  check('svg-img-use-no-recursion', 'cyclic <use> chain (#loopA <-> #loopB) terminates: image decodes at 40x20, got ' + loopImg.naturalWidth + 'x' + loopImg.naturalHeight,
+        loopImg.naturalWidth === 40 && loopImg.naturalHeight === 20);
+  done();
+};
+loopImg.onerror = function() {
+  pending--;
+  check('svg-img-use-no-recursion', 'cyclic use image failed to load (rasterizer recursion guard broken)', false);
+  done();
+};
+loopImg.src = svgUrl('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20"><defs><g id="loopA"><use xlink:href="#loopB"/><rect width="10" height="10" fill="#ff0000"/></g><g id="loopB"><use xlink:href="#loopA"/></g></defs><use xlink:href="#loopA"/></svg>');
+
+/* ---------------- svg-a-download: inline SVG <a>, HTML <a download> ----- */
+try {
+  var svga = document.getElementById('svga');
+  check('svg-a-download-ns', 'inline svg a has SVG namespaceURI',
+        svga && svga.namespaceURI === 'http://www.w3.org/2000/svg');
+  check('svg-a-download-href-attr', 'svg a href attribute reflects, got ' + (svga && svga.getAttribute('href')),
+        svga && svga.getAttribute('href') === '#frag');
+  check('svg-a-download-xlink', 'svg a xlink:href reflects, got ' + (svga && svga.getAttribute('xlink:href')),
+        svga && svga.getAttribute('xlink:href') === '#frag');
+  var setOk = false;
+  if (svga) {
+    svga.setAttribute('href', '#other');
+    setOk = svga.getAttribute('href') === '#other';
+    svga.setAttribute('href', '#frag');
+  }
+  check('svg-a-download-setattr', 'setAttribute(href) round-trips on svg a', setOk);
+  /* the factory now maps svg <a> to a real SVG container element class (same
+     interface surface as <g>), not a generic XML element */
+  var g = document.getElementById('inlsvg').getElementsByTagName('g')[0];
+  var isSvgContainer = svga && typeof svga.getBBox === 'function' &&
+                       (!g || typeof svga.getBBox === typeof g.getBBox);
+  check('svg-a-download-renders', 'svg a is a real SVG container element (getBBox like g), got ' + (svga && typeof svga.getBBox),
+        !!isSvgContainer);
+
+  var htmla = document.getElementById('htmla');
+  check('a-download-reflect', 'markup a[download=dl.txt].download == dl.txt, got ' + (htmla && htmla.download),
+        htmla && htmla.download === 'dl.txt');
+  var a2 = document.createElement('a');
+  check('a-download-default-empty', 'anchor without download reflects empty string, got ' + JSON.stringify(a2.download),
+        a2.download === '');
+  a2.download = 'x.bin';
+  var propSetOk = a2.getAttribute('download') === 'x.bin';
+  a2.removeAttribute('download');
+  check('a-download-set-prop', 'setting .download writes the attribute and removal resets to empty, attr=' + a2.getAttribute('download') + ' prop=' + JSON.stringify(a2.download),
+        propSetOk && a2.download === '');
+} catch (e) {
+  check('svg-a-download-no-throw', 'svg/a download checks threw ' + e, false);
+}
+
+/* ---------------- media-stub: HTMLMediaElement stub -------------------- */
+function safeCall(fn, fallback) {
+  try { return fn(); } catch (e) { return fallback; }
+}
+var vid = document.getElementById('vid');
+var aud = document.getElementById('aud');
+check('media-stub-video-tag', 'video element parses with tagName video', !!(vid && vid.tagName.toLowerCase() === 'video'));
+var cp1 = safeCall(function() { return vid.canPlayType(''); }, 'THREW');
+var cp2 = safeCall(function() { return vid.canPlayType('video/mp4; codecs="avc1"'); }, 'THREW');
+check('media-stub-canplaytype', "canPlayType('') and canPlayType('video/mp4') both return '', got '" + cp1 + "' '" + cp2 + "'",
+      cp1 === '' && cp2 === '');
+var p = safeCall(function() { return vid.play(); }, null);
+check('media-stub-play-thenable', 'play() does not throw and returns a thenable',
+      !!(p && typeof p.then === 'function'));
+if (p && typeof p.then === 'function') {
+  p.then(function() { check('media-stub-play-rejected', 'play() promise must not fulfill', false); },
+         function(err) { check('media-stub-play-rejected', 'play() promise is rejected (' + err + ')', true); });
+} else {
+  check('media-stub-play-rejected', 'play() returned no thenable, cannot verify rejection', false);
+}
+var pauseRes = safeCall(function() { vid.pause(); return vid.paused; }, 'THREW');
+check('media-stub-pause-paused', 'pause() does not throw and paused === true, got ' + pauseRes, pauseRes === true);
+var dur = safeCall(function() { return vid.duration; }, 'THREW');
+check('media-stub-duration', 'duration is NaN, got ' + dur, typeof dur === 'number' && isNaN(dur));
+var ct = safeCall(function() { vid.currentTime = 5; return vid.currentTime; }, 'THREW');
+check('media-stub-currenttime', 'currentTime is 0 and assignment does not throw, got ' + ct, ct === 0);
+var ap = safeCall(function() { return aud.play(); }, null);
+var acp = safeCall(function() { return aud.canPlayType(''); }, 'THREW');
+var apaused = safeCall(function() { return aud.paused; }, 'THREW');
+check('media-stub-audio', 'audio element: canPlayType empty, paused true, play() thenable (canPlay=' + acp + ' paused=' + apaused + ')',
+      acp === '' && apaused === true && !!(ap && typeof ap.then === 'function'));
+
+done();
+</script>
+</body>
+</html>

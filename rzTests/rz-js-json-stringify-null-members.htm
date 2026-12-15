@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>JSON.stringify with null object members and a null toJSON</title>
+</head>
+<body>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function check(id, got, want) {
+    out.push((got === want ? "PASS" : "FAIL") + " [" + id + "]: got " +
+             got + " want " + want);
+  }
+  try {
+    check("null-member", JSON.stringify({b: null}), '{"b":null}');
+    check("null-member-mixed", JSON.stringify({a: 1, b: null, c: "x"}),
+          '{"a":1,"b":null,"c":"x"}');
+    check("nested-null-member", JSON.stringify({a: [1, {b: null}]}),
+          '{"a":[1,{"b":null}]}');
+    check("roundtrip", JSON.stringify(JSON.parse('{"d":null,"e":[null]}')),
+          '{"d":null,"e":[null]}');
+    check("null-tojson", JSON.stringify({toJSON: null, k: 2}),
+          '{"toJSON":null,"k":2}');
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

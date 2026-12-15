@@ -98,6 +98,11 @@ public:
 protected:
   int OutputScanlines();
 
+  /* EXIF orientation (APP1) support: parse the saved APP1 markers for an
+   * Exif TIFF Orientation tag and rotate the decoded output accordingly. */
+  void ParseEXIFOrientation();
+  void RotateIntoFrame();
+
 public:
   nsCOMPtr<imgIContainer> mImage;
   nsCOMPtr<imgILoad> mImageLoad;
@@ -125,6 +130,12 @@ public:
   PRUint32 mBackBufferLen; // Offset of end of active backtrack data
   PRUint32 mBackBufferSize; // size in bytes what mBackBuffer was created with
   PRUint32 mBackBufferUnreadLen; // amount of data currently in mBackBuffer
+
+  /* EXIF orientation state (1 = no rotation; 3 = 180; 6 = 90 CW; 8 = 90 CCW) */
+  PRInt32 mOrientation;
+  PRUint8* mOrientedBuf;   // full decoded image when mOrientation != 1
+  PRUint32 mOrientedStride; // row stride of mOrientedBuf
+  PRPackedBool mEXIFEnabled;
 };
 
 #endif // nsJPEGDecoder_h__

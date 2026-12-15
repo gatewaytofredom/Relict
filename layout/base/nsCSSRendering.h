@@ -165,6 +165,12 @@ public:
    */
   static void DidPaint();
 
+  /* RetroZilla: paint a parsed CSS gradient value into aArea. */
+  static void PaintGradient(nsPresContext* aPresContext,
+                            nsIRenderingContext& aRenderingContext,
+                            const nsRect& aArea,
+                            const class nsCSSValue& aValue);
+
   /* RetroZilla (card 213): paint text clipped to an ancestor's
      background-clip: text background/gradient. Returns PR_TRUE if painted. */
   static PRBool PaintTextWithBackgroundClip(nsPresContext* aPresContext,

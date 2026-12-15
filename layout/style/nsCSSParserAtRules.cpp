@@ -737,84 +737,299 @@ PRBool CSSParserImpl::ProcessNameSpace(nsresult& aErrorCode, const nsString& aPr
   return result;
 }
 
-/* RetroZilla (card 038): @supports evaluation.  UA capabilities are static
+/* RetroZilla: @supports condition evaluation.  UA capabilities are static
    for a given build, so the condition is evaluated once at parse time; the
-   nested rules are only kept when the condition holds.  Supports the
-   grammar: not <cond> | <cond> and <cond> | <cond> or <cond> | ( prop: val ). */
-static PRBool RZEvalSupportsDecl(const char* aText, PRInt32 aLen)
+   nested rules are only kept when the condition holds.  The gathered
+   condition text is evaluated by a small recursive-descent parser over the
+   UTF-8 condition string:
+     condition := or-expr
+     or-expr   := and-expr ( 'or' and-expr )*
+     and-expr  := not-expr ( 'and' not-expr )*
+     not-expr  := 'not' not-expr | primary
+     primary   := '(' condition-or-decl ')' | 'selector' '(' selector-text ')'
+   A parenthesized group is first tried as a nested condition and, when that
+   does not consume the whole group, as a ( property : value ) declaration.
+   Declarations are validated by a trial parse of the value with a throwaway
+   CSS parser, so unsupported values on known properties (e.g.
+   display: subgrid) evaluate to false instead of true. */
+
+/* Implemented in nsCSSParser.cpp / nsCSSStyleSheet.cpp (declared in
+   content/base/src/nsRZSelectorUtils.h); used here for selector() queries. */
+extern nsresult RZParseSelectorString(const nsAString& aSelectorString,
+                                      PRBool aCaseSensitive,
+                                      PRBool aQuirkMode,
+                                      void** aSelectorList);
+extern void RZFreeSelectorList(void* aSelectorList);
+
+static PRBool RZSupIsIdentChar(char aC)
 {
-  PRInt32 i, colon = -1;
-  for (i = 0; i < aLen; i++) {
-    if (aText[i] == ':') { colon = i; break; }
-  }
-  if (colon <= 0)
-    return PR_FALSE;
-  /* trim property name */
-  PRInt32 b = 0, e = colon;
-  while (b < e && (aText[b] == ' ' || aText[b] == '\t')) b++;
-  while (e > b && (aText[e-1] == ' ' || aText[e-1] == '\t')) e--;
-  if (e <= b)
-    return PR_FALSE;
-  nsCAutoString prop;
-  prop.Append(aText + b, e - b);
-  nsCSSProperty id = nsCSSProps::LookupProperty(prop);
-  return id != eCSSProperty_UNKNOWN;
+  return (aC >= 'a' && aC <= 'z') || (aC >= 'A' && aC <= 'Z') ||
+         (aC >= '0' && aC <= '9') || aC == '-' || aC == '_' ||
+         (unsigned char)aC >= 0x80;
 }
 
-static PRBool RZEvalSupportsPrimary(const char* aCond, PRInt32 aLen, PRInt32* aPos, PRBool* aResult)
+static PRBool RZSupIsWS(char aC)
+{
+  return aC == ' ' || aC == '\t' || aC == '\n' || aC == '\r' || aC == '\f';
+}
+
+static void RZSupSkipWS(const char* aS, PRInt32 aLen, PRInt32* aPos)
+{
+  while (*aPos < aLen && RZSupIsWS(aS[*aPos]))
+    (*aPos)++;
+}
+
+/* Match a case-insensitive keyword; the keyword must not be immediately
+   followed by another identifier character. */
+static PRBool RZSupMatchKw(const char* aS, PRInt32 aLen, PRInt32* aPos,
+                           const char* aKw)
+{
+  PRInt32 p = *aPos;
+  PRInt32 k = 0;
+  while (aKw[k] != '\0') {
+    if (p >= aLen)
+      return PR_FALSE;
+    char c = aS[p];
+    if (c >= 'A' && c <= 'Z')
+      c = (char)(c - 'A' + 'a');
+    if (c != aKw[k])
+      return PR_FALSE;
+    p++;
+    k++;
+  }
+  if (p < aLen && RZSupIsIdentChar(aS[p]))
+    return PR_FALSE;
+  *aPos = p;
+  return PR_TRUE;
+}
+
+/* Given aS[aPos] == '(', return the index just past the matching ')', or
+   -1 when the parens are unbalanced. */
+static PRInt32 RZSupFindCloseParen(const char* aS, PRInt32 aLen, PRInt32 aPos)
+{
+  PRInt32 depth = 0;
+  PRInt32 i;
+  for (i = aPos; i < aLen; i++) {
+    if (aS[i] == '(') {
+      depth++;
+    } else if (aS[i] == ')') {
+      depth--;
+      if (depth == 0)
+        return i + 1;
+    }
+  }
+  return -1;
+}
+
+static PRBool RZSupEvalCondition(const char* aS, PRInt32 aLen,
+                                 PRInt32* aPos, PRBool* aResult);
+
+/* Trial-parse a property value with a throwaway parser so that unsupported
+   values are rejected.  The scratch declaration and parser are destroyed
+   on return, so no CSS values leak out of the trial parse. */
+static PRBool RZTrialParseDeclValue(nsCSSProperty aProp, const nsAString& aValue)
+{
+  nsICSSParser* rawParser = nsnull;
+  nsresult rv = NS_NewCSSParser(&rawParser);
+  if (NS_FAILED(rv) || !rawParser)
+    return PR_FALSE;
+  nsCOMPtr<nsICSSParser> parser(rawParser);
+  nsCSSDeclaration* decl = new nsCSSDeclaration();
+  if (!decl || !decl->InitializeEmpty()) {
+    if (decl)
+      decl->RuleAbort();
+    return PR_FALSE;
+  }
+  PRBool changed = PR_FALSE;
+  rv = parser->ParseProperty(aProp, aValue, nsnull, nsnull, decl, &changed);
+  /* RuleAbort frees the declaration and every CSS value parsed into it */
+  decl->RuleAbort();
+  if (NS_FAILED(rv) || !changed)
+    return PR_FALSE;
+  return PR_TRUE;
+}
+
+/* Validate the text of a selector() query by parsing it as a selector
+   list; the parsed list is freed again before returning. */
+static PRBool RZEvalSupportsSelector(const char* aS, PRInt32 aB, PRInt32 aE)
+{
+  while (aB < aE && RZSupIsWS(aS[aB]))
+    aB++;
+  while (aE > aB && RZSupIsWS(aS[aE-1]))
+    aE--;
+  if (aE <= aB)
+    return PR_FALSE;
+  nsCAutoString sel8;
+  sel8.Append(aS + aB, aE - aB);
+  nsAutoString sel16 = NS_ConvertUTF8toUTF16(sel8);
+  void* list = nsnull;
+  nsresult rv = RZParseSelectorString(sel16, PR_FALSE, PR_FALSE, &list);
+  if (list)
+    RZFreeSelectorList(list);
+  return (NS_SUCCEEDED(rv) && list) ? PR_TRUE : PR_FALSE;
+}
+
+/* Evaluate a ( property : value ) declaration over aS[aB..aE). */
+static PRBool RZEvalSupportsDecl(const char* aS, PRInt32 aB, PRInt32 aE)
+{
+  /* find the top-level ':' (colons inside parens do not count) */
+  PRInt32 i, colon = -1, depth = 0;
+  for (i = aB; i < aE; i++) {
+    if (aS[i] == '(') {
+      depth++;
+    } else if (aS[i] == ')') {
+      if (depth > 0)
+        depth--;
+    } else if (aS[i] == ':' && depth == 0) {
+      colon = i;
+      break;
+    }
+  }
+  if (colon < 0)
+    return PR_FALSE;
+  PRInt32 pb = aB, pe = colon, vb = colon + 1, ve = aE;
+  while (pb < pe && RZSupIsWS(aS[pb])) pb++;
+  while (pe > pb && RZSupIsWS(aS[pe-1])) pe--;
+  while (vb < ve && RZSupIsWS(aS[vb])) vb++;
+  while (ve > vb && RZSupIsWS(aS[ve-1])) ve--;
+  if (pe <= pb || ve <= vb)
+    return PR_FALSE;
+  nsCAutoString prop;
+  prop.Append(aS + pb, pe - pb);
+  /* custom properties accept any value, so they are always supported */
+  if (prop.Length() > 2 && prop[0] == '-' && prop[1] == '-')
+    return PR_TRUE;
+  nsCSSProperty id = nsCSSProps::LookupProperty(prop);
+  if (id == eCSSProperty_UNKNOWN)
+    return PR_FALSE;
+  nsCAutoString val8;
+  val8.Append(aS + vb, ve - vb);
+  nsAutoString val16 = NS_ConvertUTF8toUTF16(val8);
+  return RZTrialParseDeclValue(id, val16);
+}
+
+static PRBool RZSupEvalPrimary(const char* aS, PRInt32 aLen,
+                               PRInt32* aPos, PRBool* aResult)
 {
   PRInt32 pos = *aPos;
-  while (pos < aLen && aCond[pos] == ' ') pos++;
+  RZSupSkipWS(aS, aLen, &pos);
   if (pos >= aLen)
     return PR_FALSE;
-  if (aCond[pos] == 'n' && pos + 3 <= aLen &&
-      aCond[pos+1] == 'o' && aCond[pos+2] == 't' &&
-      (pos + 3 == aLen || aCond[pos+3] == ' ')) {
-    pos += 3;
-    PRBool inner;
-    if (!RZEvalSupportsPrimary(aCond, aLen, &pos, &inner))
+  if (aS[pos] == '(') {
+    PRInt32 close = RZSupFindCloseParen(aS, aLen, pos);
+    if (close < 0)
+      return PR_FALSE;
+    /* first try the group as a nested condition */
+    PRInt32 ipos = pos + 1;
+    PRBool inner = PR_FALSE;
+    if (RZSupEvalCondition(aS, close - 1, &ipos, &inner)) {
+      RZSupSkipWS(aS, close - 1, &ipos);
+      if (ipos == close - 1) {
+        *aResult = inner;
+        *aPos = close;
+        return PR_TRUE;
+      }
+    }
+    /* otherwise it must be a ( property : value ) declaration */
+    *aResult = RZEvalSupportsDecl(aS, pos + 1, close - 1);
+    *aPos = close;
+    return PR_TRUE;
+  }
+  /* selector( <selector> ) feature */
+  {
+    PRInt32 spos = pos;
+    if (RZSupMatchKw(aS, aLen, &spos, "selector")) {
+      PRInt32 p2 = spos;
+      RZSupSkipWS(aS, aLen, &p2);
+      if (p2 < aLen && aS[p2] == '(') {
+        PRInt32 close = RZSupFindCloseParen(aS, aLen, p2);
+        if (close < 0)
+          return PR_FALSE;
+        *aResult = RZEvalSupportsSelector(aS, p2 + 1, close - 1);
+        *aPos = close;
+        return PR_TRUE;
+      }
+    }
+  }
+  return PR_FALSE;
+}
+
+static PRBool RZSupEvalNot(const char* aS, PRInt32 aLen,
+                           PRInt32* aPos, PRBool* aResult)
+{
+  PRInt32 pos = *aPos;
+  RZSupSkipWS(aS, aLen, &pos);
+  if (RZSupMatchKw(aS, aLen, &pos, "not")) {
+    PRBool inner = PR_FALSE;
+    if (!RZSupEvalNot(aS, aLen, &pos, &inner))
       return PR_FALSE;
     *aResult = !inner;
     *aPos = pos;
     return PR_TRUE;
   }
-  if (aCond[pos] != '(')
+  if (!RZSupEvalPrimary(aS, aLen, &pos, aResult))
     return PR_FALSE;
-  PRInt32 st = ++pos;
-  PRInt32 depth = 1;
-  while (pos < aLen && depth > 0) {
-    if (aCond[pos] == '(') depth++;
-    else if (aCond[pos] == ')') depth--;
-    pos++;
-  }
-  if (depth != 0)
-    return PR_FALSE;
-  *aResult = RZEvalSupportsDecl(aCond + st, pos - st - 1);
   *aPos = pos;
+  return PR_TRUE;
+}
+
+static PRBool RZSupEvalAnd(const char* aS, PRInt32 aLen,
+                           PRInt32* aPos, PRBool* aResult)
+{
+  PRInt32 pos = *aPos;
+  PRBool result = PR_FALSE;
+  if (!RZSupEvalNot(aS, aLen, &pos, &result))
+    return PR_FALSE;
+  for (;;) {
+    PRInt32 save = pos;
+    RZSupSkipWS(aS, aLen, &pos);
+    if (!RZSupMatchKw(aS, aLen, &pos, "and")) {
+      pos = save;
+      break;
+    }
+    PRBool rhs = PR_FALSE;
+    if (!RZSupEvalNot(aS, aLen, &pos, &rhs))
+      return PR_FALSE;
+    result = (result && rhs) ? PR_TRUE : PR_FALSE;
+  }
+  *aPos = pos;
+  *aResult = result;
+  return PR_TRUE;
+}
+
+static PRBool RZSupEvalCondition(const char* aS, PRInt32 aLen,
+                                 PRInt32* aPos, PRBool* aResult)
+{
+  PRInt32 pos = *aPos;
+  PRBool result = PR_FALSE;
+  if (!RZSupEvalAnd(aS, aLen, &pos, &result))
+    return PR_FALSE;
+  for (;;) {
+    PRInt32 save = pos;
+    RZSupSkipWS(aS, aLen, &pos);
+    if (!RZSupMatchKw(aS, aLen, &pos, "or")) {
+      pos = save;
+      break;
+    }
+    PRBool rhs = PR_FALSE;
+    if (!RZSupEvalAnd(aS, aLen, &pos, &rhs))
+      return PR_FALSE;
+    result = (result || rhs) ? PR_TRUE : PR_FALSE;
+  }
+  *aPos = pos;
+  *aResult = result;
   return PR_TRUE;
 }
 
 static PRBool RZEvalSupportsCond(const char* aCond, PRInt32 aLen)
 {
   PRInt32 pos = 0;
-  PRBool result;
-  if (!RZEvalSupportsPrimary(aCond, aLen, &pos, &result))
+  PRBool result = PR_FALSE;
+  if (!RZSupEvalCondition(aCond, aLen, &pos, &result))
     return PR_FALSE;
-  for (;;) {
-    while (pos < aLen && aCond[pos] == ' ') pos++;
-    if (pos >= aLen)
-      break;
-    PRBool isAnd;
-    if (pos + 3 <= aLen && aCond[pos]=='a' && aCond[pos+1]=='n' && aCond[pos+2]=='d' &&
-        (pos + 3 == aLen || aCond[pos+3] == ' ')) { isAnd = PR_TRUE; pos += 3; }
-    else if (pos + 2 <= aLen && aCond[pos]=='o' && aCond[pos+1]=='r' &&
-             (pos + 2 == aLen || aCond[pos+2] == ' ')) { isAnd = PR_FALSE; pos += 2; }
-    else break;
-    PRBool rhs;
-    if (!RZEvalSupportsPrimary(aCond, aLen, &pos, &rhs))
-      return PR_FALSE;
-    result = isAnd ? (result && rhs) : (result || rhs);
-  }
+  RZSupSkipWS(aCond, aLen, &pos);
+  if (pos != aLen)
+    return PR_FALSE;
   return result;
 }
 
@@ -835,17 +1050,28 @@ PRBool CSSParserImpl::ParseSupportsRule(nsresult& aErrorCode,
           break;
         }
         cond16.Append(PRUnichar('{'));
+        cond16.Append(PRUnichar(' '));
         depth++;
       } else if (mToken.mSymbol == '}') {
-        if (depth > 0) { cond16.Append(PRUnichar('}')); depth--; }
+        if (depth > 0) { cond16.Append(PRUnichar('}')); cond16.Append(PRUnichar(' ')); depth--; }
       } else if (mToken.mSymbol == '(') {
         cond16.Append(PRUnichar('('));
+        cond16.Append(PRUnichar(' '));
         depth++;
       } else if (mToken.mSymbol == ')') {
         cond16.Append(PRUnichar(')'));
+        cond16.Append(PRUnichar(' '));
         if (depth > 0) depth--;
-      } else {
+      } else if (mToken.mSymbol == ':' || mToken.mSymbol == '.' ||
+                 mToken.mSymbol == '#') {
+        /* ':', '.' and '#' must stay glued to a following pseudo-class,
+           class or id name (:has, .foo, #bar), so no trailing space */
         cond16.Append(PRUnichar(mToken.mSymbol));
+      } else {
+        /* other symbols get a trailing space so operator-sensitive values
+           such as calc(100% - 10px) survive the round trip */
+        cond16.Append(PRUnichar(mToken.mSymbol));
+        cond16.Append(PRUnichar(' '));
       }
       continue;
     }
@@ -854,13 +1080,41 @@ PRBool CSSParserImpl::ParseSupportsRule(nsresult& aErrorCode,
       cond16.Append(PRUnichar(' '));
       continue;
     }
-    if (eCSSToken_String == mToken.mType || eCSSToken_URL == mToken.mType) {
+    if (eCSSToken_Function == mToken.mType) {
+      /* function token: the scanner does not consume the '(', so only
+         keep the name here; the '(' arrives as its own symbol token and
+         is handled (with depth tracking) above */
+      cond16.Append(mToken.mIdent);
+      continue;
+    }
+    if (eCSSToken_String == mToken.mType) {
+      /* string token: mSymbol + mIdent + mSymbol reconstructs the quotes */
       cond16.Append(mToken.mSymbol);
+      cond16.Append(mToken.mIdent);
+      cond16.Append(mToken.mSymbol);
+      continue;
+    }
+    if (eCSSToken_URL == mToken.mType) {
+      /* url token: mSymbol is "url(" (or "url(" plus whitespace) and the
+         url text is in mIdent; the closing ')' arrives as a symbol token */
+      cond16.Append(mToken.mSymbol);
+      cond16.Append(mToken.mIdent);
       continue;
     }
     if (eCSSToken_Number == mToken.mType || eCSSToken_Dimension == mToken.mType ||
         eCSSToken_Percentage == mToken.mType) {
-      cond16.Append(mToken.mNumber);
+      /* mNumber is a float; nsString::Append has no float overload, so
+         format it as text instead of appending the raw value.  Percentage
+         tokens store the scaled value and drop the '%', so scale back
+         and re-append the sign. */
+      char numbuf[32];
+      double numval = (double)mToken.mNumber;
+      if (eCSSToken_Percentage == mToken.mType)
+        numval = numval * 100.0;
+      PR_snprintf(numbuf, sizeof(numbuf), "%g", numval);
+      cond16.AppendASCII(numbuf);
+      if (eCSSToken_Percentage == mToken.mType)
+        cond16.Append(PRUnichar('%'));
       if (!mToken.mIdent.IsEmpty())
         cond16.Append(mToken.mIdent);
       cond16.Append(PRUnichar(' '));
@@ -1044,6 +1298,23 @@ PRBool CSSParserImpl::ParseLayerRule(nsresult& aErrorCode,
   return ok;
 }
 
+/* WOFF2 containers are decoded with the vendored Brotli decoder
+   (modules/brotli); the pref allows turning the support off (used by the
+   negative-control proof run). */
+static PRBool RZWoff2Enabled()
+{
+  nsCOMPtr<nsIPrefBranch> prefs =
+    do_GetService("@mozilla.org/preferences-service;1");
+  PRBool val = PR_TRUE;
+  if (!prefs) {
+    return PR_TRUE;
+  }
+  if (NS_FAILED(prefs->GetBoolPref("retrozilla.font-face.woff2", &val))) {
+    return PR_TRUE;
+  }
+  return val;
+}
+
 static PRBool RZIsFontFormatSupported(const nsAString& aFormat)
 {
   if (aFormat.LowerCaseEqualsLiteral("woff") ||
@@ -1051,6 +1322,9 @@ static PRBool RZIsFontFormatSupported(const nsAString& aFormat)
       aFormat.LowerCaseEqualsLiteral("opentype") ||
       aFormat.LowerCaseEqualsLiteral("truetype-aat")) {
     return PR_TRUE;
+  }
+  if (aFormat.LowerCaseEqualsLiteral("woff2")) {
+    return RZWoff2Enabled();
   }
   return PR_FALSE;
 }
@@ -1063,7 +1337,7 @@ static PRBool RZIsFontURLSupported(const nsAString& aURL)
   if (StringBeginsWith(lower, NS_LITERAL_STRING("data:"))) {
     if (lower.Find("font/eot") != kNotFound ||
         lower.Find("vnd.ms-fontobject") != kNotFound ||
-        lower.Find("font/woff2") != kNotFound ||
+        (RZWoff2Enabled() ? PR_FALSE : lower.Find("font/woff2") != kNotFound) ||
         lower.Find("image/svg+xml") != kNotFound) {
       return PR_FALSE;
     }
@@ -1082,7 +1356,7 @@ static PRBool RZIsFontURLSupported(const nsAString& aURL)
 
   nsAutoString path(Substring(lower, 0, endIdx));
   if (StringEndsWith(path, NS_LITERAL_STRING(".eot")) ||
-      StringEndsWith(path, NS_LITERAL_STRING(".woff2")) ||
+      (!RZWoff2Enabled() && StringEndsWith(path, NS_LITERAL_STRING(".woff2"))) ||
       StringEndsWith(path, NS_LITERAL_STRING(".svg")) ||
       StringEndsWith(path, NS_LITERAL_STRING(".svgz"))) {
     return PR_FALSE;
@@ -1142,7 +1416,8 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
       /* src: [ url(...) [format("...")]? | local(...) ] [, ...]
          Per CSS Fonts cascade, a later valid src: overrides an earlier one.
          Within a single src:, skip unsupported formats (embedded-opentype,
-         woff2, svg) and .eot URLs in favor of woff / truetype / opentype. */
+         svg, and woff2 when disabled by pref) and .eot URLs in favor of
+         woff2 / woff / truetype / opentype. */
       nsAutoString declSrcURL;
       PRBool declHaveSrc = PR_FALSE;
       nsAutoString candURL;
@@ -1257,11 +1532,14 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
     if (NS_SUCCEEDED(rv) && rule) {
       (*aAppendFunc)(rule, aData);
     }
-    /* Download + register the font with the platform.  Non-fatal.
-       RZLoadUserFontFace comes from gfx/src/shared/nsRZUserFontSet.h
-       (header-only, exported to dist/include/gfx) so libgklayout.so needs
-       no link-time dependency on gfxshared_s.a. */
-    RZLoadUserFontFace(family, absURL);
+    /* Download + register the font with the platform, asynchronously so the
+       CSS parser never blocks on the network.  The font-family alias and the
+       font-weight/font-style descriptors are applied to the decoded sfnt.
+       Non-fatal.  RZLoadUserFontFace comes from
+       gfx/src/shared/nsRZUserFontSet.h (header-only, exported to
+       dist/include/gfx) so libgklayout.so needs no link-time dependency on
+       gfxshared_s.a. */
+    RZLoadUserFontFace(family, weight, style, absURL);
   }
   return PR_TRUE;
 }

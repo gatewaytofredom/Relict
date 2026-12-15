@@ -117,6 +117,11 @@ static const PRUint32 BEHAVIOR_P3P           = 3;
 static const char kPrefCookiesPermissions[] = "network.cookie.cookieBehavior";
 static const char kPrefMaxNumberOfCookies[] = "network.cookie.maxNumber";
 static const char kPrefMaxCookiesPerHost[]  = "network.cookie.maxPerHost";
+static const char kPrefSameSiteEnabled[]    = "network.cookie.samesiteEnabled";
+
+// kill switch for SameSite enforcement. the pref intentionally has no
+// default value in the pref files, so fall back to enabled when unset.
+static PRBool gSameSiteEnabled = PR_TRUE;
 
 // struct for temporarily storing cookie attributes during header parsing
 struct nsCookieAttributes
@@ -131,6 +136,7 @@ struct nsCookieAttributes
   PRBool isSession;
   PRBool isSecure;
   PRBool isHttpOnly;
+  nsCookieSameSite sameSite;
 };
 
 // stores linked list iteration state, and provides a rudimentary
@@ -409,6 +415,7 @@ nsCookieService::Init()
     prefBranch->AddObserver(kPrefCookiesPermissions, this, PR_TRUE);
     prefBranch->AddObserver(kPrefMaxNumberOfCookies, this, PR_TRUE);
     prefBranch->AddObserver(kPrefMaxCookiesPerHost,  this, PR_TRUE);
+    prefBranch->AddObserver(kPrefSameSiteEnabled,    this, PR_TRUE);
     PrefChanged(prefBranch);
   }
 
@@ -560,6 +567,44 @@ nsresult nsCookieService::GetCookieInternal(nsIURI     *aHostURI,
       // connection, don't send it
       if (cookie->IsHttpOnly() && !aHttpBound) {
         continue;
+      }
+
+      // SameSite enforcement: determine whether this is a cross-site request
+      // by comparing the target host against the first-party (document) URI.
+      // cookies without a SameSite attribute are always sent (legacy behavior).
+      if (gSameSiteEnabled &&
+          cookie->SameSite() != SAMESITE_UNSET &&
+          aFirstURI &&
+          IsForeign(aHostURI, aFirstURI)) {
+        PRBool allowCrossSite = PR_FALSE;
+        if (cookie->SameSite() == SAMESITE_LAX) {
+          // Lax allows top-level navigations: when the channel's document
+          // URI is the target itself, this is a top-level navigation.
+          if (aChannel) {
+            nsCOMPtr<nsIHttpChannelInternal> httpInternal = do_QueryInterface(aChannel);
+            if (httpInternal) {
+              nsCOMPtr<nsIURI> docURI;
+              httpInternal->GetDocumentURI(getter_AddRefs(docURI));
+              if (docURI) {
+                nsCAutoString docHost, targetHost;
+                if (NS_SUCCEEDED(docURI->GetAsciiHost(docHost)) &&
+                    NS_SUCCEEDED(aHostURI->GetAsciiHost(targetHost))) {
+                  docHost.Trim(".");
+                  targetHost.Trim(".");
+                  ToLowerCase(docHost);
+                  ToLowerCase(targetHost);
+                  allowCrossSite = docHost.Equals(targetHost);
+                }
+              }
+            }
+          }
+        }
+        // Strict and Lax cookies are withheld from cross-site requests
+        // (Lax excepted for top-level navigations, handled above);
+        // SameSite=None cookies are sent cross-site.
+        if (!allowCrossSite && cookie->SameSite() != SAMESITE_NONE) {
+          continue;
+        }
       }
 
       // calculate cookie path length, excluding trailing '/'
@@ -832,6 +877,12 @@ nsCookieService::PrefChanged(nsIPrefBranch *aPrefBranch)
 
   if (NS_SUCCEEDED(aPrefBranch->GetIntPref(kPrefMaxCookiesPerHost, &val)))
     mMaxCookiesPerHost = LIMIT(val, 0, 0xFFFF, 0xFFFF);
+
+  {
+    PRBool enabled = PR_TRUE;
+    if (NS_SUCCEEDED(aPrefBranch->GetBoolPref(kPrefSameSiteEnabled, &enabled)))
+      gSameSiteEnabled = enabled;
+  }
 }
 
 /******************************************************************************
@@ -888,7 +939,8 @@ nsCookieService::Add(const nsACString &aDomain,
                      aIsSecure,
                      PR_FALSE,
                      nsICookie::STATUS_UNKNOWN,
-                     nsICookie::POLICY_UNKNOWN);
+                     nsICookie::POLICY_UNKNOWN,
+                     SAMESITE_UNSET);
   if (!cookie) {
     return NS_ERROR_OUT_OF_MEMORY;
   }
@@ -1008,6 +1060,27 @@ nsCookieService::Read()
       continue;
     }
 
+    // optional trailing SameSite field, appended by this version as an
+    // eighth tab-separated token: host \t isDomain \t path \t secure \t
+    // expires \t name \t cookie \t samesite. the cookie value is the last
+    // field and may contain tabs, so only strip a trailing token that is
+    // exactly lax/strict/none; this keeps old (7-field) files readable.
+    nsCookieSameSite sameSite = SAMESITE_UNSET;
+    PRInt32 valueLength = buffer.Length() - cookieIndex;
+    PRInt32 lastTab = buffer.RFindChar('\t');
+    if (lastTab >= cookieIndex) {
+      const nsASingleFragmentCString &tail =
+        Substring(buffer, lastTab + 1, buffer.Length() - lastTab - 1);
+      if (tail.LowerCaseEqualsLiteral("lax"))
+        sameSite = SAMESITE_LAX;
+      else if (tail.LowerCaseEqualsLiteral("strict"))
+        sameSite = SAMESITE_STRICT;
+      else if (tail.LowerCaseEqualsLiteral("none"))
+        sameSite = SAMESITE_NONE;
+      if (sameSite != SAMESITE_UNSET)
+        valueLength = lastTab - cookieIndex;
+    }
+
     // check the expirytime first - if it's expired, ignore
     // nullstomp the trailing tab, to avoid copying the string
     buffer.BeginWriting(iter);
@@ -1030,7 +1103,7 @@ nsCookieService::Read()
     // create a new nsCookie and assign the data.
     newCookie =
       nsCookie::Create(Substring(buffer, nameIndex, cookieIndex - nameIndex - 1),
-                       Substring(buffer, cookieIndex, buffer.Length() - cookieIndex),
+                       Substring(buffer, cookieIndex, valueLength),
                        host,
                        Substring(buffer, pathIndex, secureIndex - pathIndex - 1),
                        nsInt64(expires),
@@ -1039,7 +1112,8 @@ nsCookieService::Read()
                        Substring(buffer, secureIndex, expiresIndex - secureIndex - 1).EqualsLiteral(kTrue),
                        isHttpOnly,
                        nsICookie::STATUS_UNKNOWN,
-                       nsICookie::POLICY_UNKNOWN);
+                       nsICookie::POLICY_UNKNOWN,
+                       sameSite);
     if (!newCookie) {
       return NS_ERROR_OUT_OF_MEMORY;
     }
@@ -1172,6 +1246,15 @@ nsCookieService::Write()
     bufferedOutputStream->Write(cookie->Name().get(), cookie->Name().Length(), &rv);
     bufferedOutputStream->Write(kTab, sizeof(kTab) - 1, &rv);
     bufferedOutputStream->Write(cookie->Value().get(), cookie->Value().Length(), &rv);
+    // optional SameSite token, so newer files round-trip the attribute
+    // (older readers simply treat it as part of the value)
+    if (cookie->SameSite() == SAMESITE_LAX) {
+      bufferedOutputStream->Write("\tlax", sizeof("\tlax") - 1, &rv);
+    } else if (cookie->SameSite() == SAMESITE_STRICT) {
+      bufferedOutputStream->Write("\tstrict", sizeof("\tstrict") - 1, &rv);
+    } else if (cookie->SameSite() == SAMESITE_NONE) {
+      bufferedOutputStream->Write("\tnone", sizeof("\tnone") - 1, &rv);
+    }
     bufferedOutputStream->Write(kNew, sizeof(kNew) - 1, &rv);
   }
 
@@ -1250,6 +1333,13 @@ nsCookieService::SetCookieInternal(nsIURI             *aHostURI,
     return newCookie;
   }
 
+  // SameSite=None cookies must also carry the Secure attribute;
+  // reject the cookie otherwise (per draft-ietf-httpbis-cookie-same-site)
+  if (cookieAttributes.sameSite == SAMESITE_NONE && !cookieAttributes.isSecure) {
+    COOKIE_LOGFAILURE(SET_COOKIE, aHostURI, cookieHeader, "SameSite=None requires Secure");
+    return newCookie;
+  }
+
   // create a new nsCookie and copy attributes
   nsRefPtr<nsCookie> cookie =
     nsCookie::Create(cookieAttributes.name,
@@ -1262,7 +1352,8 @@ nsCookieService::SetCookieInternal(nsIURI             *aHostURI,
                      cookieAttributes.isSecure,
                      cookieAttributes.isHttpOnly,
                      aStatus,
-                     aPolicy);
+                     aPolicy,
+                     cookieAttributes.sameSite);
   if (!cookie) {
     return newCookie;
   }
@@ -1564,6 +1655,10 @@ nsCookieService::ParseAttributes(nsDependentCString &aCookieHeader,
   static const char kMaxage[]  = "max-age";
   static const char kSecure[]  = "secure";
   static const char kHttpOnly[]  = "httponly";
+  static const char kSameSite[]  = "samesite";
+  static const char kLax[]       = "lax";
+  static const char kStrict[]    = "strict";
+  static const char kNone[]      = "none";
 
   nsASingleFragmentCString::const_char_iterator tempBegin, tempEnd;
   nsASingleFragmentCString::const_char_iterator cookieStart, cookieEnd;
@@ -1573,6 +1668,8 @@ nsCookieService::ParseAttributes(nsDependentCString &aCookieHeader,
   aCookieAttributes.isSecure = PR_FALSE;
 
   aCookieAttributes.isHttpOnly = PR_FALSE;
+
+  aCookieAttributes.sameSite = SAMESITE_UNSET;
 
   nsDependentCSubstring tokenString(cookieStart, cookieStart);
   nsDependentCSubstring tokenValue (cookieStart, cookieStart);
@@ -1625,6 +1722,17 @@ nsCookieService::ParseAttributes(nsDependentCString &aCookieHeader,
     // just set the boolean
     else if (tokenString.LowerCaseEqualsLiteral(kHttpOnly))
       aCookieAttributes.isHttpOnly = PR_TRUE;
+
+    // SameSite attribute; the value selects Lax, Strict, or None.
+    // an unrecognized value leaves the cookie without a SameSite attribute.
+    else if (tokenString.LowerCaseEqualsLiteral(kSameSite)) {
+      if (tokenValue.LowerCaseEqualsLiteral(kLax))
+        aCookieAttributes.sameSite = SAMESITE_LAX;
+      else if (tokenValue.LowerCaseEqualsLiteral(kStrict))
+        aCookieAttributes.sameSite = SAMESITE_STRICT;
+      else if (tokenValue.LowerCaseEqualsLiteral(kNone))
+        aCookieAttributes.sameSite = SAMESITE_NONE;
+    }
   }
 
   // rebind aCookieHeader, in case we need to process another cookie

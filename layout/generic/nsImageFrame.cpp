@@ -1388,11 +1388,57 @@ nsImageFrame::Paint(nsPresContext*      aPresContext,
               }
               /* fill: stretch (default behavior) */
             }
+            /* RetroZilla: object-position aligns the fitted image inside
+               the content area (default 50% 50%, i.e. centered). */
+            float rzPosXFrac = 0.5f, rzPosYFrac = 0.5f;
+            nscoord rzPosXLen = 0, rzPosYLen = 0;
+            PRBool rzPosXIsLen = PR_FALSE, rzPosYIsLen = PR_FALSE;
+            if (eCSSUnit_Array == rzDisp->mObjectPosition.GetUnit() &&
+                rzDisp->mObjectPosition.GetArrayValue()) {
+              nsCSSValue::Array* op = rzDisp->mObjectPosition.GetArrayValue();
+              PRUint32 opn = op->Count();
+              float scale = aPresContext->ScaledPixelsToTwips();
+              if (opn >= 1) {
+                const nsCSSValue& xv = op->Item(0);
+                if (eCSSUnit_Enumerated == xv.GetUnit()) {
+                  PRInt32 kw = xv.GetIntValue();
+                  if (eCSSKeyword_left == kw) rzPosXFrac = 0.0f;
+                  else if (eCSSKeyword_right == kw) rzPosXFrac = 1.0f;
+                  else rzPosXFrac = 0.5f; /* center */
+                }
+                else if (eCSSUnit_Percent == xv.GetUnit()) {
+                  rzPosXFrac = xv.GetPercentValue();
+                }
+                else if (eCSSUnit_Pixel == xv.GetUnit()) {
+                  rzPosXLen = (nscoord)(xv.GetFloatValue() * scale);
+                  rzPosXIsLen = PR_TRUE;
+                }
+              }
+              if (opn >= 2) {
+                const nsCSSValue& yv = op->Item(1);
+                if (eCSSUnit_Enumerated == yv.GetUnit()) {
+                  PRInt32 kw = yv.GetIntValue();
+                  if (eCSSKeyword_top == kw) rzPosYFrac = 0.0f;
+                  else if (eCSSKeyword_bottom == kw) rzPosYFrac = 1.0f;
+                  else rzPosYFrac = 0.5f; /* center */
+                }
+                else if (eCSSUnit_Percent == yv.GetUnit()) {
+                  rzPosYFrac = yv.GetPercentValue();
+                }
+                else if (eCSSUnit_Pixel == yv.GetUnit()) {
+                  rzPosYLen = (nscoord)(yv.GetFloatValue() * scale);
+                  rzPosYIsLen = PR_TRUE;
+                }
+              }
+            }
             if (doFit && s != 1.0f) {
               nscoord dw = (nscoord)(mIntrinsicSize.width * s);
               nscoord dh = (nscoord)(mIntrinsicSize.height * s);
-              paintArea = nsRect(inner.x + (inner.width - dw) / 2,
-                                 inner.y + (inner.height - dh) / 2, dw, dh);
+              nscoord offX = rzPosXIsLen ? rzPosXLen
+                : (nscoord)((inner.width - dw) * rzPosXFrac);
+              nscoord offY = rzPosYIsLen ? rzPosYLen
+                : (nscoord)((inner.height - dh) * rzPosYFrac);
+              paintArea = nsRect(inner.x + offX, inner.y + offY, dw, dh);
               rzObjectFit = PR_TRUE;
             }
           }

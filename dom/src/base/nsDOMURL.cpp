@@ -34,6 +34,11 @@
 #include "nsIURI.h"
 #include "nsIIOService.h"
 #include "nsNetCID.h"
+#include "nsJSUtils.h"
+#include "nsIScriptGlobalObject.h"
+#include "nsIScriptObjectPrincipal.h"
+#include "nsIPrincipal.h"
+#include "nsBlobRegistry.h"
 #include "prprf.h"
 #include "jsapi.h"
 #include <stdlib.h>
@@ -1216,8 +1221,177 @@ static JSFunctionSpec sURLFuncs[] = {
   { nsnull, nsnull, 0, 0, 0 }
 };
 
+static void RZInstallBlobCleanupHook(JSContext* aCx, JSObject* aGlobal);
+
+/* RetroZilla (blob: URLs): compute the current window's
+   "scheme://host[:port]" origin. */
+static nsresult
+RZGetWindowOrigin(JSContext* aCx, nsACString& aOrigin)
+{
+  aOrigin.Truncate();
+
+  nsIScriptContext* sc = GetScriptContextFromJSContext(aCx);
+  if (!sc) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIScriptGlobalObject> sgo =
+    do_QueryInterface(sc->GetGlobalObject());
+  if (!sgo) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIScriptObjectPrincipal> sop = do_QueryInterface(sgo);
+  if (!sop) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIPrincipal> principal = sop->GetPrincipal();
+  if (!principal) {
+    return NS_ERROR_FAILURE;
+  }
+  nsCOMPtr<nsIURI> uri;
+  if (NS_FAILED(principal->GetURI(getter_AddRefs(uri))) || !uri) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsCAutoString scheme, host;
+  PRInt32 port = -1;
+  if (NS_FAILED(uri->GetScheme(scheme)) ||
+      NS_FAILED(uri->GetHost(host)) || host.IsEmpty()) {
+    aOrigin.AssignLiteral("null");
+    return NS_OK;
+  }
+  if (NS_FAILED(uri->GetPort(&port))) {
+    port = -1;
+  }
+  aOrigin = scheme;
+  aOrigin.Append("://");
+  aOrigin.Append(host);
+  if (port > 0 &&
+      !((scheme.EqualsLiteral("http") && port == 80) ||
+        (scheme.EqualsLiteral("https") && port == 443))) {
+    char portBuf[16];
+    PR_snprintf(portBuf, sizeof(portBuf), "%d", port);
+    aOrigin.AppendLiteral(":");
+    aOrigin.Append(portBuf);
+  }
+  return NS_OK;
+}
+
+/* RetroZilla (blob: URLs): random UUID-ish hex string for blob URLs. */
+static void
+RZGenerateBlobUUID(nsACString& aOut)
+{
+  static PRUint32 sCounter = 0;
+  PRUint32 seed = (PRUint32)PR_Now() ^ (++sCounter * 2654435761u);
+  static const char kHex[] = "0123456789abcdef";
+  aOut.Truncate();
+  PRInt32 i;
+  for (i = 0; i < 32; i++) {
+    if (i == 8 || i == 12 || i == 16 || i == 20) {
+      aOut.Append('-');
+    }
+    seed = seed * 1103515245u + 12345u;
+    aOut.Append(kHex[(seed >> 16) & 0xF]);
+  }
+}
+
+/* static */ JSBool
+URL_CreateObjectURL(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
+                    jsval* aRval)
+{
+  if (aArgc < 1 || !JSVAL_IS_OBJECT(aArgv[0]) || JSVAL_IS_NULL(aArgv[0])) {
+    JS_ReportError(aCx, "TypeError: createObjectURL expects a Blob");
+    return JS_FALSE;
+  }
+  JSObject* blob = JSVAL_TO_OBJECT(aArgv[0]);
+
+  jsval dataVal = JSVAL_VOID, typeVal = JSVAL_VOID;
+  if (!JS_GetProperty(aCx, blob, "__data", &dataVal) ||
+      !JS_GetProperty(aCx, blob, "type", &typeVal)) {
+    return JS_FALSE;
+  }
+  nsCAutoString data, type;
+  if (!JSValToUTF8(aCx, dataVal, data)) {
+    return JS_FALSE;
+  }
+  JSValToUTF8(aCx, typeVal, type);
+
+  nsCAutoString origin;
+  if (NS_FAILED(RZGetWindowOrigin(aCx, origin))) {
+    JS_ReportError(aCx, "SecurityError: cannot determine document origin");
+    return JS_FALSE;
+  }
+
+  nsCAutoString uuid;
+  RZGenerateBlobUUID(uuid);
+
+  nsCAutoString url;
+  url.AssignLiteral("blob:");
+  url.Append(origin);
+  url.AppendLiteral("/");
+  url.Append(uuid);
+
+  nsresult rv = nsBlobURLRegistry::GetInstance()->Register(url, data, type);
+  if (NS_FAILED(rv)) {
+    JS_ReportError(aCx, "NS_ERROR_OUT_OF_MEMORY registering blob URL");
+    return JS_FALSE;
+  }
+
+  /* Clean up this window's blob URLs on document unload. */
+  {
+    nsIScriptContext* sc = GetScriptContextFromJSContext(aCx);
+    if (sc) {
+      nsCOMPtr<nsIScriptGlobalObject> sgo =
+        do_QueryInterface(sc->GetGlobalObject());
+      JSObject* global = sgo ? sgo->GetGlobalJSObject() : nsnull;
+      if (global) {
+        RZInstallBlobCleanupHook(aCx, global);
+      }
+    }
+  }
+
+  JSString* s = UTF8ToJSString(aCx, url);
+  if (!s) {
+    return JS_FALSE;
+  }
+  *aRval = STRING_TO_JSVAL(s);
+  return JS_TRUE;
+}
+
+/* static */ JSBool
+URL_RevokeObjectURL(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
+                    jsval* aRval)
+{
+  *aRval = JSVAL_VOID;
+  if (aArgc < 1) {
+    return JS_TRUE;
+  }
+  nsCAutoString url;
+  if (!JSValToUTF8(aCx, aArgv[0], url)) {
+    return JS_FALSE;
+  }
+  nsBlobURLRegistry::GetInstance()->Unregister(url);
+  return JS_TRUE;
+}
+
+/* static, hidden: revoke every blob URL of this window's origin.
+   Called from the unload hook installed in InstallBuiltins. */
+static JSBool
+URL_RZRevokeAll(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
+                jsval* aRval)
+{
+  *aRval = JSVAL_VOID;
+  nsCAutoString origin;
+  if (NS_SUCCEEDED(RZGetWindowOrigin(aCx, origin))) {
+    nsBlobURLRegistry::GetInstance()->ClearForOrigin(origin);
+  }
+  return JS_TRUE;
+}
+
 static JSFunctionSpec sURLStaticFuncs[] = {
   { "canParse", URL_CanParse, 1, 0, 0 },
+  { "createObjectURL", URL_CreateObjectURL, 1, 0, 0 },
+  { "revokeObjectURL", URL_RevokeObjectURL, 1, 0, 0 },
+  { "__rzRevokeAll", URL_RZRevokeAll, 0, 0, 0 },
   { nsnull, nsnull, 0, 0, 0 }
 };
 
@@ -1251,4 +1425,35 @@ nsDOMURL::InstallBuiltins(nsGlobalWindow* aWin, JSObject* aGlobal)
   }
 
   return PR_TRUE;
+}
+
+/* RetroZilla (blob: URLs): install (once per window) an unload hook that
+   revokes the window's blob URL registry entries.  Called from
+   URL_CreateObjectURL, i.e. from a normal JS call context. */
+static void
+RZInstallBlobCleanupHook(JSContext* aCx, JSObject* aGlobal)
+{
+  static const char kBlobCleanupJS[] =
+    "(function(){var w=window;"
+    "if(!w.__rzBlobCleanupHooked){w.__rzBlobCleanupHooked=true;"
+    "w.addEventListener('unload',function(){"
+    "try{if(w.URL&&w.URL.__rzRevokeAll)w.URL.__rzRevokeAll();}catch(e){}"
+    "},false);}})();";
+
+  jsval flag = JSVAL_VOID;
+  if (JS_GetProperty(aCx, aGlobal, "__rzBlobCleanupHooked", &flag) &&
+      JSVAL_IS_BOOLEAN(flag) && JSVAL_TO_BOOLEAN(flag)) {
+    return;
+  }
+  jsval trueVal = JSVAL_TRUE;
+  JS_SetProperty(aCx, aGlobal, "__rzBlobCleanupHooked", &trueVal);
+
+  nsIScriptContext* sc = GetScriptContextFromJSContext(aCx);
+  if (sc) {
+    nsCAutoString src(kBlobCleanupJS);
+    nsString src16;
+    src16.AssignWithConversion(src.get());
+    sc->EvaluateString(src16, aGlobal, nsnull, "rz-blob-cleanup.js", 0, nsnull,
+                       nsnull, nsnull);
+  }
 }

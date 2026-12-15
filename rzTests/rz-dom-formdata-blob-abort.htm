@@ -27,8 +27,10 @@
 			var b = new Blob(['hello ', 'world'], { type: 'text/plain' });
 			check('Blob.size', b.size == 11);
 			check('Blob.type', b.type == 'text/plain');
-			check('Blob.text()', b.text() == 'hello world');
-			check('Blob.slice()', b.slice(0, 5).text() == 'hello');
+			var textPromise = b.text();
+			check('Blob.text() returns Promise', textPromise && typeof textPromise.then == 'function');
+			var slicePromise = b.slice(0, 5).text();
+			check('Blob.slice() returns Promise', slicePromise && typeof slicePromise.then == 'function');
 
 			check('FormData constructor exists', typeof FormData == 'function');
 			var fd = new FormData();
@@ -74,9 +76,13 @@
 					fr3.readAsDataURL(new Blob(['abc'], { type: 'text/plain' }));
 					setTimeout(function() {
 						check('FileReader readAsDataURL', url !== null && url.indexOf('data:text/plain;base64,') == 0);
-						var summary = document.createElement('div');
-						summary.appendChild(document.createTextNode(failures == 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
-						document.getElementById('results').appendChild(summary);
+						textPromise.then(function(t) { check('Blob.text() value', t == 'hello world'); });
+						slicePromise.then(function(t) { check('Blob.slice() value', t == 'hello'); });
+						setTimeout(function() {
+							var summary = document.createElement('div');
+							summary.appendChild(document.createTextNode(failures == 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+							document.getElementById('results').appendChild(summary);
+						}, 50);
 					}, 50);
 				}, 50);
 			} catch (ex) {

@@ -70,5 +70,13 @@ interface nsIDOMHTMLCanvasElement : nsIDOMHTMLElement
   // the options string that it supports. Separate multiple options with
   // semicolons.
   [noscript] DOMString toDataURLAs(in DOMString mimeType, in DOMString encoderOptions);
+
+  // This version will query the JS context for its arguments; valid calls
+  // are:
+  //  toBlob(callback);                  -- defaults to image/png
+  //  toBlob(callback, type);            -- uses given type
+  //  toBlob(callback, type, params);    -- encoder params (quality etc.)
+  // The callback is invoked with a Blob-like object ({size, type}).
+  void toBlob();
 };
 

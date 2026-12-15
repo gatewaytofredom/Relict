@@ -61,6 +61,7 @@
 #include "imgIContainer.h"
 #include "gfxIImageFrame.h"
 #include "nsCSSRendering.h"
+#include "nsRZBorderImage.h"
 #include "nsCSSColorUtils.h"
 #include "nsITheme.h"
 #include "nsThemeConstants.h"
@@ -1708,6 +1709,12 @@ void nsCSSRendering::PaintBorder(nsPresContext* aPresContext,
     return;
   }
 
+  if (aBorderStyle.HasBorderImage() &&
+      RZPaintBorderImage(aPresContext, aRenderingContext, aForFrame,
+                         aDirtyRect, aBorderArea, border, aBorderStyle)) {
+    return;
+  }
+
 
   // get the radius for our border
   aBorderStyle.mBorderRadius.GetTop(bordStyleRadius[0]);      //topleft
@@ -2953,6 +2960,23 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
     }
   }
 
+  aOut.L = (float)fabs(w * aOut.dx) + (float)fabs(h * aOut.dy);
+  if (aOut.L <= 0.0f) aOut.L = 1.0f;
+  aOut.sx = aOut.cx - aOut.dx * aOut.L / 2.0f;
+  aOut.sy = aOut.cy - aOut.dy * aOut.L / 2.0f;
+
+  aOut.R = 0.0f;
+  float cxs[4] = { (float)aArea.x, (float)aArea.x + w, (float)aArea.x, (float)aArea.x + w };
+  float cys[4] = { (float)aArea.y, (float)aArea.y, (float)aArea.y + h, (float)aArea.y + h };
+  PRInt32 ci;
+  for (ci = 0; ci < 4; ci++) {
+    float ddx = cxs[ci] - aOut.cx, ddy = cys[ci] - aOut.cy;
+    float dd = (float)sqrt(ddx * ddx + ddy * ddy);
+    if (dd > aOut.R) aOut.R = dd;
+  }
+  if (aOut.R <= 0.0f) aOut.R = 1.0f;
+  float gradLen = aOut.radial ? aOut.R : aOut.L;
+
   nsVoidArray stopList;
   for (; i < arr->Count(); i++) {
     const nsCSSValue& sv = arr->Item((PRUint16)i);
@@ -2973,14 +2997,18 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
       else if (eCSSUnit_Percent == pv.GetUnit()) {
         gs->pos = pv.GetPercentValue();
       }
-      else {
-        if (eCSSUnit_Pixel == pv.GetUnit()) {
-          gs->pos = pv.GetFloatValue() * p2t;
+      else if (nsLayoutUtils::RZIsCSSMathValue(pv)) {
+        double twips = 0.0;
+        if (nsLayoutUtils::RZEvalMathValue(pv, nsnull, aPresContext,
+                                           (double)gradLen, PR_TRUE, twips)) {
+          gs->pos = (float)(twips / (double)gradLen);
         }
-        else if (pv.IsLengthUnit()) {
-          gs->pos = (float)pv.GetLengthTwips();
-        }
-        gs->hasPos = PR_TRUE;
+      }
+      else if (eCSSUnit_Pixel == pv.GetUnit()) {
+        gs->pos = (pv.GetFloatValue() * p2t) / gradLen;
+      }
+      else if (pv.IsLengthUnit()) {
+        gs->pos = (float)pv.GetLengthTwips() / gradLen;
       }
     }
     stopList.AppendElement(gs);
@@ -2994,19 +3022,8 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
     aOut.stops[i] = NS_STATIC_CAST(RZGradientStop*, stopList.ElementAt(i));
   }
 
-  aOut.L = (float)fabs(w * aOut.dx) + (float)fabs(h * aOut.dy);
-  if (aOut.L <= 0.0f) aOut.L = 1.0f;
-
-  PRInt32 si;
-  if (!aOut.conic) {
-    for (si = 0; si < (PRInt32)aOut.nStops; si++) {
-      if (aOut.stops[si]->hasPos && aOut.stops[si]->pos > 1.0f) {
-        aOut.stops[si]->pos = aOut.stops[si]->pos / aOut.L;
-      }
-    }
-  }
-
   /* Distribute auto-positioned stops evenly between nearest positioned neighbors */
+  PRInt32 si;
   if (!aOut.stops[0]->hasPos) {
     aOut.stops[0]->pos = 0.0f;
     aOut.stops[0]->hasPos = PR_TRUE;
@@ -3036,20 +3053,6 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
       if (aOut.stops[si]->pos > 1.0f) aOut.stops[si]->pos = 1.0f;
     }
   }
-
-  aOut.sx = aOut.cx - aOut.dx * aOut.L / 2.0f;
-  aOut.sy = aOut.cy - aOut.dy * aOut.L / 2.0f;
-
-  aOut.R = 0.0f;
-  float cxs[4] = { (float)aArea.x, (float)aArea.x + w, (float)aArea.x, (float)aArea.x + w };
-  float cys[4] = { (float)aArea.y, (float)aArea.y, (float)aArea.y + h, (float)aArea.y + h };
-  PRInt32 ci;
-  for (ci = 0; ci < 4; ci++) {
-    float ddx = cxs[ci] - aOut.cx, ddy = cys[ci] - aOut.cy;
-    float dd = (float)sqrt(ddx * ddx + ddy * ddy);
-    if (dd > aOut.R) aOut.R = dd;
-  }
-  if (aOut.R <= 0.0f) aOut.R = 1.0f;
   return PR_TRUE;
 }
 
@@ -3113,6 +3116,15 @@ RZPaintGradient(nsPresContext* aPresContext, nsIRenderingContext& aRC,
       }
     }
   }
+}
+
+/* static */ void
+nsCSSRendering::PaintGradient(nsPresContext* aPresContext,
+                              nsIRenderingContext& aRenderingContext,
+                              const nsRect& aArea,
+                              const nsCSSValue& aValue)
+{
+  RZPaintGradient(aPresContext, aRenderingContext, aArea, aValue);
 }
 
 PRBool
@@ -4062,6 +4074,249 @@ struct RZInsetShadowGuard {
   }
 };
 
+/* RetroZilla: anchor point for one background layer, supporting 3/4-value
+   edge-offset positions (mPos*Mode 2: offset from the right/bottom edge).
+   Mirrors ComputeBackgroundAnchorPoint for the classic single-layer data. */
+static void
+RZComputeLayerAnchorPoint(const nsStyleBackgroundLayer& aLayer,
+                          const nsRect& aOriginBounds,
+                          const nsRect& aClipBounds,
+                          nscoord aTileWidth, nscoord aTileHeight,
+                          nsPoint& aResult)
+{
+  nscoord x;
+  if (1 == aLayer.mPosXMode) {
+    x = aLayer.mPosX.mCoord;
+  }
+  else if (2 == aLayer.mPosXMode) {
+    x = aLayer.mPosXEdge ?
+        (aOriginBounds.width - aTileWidth - aLayer.mPosX.mCoord) :
+        aLayer.mPosX.mCoord;
+  }
+  else if (0 == aLayer.mPosXMode) {
+    PRFloat64 percent = PRFloat64(aLayer.mPosX.mFloat);
+    nscoord tilePos = nscoord(percent * PRFloat64(aTileWidth));
+    nscoord boxPos = nscoord(percent * PRFloat64(aOriginBounds.width));
+    x = boxPos - tilePos;
+  }
+  else {
+    x = 0;
+  }
+  x += aOriginBounds.x - aClipBounds.x;
+  if (NS_STYLE_BG_REPEAT_X & aLayer.mRepeat) {
+    if (x < 0) {
+      x = -x;
+      if (x < 0) x = 0;
+      x %= aTileWidth;
+      x = -x;
+    }
+    else if (x != 0) {
+      x %= aTileWidth;
+      if (x > 0) x = x - aTileWidth;
+    }
+  }
+  aResult.x = x;
+
+  nscoord y;
+  if (1 == aLayer.mPosYMode) {
+    y = aLayer.mPosY.mCoord;
+  }
+  else if (2 == aLayer.mPosYMode) {
+    y = aLayer.mPosYEdge ?
+        (aOriginBounds.height - aTileHeight - aLayer.mPosY.mCoord) :
+        aLayer.mPosY.mCoord;
+  }
+  else if (0 == aLayer.mPosYMode) {
+    PRFloat64 percent = PRFloat64(aLayer.mPosY.mFloat);
+    nscoord tilePos = nscoord(percent * PRFloat64(aTileHeight));
+    nscoord boxPos = nscoord(percent * PRFloat64(aOriginBounds.height));
+    y = boxPos - tilePos;
+  }
+  else {
+    y = 0;
+  }
+  y += aOriginBounds.y - aClipBounds.y;
+  if (NS_STYLE_BG_REPEAT_Y & aLayer.mRepeat) {
+    if (y < 0) {
+      y = -y;
+      if (y < 0) y = 0;
+      y %= aTileHeight;
+      y = -y;
+    }
+    else if (y != 0) {
+      y %= aTileHeight;
+      if (y > 0) y = y - aTileHeight;
+    }
+  }
+  aResult.y = y;
+}
+
+/* RetroZilla: paint one layer of a multi-layer background (gradient or
+   image with per-layer size/repeat/origin/clip/position). */
+static void
+RZPaintBackgroundLayer(nsPresContext* aPresContext,
+                       nsIRenderingContext& aRC,
+                       nsIFrame* aForFrame,
+                       const nsRect& aDirtyRect,
+                       const nsRect& aBorderArea,
+                       const nsStyleBorder& aBorder,
+                       const nsStylePadding& aPadding,
+                       const nsStyleBackgroundLayer& aLayer,
+                       PRBool aCanDrawImage)
+{
+  // per-layer clip area
+  nsRect layerClip = aBorderArea;
+  if (NS_STYLE_BG_CLIP_PADDING == aLayer.mClip) {
+    layerClip.Deflate(aBorder.GetBorder());
+  }
+  else if (NS_STYLE_BG_CLIP_CONTENT == aLayer.mClip) {
+    layerClip.Deflate(aBorder.GetBorder());
+    nsMargin padding;
+    if (aPadding.GetPadding(padding)) {
+      layerClip.Deflate(padding);
+    }
+  }
+  nsRect layerDirty;
+  if (! layerDirty.IntersectRect(layerClip, aDirtyRect)) {
+    return;
+  }
+
+  if (eCSSUnit_Array == aLayer.mGradient.GetUnit()) {
+    RZPaintGradient(aPresContext, aRC, layerClip, aLayer.mGradient);
+    return;
+  }
+  if (! aLayer.mImage || ! aCanDrawImage) {
+    return;
+  }
+
+  imgIRequest* req = aPresContext->LoadImage(aLayer.mImage, aForFrame);
+  PRUint32 status = imgIRequest::STATUS_ERROR;
+  if (req) {
+    req->GetImageStatus(&status);
+  }
+  if (! req || !(status & imgIRequest::STATUS_FRAME_COMPLETE) ||
+      !(status & imgIRequest::STATUS_SIZE_AVAILABLE)) {
+    return;
+  }
+  nsCOMPtr<imgIContainer> image;
+  req->GetImage(getter_AddRefs(image));
+  if (! image) {
+    return;
+  }
+  nsSize imageSize;
+  image->GetWidth(&imageSize.width);
+  image->GetHeight(&imageSize.height);
+  float p2t = aPresContext->ScaledPixelsToTwips();
+  imageSize.width = NSIntPixelsToTwips(imageSize.width, p2t);
+  imageSize.height = NSIntPixelsToTwips(imageSize.height, p2t);
+  req = nsnull;
+
+  // per-layer origin (positioning) area
+  nsRect originArea = aBorderArea;
+  if (NS_STYLE_BG_ORIGIN_BORDER != aLayer.mOrigin) {
+    originArea.Deflate(aBorder.GetBorder());
+    if (NS_STYLE_BG_ORIGIN_PADDING != aLayer.mOrigin) {
+      nsMargin padding;
+      aPadding.CalcPaddingFor(aForFrame, padding);
+      originArea.Deflate(padding);
+    }
+  }
+
+  // per-layer background-size
+  nscoord tileWidth = imageSize.width;
+  nscoord tileHeight = imageSize.height;
+  if (eCSSUnit_Null != aLayer.mSize.GetUnit()) {
+    const nsCSSValue& bs = aLayer.mSize;
+    nscoord areaW = originArea.width, areaH = originArea.height;
+    nscoord wantW = imageSize.width, wantH = imageSize.height;
+    PRBool haveBS = PR_TRUE;
+    if (eCSSUnit_Array == bs.GetUnit()) {
+      nsCSSValue::Array* bsa = bs.GetArrayValue();
+      if (bsa && bsa->Count() >= 1) {
+        wantW = RZResolveBgSize(bsa->Item(0), areaW, imageSize.width, p2t);
+        if (bsa->Count() >= 2) {
+          wantH = RZResolveBgSize(bsa->Item(1), areaH, imageSize.height, p2t);
+        }
+        else if (eCSSUnit_Enumerated != bsa->Item(0).GetUnit()) {
+          if (imageSize.width > 0) {
+            wantH = (nscoord)((float)imageSize.height * wantW / imageSize.width);
+          }
+        }
+        else {
+          wantH = imageSize.height;
+        }
+      }
+      else {
+        haveBS = PR_FALSE;
+      }
+    }
+    else if (eCSSUnit_String == bs.GetUnit()) {
+      nsAutoString bss;
+      bs.GetStringValue(bss);
+      if (bss.EqualsLiteral("cover") || bss.EqualsLiteral("contain")) {
+        float sx = areaW > 0 && imageSize.width > 0 ?
+                   (float)areaW / imageSize.width : 1.0f;
+        float sy = areaH > 0 && imageSize.height > 0 ?
+                   (float)areaH / imageSize.height : 1.0f;
+        float s = bss.EqualsLiteral("cover") ?
+                  (sx > sy ? sx : sy) : (sx < sy ? sx : sy);
+        wantW = (nscoord)(imageSize.width * s);
+        wantH = (nscoord)(imageSize.height * s);
+      }
+      else {
+        haveBS = PR_FALSE;
+      }
+    }
+    else if (eCSSUnit_Enumerated == bs.GetUnit()) {
+      haveBS = PR_FALSE; // auto: keep intrinsic size
+    }
+    if (haveBS && wantW > 0 && wantH > 0) {
+      tileWidth = wantW;
+      tileHeight = wantH;
+    }
+  }
+  if (tileWidth <= 0 || tileHeight <= 0 || layerDirty.IsEmpty()) {
+    return;
+  }
+
+  nsPoint anchor;
+  RZComputeLayerAnchorPoint(aLayer, originArea, layerClip,
+                            tileWidth, tileHeight, anchor);
+
+  // tiling extents (scroll attachment semantics for every layer)
+  PRIntn repeat = aLayer.mRepeat;
+  nscoord x0 = layerClip.x;
+  nscoord x1;
+  if (repeat & NS_STYLE_BG_REPEAT_X) {
+    x0 += anchor.x +
+          ((layerDirty.x - (layerClip.x + anchor.x)) / tileWidth) * tileWidth;
+    x1 = x0 + ((layerDirty.x + layerDirty.width - x0 + tileWidth - 1) /
+               tileWidth) * tileWidth;
+  }
+  else {
+    x0 += anchor.x;
+    x1 = x0 + tileWidth;
+  }
+  nscoord y0 = layerClip.y;
+  nscoord y1;
+  if (repeat & NS_STYLE_BG_REPEAT_Y) {
+    y0 += anchor.y +
+          ((layerDirty.y - (layerClip.y + anchor.y)) / tileHeight) * tileHeight;
+    y1 = y0 + ((layerDirty.y + layerDirty.height - y0 + tileHeight - 1) /
+               tileHeight) * tileHeight;
+  }
+  else {
+    y0 += anchor.y;
+    y1 = y0 + tileHeight;
+  }
+
+  nsRect tileRect(x0, y0, (x1 - x0), (y1 - y0));
+  nsRect drawRect;
+  if (drawRect.IntersectRect(tileRect, layerDirty)) {
+    aRC.DrawTile(image, x0, y0, &drawRect);
+  }
+}
+
 void
 nsCSSRendering::PaintBackgroundWithSC(nsPresContext* aPresContext,
                                       nsIRenderingContext& aRenderingContext,
@@ -4145,6 +4400,27 @@ nsCSSRendering::PaintBackgroundWithSC(nsPresContext* aPresContext,
     RZPaintMaskedBackground(aPresContext, aRenderingContext, aForFrame,
                             bgClipArea, dirtyRect, aColor,
                             canDrawBackgroundColor);
+    return;
+  }
+
+  /* RetroZilla: multi-layer backgrounds (comma-separated shorthand) and
+     single layers with 3/4-value edge-offset positions are stored as a
+     layer list.  Paint the background color, then the layers bottom-most
+     first so layer 0 (the first in the list) composites on top. */
+  if (aColor.mLayers && aColor.mLayerCount > 0) {
+    if (!(aColor.mBackgroundFlags & NS_STYLE_BG_COLOR_TRANSPARENT)) {
+      PaintBackgroundColor(aPresContext, aRenderingContext, aForFrame,
+                           bgClipArea, aColor, aBorder, aPadding,
+                           canDrawBackgroundColor);
+    }
+    if (canDrawBackgroundImage) {
+      PRInt32 li;
+      for (li = (PRInt32)aColor.mLayerCount - 1; li >= 0; li--) {
+        RZPaintBackgroundLayer(aPresContext, aRenderingContext, aForFrame,
+                               dirtyRect, aBorderArea, aBorder, aPadding,
+                               *aColor.mLayers[li], PR_TRUE);
+      }
+    }
     return;
   }
 

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>unset on SVG stroke-dasharray</title>
+<style>
+  .parent-dashed { stroke-dasharray: 4px, 2px; }
+  .override { stroke-dasharray: 10px, 10px; }
+  .override.do-unset { stroke-dasharray: unset; }
+  .mixed-unset { stroke-width: 2px; stroke-dasharray: unset; }
+  .no-parent-override { stroke-dasharray: 6px, 3px; }
+  .no-parent-override.do-unset { stroke-dasharray: unset; }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+  <g id="parent-g" class="parent-dashed">
+    <line id="child-ref" class="override" x1="0" y1="8" x2="80" y2="8" stroke="#000" />
+    <line id="child-unset" class="override do-unset" x1="0" y1="18" x2="80" y2="18" stroke="#000" />
+    <line id="child-mixed" class="mixed-unset" x1="0" y1="28" x2="80" y2="28" stroke="#000" />
+  </g>
+</svg>
+<svg id="many-svg" xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+  <line id="no-parent-ref" class="no-parent-override" x1="0" y1="8" x2="80" y2="8" stroke="#000" />
+  <line id="no-parent-unset" class="no-parent-override do-unset" x1="0" y1="18" x2="80" y2="18" stroke="#000" />
+</svg>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var parentVal = getComputedStyle(document.getElementById("parent-g"), null).getPropertyValue("stroke-dasharray");
+    var refVal = getComputedStyle(document.getElementById("child-ref"), null).getPropertyValue("stroke-dasharray");
+    var unsetVal = getComputedStyle(document.getElementById("child-unset"), null).getPropertyValue("stroke-dasharray");
+    var mixedVal = getComputedStyle(document.getElementById("child-mixed"), null).getPropertyValue("stroke-dasharray");
+
+    assert("stroke-dasharray-unset-inherits",
+           parentVal === "4px, 2px" &&
+           refVal === "10px, 10px" &&
+           unsetVal === "4px, 2px" &&
+           mixedVal === "4px, 2px",
+           "stroke-dasharray: unset inherits parent (parent=" + parentVal +
+           " ref=" + refVal + " unset=" + unsetVal + " mixed=" + mixedVal + ")");
+
+    var noParentRef = getComputedStyle(document.getElementById("no-parent-ref"), null).getPropertyValue("stroke-dasharray");
+    var noParentUnset = getComputedStyle(document.getElementById("no-parent-unset"), null).getPropertyValue("stroke-dasharray");
+
+    var svgNS = "http://www.w3.org/2000/svg";
+    var manySvg = document.getElementById("many-svg");
+    var firstDyn = null;
+    var i;
+    for (i = 0; i < 20; i++) {
+      var line = document.createElementNS(svgNS, "line");
+      line.setAttribute("class", "no-parent-override do-unset");
+      line.setAttribute("x1", "0");
+      line.setAttribute("y1", String(20 + (i % 10)));
+      line.setAttribute("x2", "80");
+      line.setAttribute("y2", String(20 + (i % 10)));
+      line.setAttribute("stroke", "#000");
+      if (!firstDyn) {
+        firstDyn = line;
+      }
+      manySvg.appendChild(line);
+    }
+    for (i = 0; i < 10; i++) {
+      document.body.className = (i % 2) ? "odd" : "even";
+      manySvg.style.stroke = (i % 2) ? "rgb(0, 0, 255)" : "rgb(0, 128, 0)";
+      document.body.offsetWidth;
+    }
+    var dynVal = getComputedStyle(firstDyn, null).getPropertyValue("stroke-dasharray");
+
+    assert("stroke-dasharray-unset-restyle",
+           noParentRef === "6px, 3px" &&
+           noParentUnset === "none" &&
+           dynVal === "none",
+           "stroke-dasharray: unset without parent resolves to none across restyles (ref=" +
+           noParentRef + " unset=" + noParentUnset + " dyn=" + dynVal + ")");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

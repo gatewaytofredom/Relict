@@ -5961,11 +5961,12 @@ PresShell::BidiStyleChangeReflow()
 // Return TRUE if any clipping is to be done.
 static PRBool ComputeClipRect(nsIFrame* aFrame, nsRect& aResult) {
   const nsStyleDisplay* display = aFrame->GetStyleDisplay();
-  
+
   // 'clip' only applies to absolutely positioned elements, and is
   // relative to the element's border edge. 'clip' applies to the entire
   // element: border, padding, and content areas, and even scrollbars if
   // there are any.
+  PRBool haveClipRect = PR_FALSE;
   if (display->IsAbsolutelyPositioned() && (display->mClipFlags & NS_STYLE_CLIP_RECT)) {
     nsSize  size = aFrame->GetSize();
 
@@ -5988,11 +5989,56 @@ static PRBool ComputeClipRect(nsIFrame* aFrame, nsRect& aResult) {
     }
 
     aResult = clipRect;
-
-    return PR_TRUE;
+    haveClipRect = PR_TRUE;
   }
 
-  return PR_FALSE;
+#ifdef MOZ_SVG
+  /* RetroZilla: clip-path: inset() clips HTML elements too (e.g. Tailwind
+     .sr-only).  The inset is relative to the border box, like 'clip'. */
+  {
+    const nsStyleSVGReset* svgReset = aFrame->GetStyleSVGReset();
+    if (svgReset && eCSSUnit_Array == svgReset->mClipPathInset.GetUnit() &&
+        svgReset->mClipPathInset.GetArrayValue()) {
+      nsCSSValue::Array* arr = svgReset->mClipPathInset.GetArrayValue();
+      if (arr->Count() >= 1) {
+        nsSize size = aFrame->GetSize();
+        float scale = aFrame->GetPresContext()->ScaledPixelsToTwips();
+        nsRect clipPathRect(0, 0, size.width, size.height);
+        /* values are top right bottom left (parser expanded to 4) */
+        nscoord insets[4];
+        PRUint32 k;
+        for (k = 0; k < 4; k++) {
+          insets[k] = 0;
+          if (k < arr->Count()) {
+            const nsCSSValue& v = arr->Item((PRUint16)k);
+            if (eCSSUnit_Percent == v.GetUnit()) {
+              float base = (k == 0 || k == 2) ? (float)size.height
+                                               : (float)size.width;
+              insets[k] = (nscoord)(base * v.GetPercentValue());
+            }
+            else if (eCSSUnit_Pixel == v.GetUnit()) {
+              insets[k] = (nscoord)(v.GetFloatValue() * scale);
+            }
+          }
+        }
+        clipPathRect.x += insets[3];
+        clipPathRect.y += insets[0];
+        clipPathRect.width -= insets[3] + insets[1];
+        clipPathRect.height -= insets[0] + insets[2];
+        if (clipPathRect.width < 0) clipPathRect.width = 0;
+        if (clipPathRect.height < 0) clipPathRect.height = 0;
+        if (haveClipRect) {
+          aResult.IntersectRect(aResult, clipPathRect);
+        } else {
+          aResult = clipPathRect;
+          haveClipRect = PR_TRUE;
+        }
+      }
+    }
+  }
+#endif
+
+  return haveClipRect;
 }
 
 // If the element is absolutely positioned and has a specified clip rect

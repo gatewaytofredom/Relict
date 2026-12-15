@@ -38,6 +38,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsStyleStruct.h"
+#include "imgIRequest.h"
 #include "nsCSSAnimationRuntime.h"
 #include "nsStyleConsts.h"
 #include "nsString.h"
@@ -78,6 +79,7 @@ inline nscoord CalcSideFor(const nsIFrame* aFrame, const nsStyleCoord& aCoord,
       break;
 
     case eStyleUnit_Percent:
+    case eStyleUnit_Calc:
       {
         nscoord baseWidth = 0;
         nsIFrame* frame = aFrame ?
@@ -98,7 +100,11 @@ inline nscoord CalcSideFor(const nsIFrame* aFrame, const nsStyleCoord& aCoord,
             baseWidth -= (padding.left + padding.right);
           }
         }
-        result = (nscoord)((float)baseWidth * aCoord.GetPercentValue());
+        if (eStyleUnit_Calc == aCoord.GetUnit()) {
+          result = aCoord.ResolveCalc(baseWidth);
+        } else {
+          result = (nscoord)((float)baseWidth * aCoord.GetPercentValue());
+        }
       }
       break;
 
@@ -471,6 +477,35 @@ nsRZBoxShadowItem::ListsEqual(const nsRZBoxShadowItem* aA,
   return aA == aB;
 }
 
+nsRZBorderImageData::nsRZBorderImageData()
+{
+}
+
+nsRZBorderImageData::nsRZBorderImageData(const nsRZBorderImageData& aOther)
+  : mSource(aOther.mSource),
+    mImageRequest(aOther.mImageRequest),
+    mSlice(aOther.mSlice),
+    mWidth(aOther.mWidth),
+    mOutset(aOther.mOutset),
+    mRepeat(aOther.mRepeat)
+{
+}
+
+nsRZBorderImageData::~nsRZBorderImageData()
+{
+}
+
+PRBool
+nsRZBorderImageData::Equals(const nsRZBorderImageData& aOther) const
+{
+  return mSource == aOther.mSource &&
+         mImageRequest == aOther.mImageRequest &&
+         mSlice == aOther.mSlice &&
+         mWidth == aOther.mWidth &&
+         mOutset == aOther.mOutset &&
+         mRepeat == aOther.mRepeat;
+}
+
 nsStyleBorder::nsStyleBorder(nsPresContext* aPresContext)
   : mComputedBorder(0, 0, 0, 0)
 {
@@ -484,6 +519,7 @@ nsStyleBorder::nsStyleBorder(nsPresContext* aPresContext)
 
   mBorderColors = nsnull;
   mBoxShadow = nsnull;
+  mBorderImage = nsnull;
 
   mBorderRadius.Reset();
 
@@ -495,6 +531,7 @@ nsStyleBorder::nsStyleBorder(const nsStyleBorder& aSrc)
   memcpy((nsStyleBorder*)this, &aSrc, sizeof(nsStyleBorder));
   mBorderColors = nsnull;
   mBoxShadow = nsnull;
+  mBorderImage = nsnull;
   if (aSrc.mBorderColors) {
     EnsureBorderColors();
     for (PRInt32 i = 0; i < 4; i++)
@@ -505,6 +542,9 @@ nsStyleBorder::nsStyleBorder(const nsStyleBorder& aSrc)
   }
   if (aSrc.mBoxShadow) {
     mBoxShadow = aSrc.mBoxShadow->CloneList();
+  }
+  if (aSrc.mBorderImage) {
+    mBorderImage = new nsRZBorderImageData(*aSrc.mBorderImage);
   }
 }
 
@@ -543,7 +583,9 @@ nsChangeHint nsStyleBorder::CalcDifference(const nsStyleBorder& aOther) const
 
     if (mBorderRadius != aOther.mBorderRadius ||
         !mBorderColors != !aOther.mBorderColors ||
-        !nsRZBoxShadowItem::ListsEqual(mBoxShadow, aOther.mBoxShadow)) {
+        !nsRZBoxShadowItem::ListsEqual(mBoxShadow, aOther.mBoxShadow) ||
+        !mBorderImage != !aOther.mBorderImage ||
+        (mBorderImage && aOther.mBorderImage && !mBorderImage->Equals(*aOther.mBorderImage))) {
       return NS_STYLE_HINT_VISUAL;
     }
 
@@ -891,6 +933,7 @@ nsStyleSVGReset::nsStyleSVGReset()
     mStopColor.mType         = eStyleSVGPaintType_Color;
     mStopColor.mPaint.mColor = NS_RGB(0,0,0);
     mClipPath                = nsnull;
+    mClipPathInset           = nsCSSValue();
     mStopOpacity             = 1.0f;
     mDominantBaseline        = NS_STYLE_DOMINANT_BASELINE_AUTO;
 }
@@ -903,6 +946,7 @@ nsStyleSVGReset::nsStyleSVGReset(const nsStyleSVGReset& aSource)
 {
   mStopColor = aSource.mStopColor;
   mClipPath = aSource.mClipPath;
+  mClipPathInset = aSource.mClipPathInset;
   mStopOpacity = aSource.mStopOpacity;
   mDominantBaseline = aSource.mDominantBaseline;
 }
@@ -911,10 +955,11 @@ nsChangeHint nsStyleSVGReset::CalcDifference(const nsStyleSVGReset& aOther) cons
 {
   if (mStopColor             != aOther.mStopColor   ||
       !EqualURIs(mClipPath, aOther.mClipPath)       ||
+      !(mClipPathInset == aOther.mClipPathInset)    ||
       mStopOpacity           != aOther.mStopOpacity ||
       mDominantBaseline != aOther.mDominantBaseline)
     return NS_STYLE_HINT_VISUAL;
-  
+
   return NS_STYLE_HINT_NONE;
 }
 
@@ -984,6 +1029,10 @@ nsRZFlexGridData::nsRZFlexGridData(const nsRZFlexGridData& aOther)
     mGridTemplateRows(aOther.mGridTemplateRows),
     mGridColumn(aOther.mGridColumn),
     mGridRow(aOther.mGridRow),
+    mGridColumnStart(aOther.mGridColumnStart),
+    mGridColumnEnd(aOther.mGridColumnEnd),
+    mGridRowStart(aOther.mGridRowStart),
+    mGridRowEnd(aOther.mGridRowEnd),
     mGridGap(aOther.mGridGap),
     mGridTemplateAreas(aOther.mGridTemplateAreas),
     mGridArea(aOther.mGridArea),
@@ -1101,6 +1150,10 @@ nsChangeHint nsStylePosition::CalcDifference(const nsStylePosition& aOther) cons
       !(fg->mGridTemplateRows != otherFg->mGridTemplateRows) &&
       !(fg->mGridColumn != otherFg->mGridColumn) &&
       !(fg->mGridRow != otherFg->mGridRow) &&
+      !(fg->mGridColumnStart != otherFg->mGridColumnStart) &&
+      !(fg->mGridColumnEnd != otherFg->mGridColumnEnd) &&
+      !(fg->mGridRowStart != otherFg->mGridRowStart) &&
+      !(fg->mGridRowEnd != otherFg->mGridRowEnd) &&
       !(fg->mGridArea != otherFg->mGridArea) &&
       (fg->mFlexDirection == otherFg->mFlexDirection) &&
       (fg->mFlexWrap == otherFg->mFlexWrap) &&
@@ -1261,6 +1314,39 @@ nsChangeHint nsStyleColor::MaxDifference()
 // nsStyleBackground
 //
 
+nsStyleBackgroundLayer::nsStyleBackgroundLayer()
+  : mImage(nsnull),
+    mRepeat(NS_STYLE_BG_REPEAT_XY),
+    mAttachment(NS_STYLE_BG_ATTACHMENT_SCROLL),
+    mOrigin(NS_STYLE_BG_ORIGIN_PADDING),
+    mClip(NS_STYLE_BG_CLIP_BORDER),
+    mPosXMode(0), mPosYMode(0), mPosXEdge(0), mPosYEdge(0)
+{
+  mPosX.mFloat = 0.0f;
+  mPosY.mFloat = 0.0f;
+}
+
+nsStyleBackgroundLayer::nsStyleBackgroundLayer(const nsStyleBackgroundLayer& aOther)
+  : mImage(aOther.mImage),
+    mGradient(aOther.mGradient),
+    mSize(aOther.mSize),
+    mRepeat(aOther.mRepeat),
+    mAttachment(aOther.mAttachment),
+    mOrigin(aOther.mOrigin),
+    mClip(aOther.mClip),
+    mPosXMode(aOther.mPosXMode), mPosYMode(aOther.mPosYMode),
+    mPosXEdge(aOther.mPosXEdge), mPosYEdge(aOther.mPosYEdge)
+{
+  /* anonymous unions cannot be copy-assigned across types; copy the raw
+     32-bit payload instead */
+  mPosX.mFloat = aOther.mPosX.mFloat;
+  mPosY.mFloat = aOther.mPosY.mFloat;
+}
+
+nsStyleBackgroundLayer::~nsStyleBackgroundLayer()
+{
+}
+
 nsStyleBackground::nsStyleBackground(nsPresContext* aPresContext)
   : mBackgroundFlags(NS_STYLE_BG_COLOR_TRANSPARENT | NS_STYLE_BG_IMAGE_NONE),
     mBackgroundAttachment(NS_STYLE_BG_ATTACHMENT_SCROLL),
@@ -1269,7 +1355,9 @@ nsStyleBackground::nsStyleBackground(nsPresContext* aPresContext)
     mBackgroundOrigin(NS_STYLE_BG_ORIGIN_PADDING),
     mBackgroundRepeat(NS_STYLE_BG_REPEAT_XY),
     /* RetroZilla (card 169) */
-    mMaskRepeat(NS_STYLE_BG_REPEAT_XY)
+    mMaskRepeat(NS_STYLE_BG_REPEAT_XY),
+    mLayerCount(0),
+    mLayers(nsnull)
 {
   mBackgroundColor = aPresContext->DefaultBackgroundColor();
 }
@@ -1292,12 +1380,93 @@ nsStyleBackground::nsStyleBackground(const nsStyleBackground& aSource)
     mMaskRepeat(aSource.mMaskRepeat),
     mMaskImage(aSource.mMaskImage),
     mMaskSize(aSource.mMaskSize),
-    mMaskPosition(aSource.mMaskPosition)
+    mMaskPosition(aSource.mMaskPosition),
+    mLayerCount(0),
+    mLayers(nsnull)
 {
+  if (aSource.mLayerCount > 0 && aSource.mLayers) {
+    mLayers = new nsStyleBackgroundLayer*[aSource.mLayerCount];
+    if (mLayers) {
+      mLayerCount = aSource.mLayerCount;
+      PRUint32 li;
+      for (li = 0; li < aSource.mLayerCount; li++) {
+        mLayers[li] = nsnull;
+        if (aSource.mLayers[li]) {
+          mLayers[li] = new nsStyleBackgroundLayer(*aSource.mLayers[li]);
+          if (!mLayers[li]) {
+            /* allocation failed partway: free what we built and bail out
+               with an empty (single-layer) list rather than leak */
+            PRUint32 lj;
+            for (lj = 0; lj < li; lj++) {
+              delete mLayers[lj];
+            }
+            delete[] mLayers;
+            mLayers = nsnull;
+            mLayerCount = 0;
+            break;
+          }
+        }
+      }
+    }
+  }
 }
 
 nsStyleBackground::~nsStyleBackground()
 {
+  if (mLayers) {
+    PRUint32 li;
+    for (li = 0; li < mLayerCount; li++) {
+      delete mLayers[li];
+    }
+    delete[] mLayers;
+    mLayers = nsnull;
+    mLayerCount = 0;
+  }
+}
+
+/* RetroZilla: compare two background layers for CalcDifference. */
+static PRBool
+RZEqualBackgroundLayers(const nsStyleBackgroundLayer* aA,
+                        const nsStyleBackgroundLayer* aB)
+{
+  if ((aA == nsnull) || (aB == nsnull)) {
+    return (aA == aB);
+  }
+  return (aA->mRepeat == aB->mRepeat) &&
+         (aA->mAttachment == aB->mAttachment) &&
+         (aA->mOrigin == aB->mOrigin) &&
+         (aA->mClip == aB->mClip) &&
+         (aA->mGradient == aB->mGradient) &&
+         (aA->mSize == aB->mSize) &&
+         EqualImages(aA->mImage, aB->mImage) &&
+         (aA->mPosXMode == aB->mPosXMode) &&
+         (aA->mPosYMode == aB->mPosYMode) &&
+         (aA->mPosXEdge == aB->mPosXEdge) &&
+         (aA->mPosYEdge == aB->mPosYEdge) &&
+         (aA->mPosX.mFloat == aB->mPosX.mFloat) &&
+         (aA->mPosY.mFloat == aB->mPosY.mFloat);
+}
+
+static PRBool
+RZEqualBackgroundLayerLists(const nsStyleBackground& aA,
+                            const nsStyleBackground& aB)
+{
+  if (aA.mLayerCount != aB.mLayerCount) {
+    return PR_FALSE;
+  }
+  if (0 == aA.mLayerCount) {
+    return PR_TRUE;
+  }
+  if ((aA.mLayers == nsnull) || (aB.mLayers == nsnull)) {
+    return (aA.mLayers == aB.mLayers);
+  }
+  PRUint32 li;
+  for (li = 0; li < aA.mLayerCount; li++) {
+    if (!RZEqualBackgroundLayers(aA.mLayers[li], aB.mLayers[li])) {
+      return PR_FALSE;
+    }
+  }
+  return PR_TRUE;
 }
 
 nsChangeHint nsStyleBackground::CalcDifference(const nsStyleBackground& aOther) const
@@ -1332,7 +1501,8 @@ nsChangeHint nsStyleBackground::CalcDifference(const nsStyleBackground& aOther) 
       ((!(mBackgroundFlags & NS_STYLE_BG_Y_POSITION_PERCENT) ||
        (mBackgroundYPosition.mFloat == aOther.mBackgroundYPosition.mFloat)) &&
        (!(mBackgroundFlags & NS_STYLE_BG_Y_POSITION_LENGTH) ||
-        (mBackgroundYPosition.mCoord == aOther.mBackgroundYPosition.mCoord))))
+        (mBackgroundYPosition.mCoord == aOther.mBackgroundYPosition.mCoord))) &&
+      RZEqualBackgroundLayerLists(*this, aOther))
     return NS_STYLE_HINT_NONE;
   return NS_STYLE_HINT_VISUAL;
 }
@@ -1370,6 +1540,7 @@ nsStyleDisplay::nsStyleDisplay()
   mClipFlags = NS_STYLE_CLIP_AUTO;
   mClip.SetRect(0,0,0,0);
   mOpacity = 1.0f;
+  mMixBlendMode = NS_STYLE_MIX_BLEND_MODE_NORMAL;
   mAnimData = nsnull;
 }
 
@@ -1399,8 +1570,11 @@ nsStyleDisplay::nsStyleDisplay(const nsStyleDisplay& aSource)
   mTransformOrigin = aSource.mTransformOrigin;
   /* RetroZilla (card 036) */
   mObjectFit = aSource.mObjectFit;
+  /* RetroZilla: object-position */
+  mObjectPosition = aSource.mObjectPosition;
   /* RetroZilla (card 214) */
   mFilter = aSource.mFilter;
+  mMixBlendMode = aSource.mMixBlendMode;
   mAnimData = aSource.mAnimData;
   if (mAnimData) {
     mAnimData->AddRef();
@@ -1420,7 +1594,8 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
       // might need to create a view to handle change from 1.0 to partial opacity
       || (mOpacity != aOther.mOpacity
           && ((mOpacity < 1.0) != (aOther.mOpacity < 1.0)))
-      || (HasFilter() != aOther.HasFilter()))
+      || (HasFilter() != aOther.HasFilter())
+      || (HasMixBlendMode() != aOther.HasMixBlendMode()))
     NS_UpdateHint(hint, nsChangeHint_ReconstructFrame);
 
   if (mFloats != aOther.mFloats)
@@ -1439,14 +1614,16 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
       || mOpacity != aOther.mOpacity)
     NS_UpdateHint(hint, nsChangeHint_SyncFrameView);
 
-  /* RetroZilla (card 214): active filter changes update the view and repaint */
-  if (!(mFilter == aOther.mFilter))
+  /* RetroZilla (card 214): active filter or blend mode changes update the view and repaint */
+  if (!(mFilter == aOther.mFilter) || mMixBlendMode != aOther.mMixBlendMode)
     NS_UpdateHint(hint, NS_CombineHint(nsChangeHint_SyncFrameView, nsChangeHint_RepaintFrame));
 
-  /* RetroZilla (card 035/036): transform/object-fit changes only need a repaint */
+  /* RetroZilla (card 035/036): transform/object-fit/object-position changes
+     only need a repaint */
   if (!(mTransform == aOther.mTransform)
       || !(mTransformOrigin == aOther.mTransformOrigin)
-      || !(mObjectFit == aOther.mObjectFit))
+      || !(mObjectFit == aOther.mObjectFit)
+      || !(mObjectPosition == aOther.mObjectPosition))
     NS_UpdateHint(hint, nsChangeHint_RepaintFrame);
 
   return hint;
@@ -1744,6 +1921,7 @@ nsStyleTextReset::nsStyleTextReset(void)
   mTextDecoration = NS_STYLE_TEXT_DECORATION_NONE;
   mUnicodeBidi = NS_STYLE_UNICODE_BIDI_NORMAL;
   mTextOverflow = NS_STYLE_TEXT_OVERFLOW_CLIP;
+  mWebkitLineClamp = 0;
 }
 
 nsStyleTextReset::nsStyleTextReset(const nsStyleTextReset& aSource) 
@@ -1767,7 +1945,10 @@ nsChangeHint nsStyleTextReset::CalcDifference(const nsStyleTextReset& aOther) co
     if (mTextOverflow != aOther.mTextOverflow) {
       return NS_STYLE_HINT_VISUAL;
     }
-    
+    if (mWebkitLineClamp != aOther.mWebkitLineClamp) {
+      return NS_STYLE_HINT_REFLOW;
+    }
+
     return NS_STYLE_HINT_NONE;
   }
   return NS_STYLE_HINT_REFLOW;

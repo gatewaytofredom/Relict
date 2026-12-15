@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla File, FileList, and HTMLInputElement.files test</title>
+</head>
+<body>
+<h1>RetroZilla File, FileList, and HTMLInputElement.files test</h1>
+<input id="fileInput" type="file" multiple>
+<input id="textInput" type="text">
+<div id="results">running...</div>
+<script type="text/javascript">
+	var failures = 0;
+	var finished = false;
+	function check(id, name, cond) {
+		var div = document.getElementById('results');
+		var line = document.createElement('div');
+		line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+		div.appendChild(line);
+		if (!cond) failures++;
+	}
+	function finish() {
+		if (finished) return;
+		finished = true;
+		var summary = document.createElement('div');
+		summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+		document.getElementById('results').appendChild(summary);
+	}
+	function bytesEq(buf, expected) {
+		if (!(buf instanceof ArrayBuffer)) return false;
+		var u8 = new Uint8Array(buf);
+		if (u8.length !== expected.length) return false;
+		for (var i = 0; i < expected.length; i++) {
+			if (u8[i] !== expected[i]) return false;
+		}
+		return true;
+	}
+
+	/* 1. File constructor and Blob inheritance */
+	var mainFile = null;
+	try {
+		mainFile = new File(['hello'], 'a.txt', { type: 'text/plain' });
+		var ctorOk = (typeof window.File === 'function') &&
+			(mainFile instanceof File) &&
+			(mainFile instanceof Blob) &&
+			(mainFile.name === 'a.txt') &&
+			(mainFile.size === 5) &&
+			(mainFile.type === 'text/plain') &&
+			(typeof mainFile.lastModified === 'number') &&
+			(mainFile.lastModified > 0);
+		check('file-ctor', 'new File(["hello"], "a.txt", {type: "text/plain"}) exposes name, size, type, lastModified, instanceof Blob', ctorOk);
+	} catch (ex) {
+		check('file-ctor', 'File constructor threw: ' + ex, false);
+	}
+
+	/* 2. File options, binary/UTF-8 parts, and argument validation */
+	try {
+		var u8Part = new Uint8Array([0x61, 0x62]);
+		var f2 = new File([u8Part, 'caf\u00e9'], 'bin.dat', { type: 'TEXT/HTML', lastModified: 1700000000000 });
+		var threwOnMissing = false;
+		try { new File(['x']); } catch (eArg) { threwOnMissing = true; }
+		var optsOk = (f2.name === 'bin.dat') &&
+			(f2.size === 7) &&
+			(f2.type === 'text/html') &&
+			(f2.lastModified === 1700000000000) &&
+			threwOnMissing;
+		check('file-ctor-opts', 'File normalizes type, handles Uint8Array + UTF-8 byte size, honors lastModified, validates args', optsOk);
+	} catch (ex) {
+		check('file-ctor-opts', 'File options test threw: ' + ex, false);
+	}
+
+	/* 3. FileList global and illegal direct construction */
+	try {
+		var flThrew = false;
+		if (typeof window.FileList === 'function') {
+			try { new FileList(); } catch (eFl) { flThrew = true; }
+		}
+		check('filelist-ctor', 'FileList global exists and rejects direct construction',
+			typeof window.FileList === 'function' && flThrew);
+	} catch (ex) {
+		check('filelist-ctor', 'FileList test threw: ' + ex, false);
+	}
+
+	/* 4. HTMLInputElement.prototype.files */
+	try {
+		var fileInput = document.getElementById('fileInput');
+		var textInput = document.getElementById('textInput');
+		var files = fileInput.files;
+		var iterCount = 0;
+		var hasIter = false;
+		if (files && typeof Symbol !== 'undefined' && Symbol.iterator &&
+			typeof files[Symbol.iterator] === 'function') {
+			hasIter = true;
+			var it = files[Symbol.iterator]();
+			var step = it.next();
+			while (!step.done) {
+				iterCount++;
+				step = it.next();
+			}
+		}
+		var inputOk = (files !== null && files !== undefined) &&
+			(typeof window.FileList === 'function') &&
+			(files instanceof FileList) &&
+			(files.length === 0) &&
+			(typeof files.item === 'function') &&
+			(files.item(0) === null) &&
+			(files.item(-1) === null) &&
+			(textInput.files === null) &&
+			(fileInput.multiple === true) &&
+			hasIter && (iterCount === 0);
+		check('input-files', '<input type="file">.files returns iterable FileList with length/item(), non-file input returns null', inputOk);
+	} catch (ex) {
+		check('input-files', 'input.files test threw: ' + ex, false);
+	}
+
+	/* 5 & 6. Async File.prototype.text(), arrayBuffer(), and slice() */
+	var pending = 0;
+	function oneDone() {
+		pending--;
+		if (pending <= 0) finish();
+	}
+
+	if (!mainFile) {
+		check('file-read', 'File.prototype.text() and arrayBuffer() skipped (no File)', false);
+		check('file-slice', 'File.prototype.slice() skipped (no File)', false);
+		finish();
+	} else {
+		pending = 2;
+		try {
+			var pText = mainFile.text();
+			var pBuf = mainFile.arrayBuffer();
+			var gotText = null, gotBuf = null, readCount = 0;
+			function checkReadDone() {
+				readCount++;
+				if (readCount === 2) {
+					check('file-read', 'File.prototype.text() and arrayBuffer() resolve with file contents',
+						gotText === 'hello' && bytesEq(gotBuf, [104, 101, 108, 108, 111]));
+					oneDone();
+				}
+			}
+			pText.then(function(t) { gotText = t; checkReadDone(); },
+				function() { checkReadDone(); });
+			pBuf.then(function(b) { gotBuf = b; checkReadDone(); },
+				function() { checkReadDone(); });
+		} catch (ex) {
+			check('file-read', 'File read threw: ' + ex, false);
+			oneDone();
+		}
+
+		try {
+			var sliced = mainFile.slice(1, 4, 'text/plain');
+			var sliceMetaOk = (sliced instanceof Blob) && !(sliced instanceof File) &&
+				(sliced.size === 3) && (sliced.type === 'text/plain');
+			var sText = null, sBuf = null, sliceCount = 0;
+			function checkSliceDone() {
+				sliceCount++;
+				if (sliceCount === 2) {
+					check('file-slice', 'File.prototype.slice() returns Blob with sliced text() and arrayBuffer()',
+						sliceMetaOk && sText === 'ell' && bytesEq(sBuf, [101, 108, 108]));
+					oneDone();
+				}
+			}
+			sliced.text().then(function(t) { sText = t; checkSliceDone(); },
+				function() { checkSliceDone(); });
+			sliced.arrayBuffer().then(function(b) { sBuf = b; checkSliceDone(); },
+				function() { checkSliceDone(); });
+		} catch (ex) {
+			check('file-slice', 'File.slice() threw: ' + ex, false);
+			oneDone();
+		}
+	}
+</script>
+</body>
+</html>

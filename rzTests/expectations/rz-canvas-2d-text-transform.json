@@ -1,0 +1,17 @@
+{
+  "file": "rz-canvas-2d-text-transform.htm",
+  "min_pass": 10,
+  "proof": {
+    "prefs": {
+      "canvas.2d.text-transform.enabled": false
+    },
+    "expect_fail": [
+      "canvas-text-measure",
+      "canvas-text-fill",
+      "canvas-text-stroke",
+      "canvas-transform-settransform",
+      "canvas-transform-imagedata",
+      "canvas-transform-toblob"
+    ]
+  }
+}

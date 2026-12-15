@@ -355,6 +355,34 @@ CSSParserImpl::ParseGridList(nsresult& aErrorCode, nsCSSValue& aValue,
         ok = PR_FALSE;
         break;
       }
+      /* RetroZilla: named grid line in a track list: [name].  Stored as a
+         "rz-line:<name>" string marker; the grid frame records the name at
+         the current line position and does not create a track for it. */
+      if (eCSSToken_Symbol == mToken.mType && '[' == mToken.mSymbol) {
+        if (! GetToken(aErrorCode, PR_TRUE)) {
+          ok = PR_FALSE;
+          break;
+        }
+        if (eCSSToken_Ident != mToken.mType) {
+          ok = PR_FALSE;
+          break;
+        }
+        nsAutoString lname(NS_LITERAL_STRING("rz-line:"));
+        lname.Append(mToken.mIdent);
+        if (! ExpectSymbol(aErrorCode, ']', PR_TRUE)) {
+          ok = PR_FALSE;
+          break;
+        }
+        nsCSSValue* lv = new nsCSSValue();
+        if (! lv) {
+          aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+          ok = PR_FALSE;
+          break;
+        }
+        lv->SetStringValue(lname, eCSSUnit_String);
+        items.AppendElement(lv);
+        continue;
+      }
       if (eCSSToken_Function == mToken.mType) {
         if (mToken.mIdent.LowerCaseEqualsLiteral("repeat")) {
           if (! ParseGridRepeat(aErrorCode, items)) {
@@ -371,8 +399,17 @@ CSSParserImpl::ParseGridList(nsresult& aErrorCode, nsCSSValue& aValue,
           continue;
         }
         if (! mToken.mIdent.LowerCaseEqualsLiteral("fit-content")) {
-          ok = PR_FALSE;
-          break;
+          PRBool isMathFn =
+            (mToken.mIdent.LowerCaseEqualsLiteral("calc") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("min") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("max") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("clamp")) &&
+            nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled",
+                                        PR_TRUE);
+          if (! isMathFn) {
+            ok = PR_FALSE;
+            break;
+          }
         }
       }
       UngetToken();
@@ -675,6 +712,32 @@ CSSParserImpl::ParseGridTemplate(nsresult& aErrorCode)
       inCols = PR_TRUE;
       continue;
     }
+    /* RetroZilla: named grid line [name] in a grid-template track list */
+    if (eCSSToken_Symbol == mToken.mType && '[' == mToken.mSymbol) {
+      if (! GetToken(aErrorCode, PR_TRUE)) {
+        ok = PR_FALSE;
+        break;
+      }
+      if (eCSSToken_Ident != mToken.mType) {
+        ok = PR_FALSE;
+        break;
+      }
+      nsAutoString lname(NS_LITERAL_STRING("rz-line:"));
+      lname.Append(mToken.mIdent);
+      if (! ExpectSymbol(aErrorCode, ']', PR_TRUE)) {
+        ok = PR_FALSE;
+        break;
+      }
+      nsCSSValue* lv = new nsCSSValue();
+      if (! lv) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        ok = PR_FALSE;
+        break;
+      }
+      lv->SetStringValue(lname, eCSSUnit_String);
+      (inCols ? &cols : &rows)->AppendElement(lv);
+      continue;
+    }
     if (eCSSToken_String == mToken.mType) {
       if (inCols) {
         /* area rows are only valid before the '/' */
@@ -841,4 +904,262 @@ CSSParserImpl::ParseGridAutoFlow(nsresult& aErrorCode, nsCSSProperty aPropID)
   AppendValue(aPropID, v);
   aErrorCode = NS_OK;
   return PR_TRUE;
+}
+
+/* RetroZilla: grid placement longhands (grid-column-start/end,
+   grid-row-start/end).  Parsed exactly like the grid-column/grid-row line
+   lists; gated by a pref so the feature can be disabled wholesale (used by
+   the negative-control proof runs). */
+PRBool
+CSSParserImpl::ParseGridLineLonghand(nsresult& aErrorCode, nsCSSProperty aPropID)
+{
+  if (!nsContentUtils::GetBoolPref("layout.css.grid-placement-longhands.enabled",
+                                   PR_TRUE)) {
+    return PR_FALSE;
+  }
+  return ParseGridLineList(aErrorCode, aPropID);
+}
+
+/* RetroZilla: object-position: [left|center|right|top|bottom|<length>|<percentage>]{1,2}.
+   Stored as an eCSSUnit_Array of 1-2 components (Enumerated keyword or
+   Percent/length value); a single value sets the horizontal component and
+   defaults the vertical to center.  Gated by a pref for proof runs. */
+PRBool
+CSSParserImpl::ParseObjectPosition(nsresult& aErrorCode, nsCSSProperty aPropID)
+{
+  if (!nsContentUtils::GetBoolPref("layout.css.object-position.enabled", PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if (! GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if (eCSSToken_Ident == mToken.mType) {
+    nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+    if (eCSSKeyword_inherit == kw || eCSSKeyword__moz_initial == kw ||
+        eCSSKeyword_initial == kw) {
+      if (! ExpectEndProperty(aErrorCode, PR_TRUE)) {
+        return PR_FALSE;
+      }
+      if (eCSSKeyword_initial == kw) {
+        kw = eCSSKeyword__moz_initial;
+      }
+      nsCSSValue v;
+      v.SetIntValue(kw, eCSSUnit_Enumerated);
+      AppendValue(aPropID, v);
+      aErrorCode = NS_OK;
+      return PR_TRUE;
+    }
+  }
+  UngetToken();
+
+  nsVoidArray items;
+  PRBool ok = PR_TRUE;
+  while (ok) {
+    if (items.Count() > 0 && ExpectEndProperty(aErrorCode, PR_TRUE)) {
+      break;
+    }
+    if (items.Count() >= 2) {
+      ok = PR_FALSE;
+      break;
+    }
+    if (! GetToken(aErrorCode, PR_TRUE)) {
+      ok = PR_FALSE;
+      break;
+    }
+    nsCSSValue* item = new nsCSSValue();
+    if (! item) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      ok = PR_FALSE;
+      break;
+    }
+    if (eCSSToken_Ident == mToken.mType) {
+      nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+      if (eCSSKeyword_left == kw || eCSSKeyword_center == kw ||
+          eCSSKeyword_right == kw || eCSSKeyword_top == kw ||
+          eCSSKeyword_bottom == kw) {
+        item->SetIntValue(kw, eCSSUnit_Enumerated);
+      } else {
+        delete item;
+        ok = PR_FALSE;
+        break;
+      }
+    } else {
+      UngetToken();
+      if (! ParseVariant(aErrorCode, *item, VARIANT_LP, nsnull)) {
+        delete item;
+        ok = PR_FALSE;
+        break;
+      }
+    }
+    items.AppendElement(item);
+  }
+  if (! ok || 0 == items.Count()) {
+    RZGridFreeItems(items);
+    return PR_FALSE;
+  }
+  /* reject two horizontal-only or two vertical-only keywords */
+  if (2 == items.Count()) {
+    nsCSSValue* a = NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+    nsCSSValue* b = NS_STATIC_CAST(nsCSSValue*, items.ElementAt(1));
+    if (eCSSUnit_Enumerated == a->GetUnit() && eCSSUnit_Enumerated == b->GetUnit()) {
+      PRInt32 ka = a->GetIntValue();
+      PRInt32 kb = b->GetIntValue();
+      PRBool aX = (eCSSKeyword_left == ka || eCSSKeyword_right == ka || eCSSKeyword_center == ka);
+      PRBool bX = (eCSSKeyword_left == kb || eCSSKeyword_right == kb || eCSSKeyword_center == kb);
+      PRBool aY = (eCSSKeyword_top == ka || eCSSKeyword_bottom == ka || eCSSKeyword_center == ka);
+      PRBool bY = (eCSSKeyword_top == kb || eCSSKeyword_bottom == kb || eCSSKeyword_center == kb);
+      if ((aX && bX && eCSSKeyword_center != ka && eCSSKeyword_center != kb) ||
+          (aY && bY && eCSSKeyword_center != ka && eCSSKeyword_center != kb)) {
+        RZGridFreeItems(items);
+        return PR_FALSE;
+      }
+    }
+  }
+  if (1 == items.Count()) {
+    /* single component: horizontal position, vertical defaults to center */
+    nsCSSValue::Array* arr = nsCSSValue::Array::Create(2);
+    if (! arr) {
+      RZGridFreeItems(items);
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    arr->Item(0) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+    arr->Item(1).SetIntValue(eCSSKeyword_center, eCSSUnit_Enumerated);
+    RZGridFreeItems(items);
+    nsCSSValue v;
+    v.SetArrayValue(arr, eCSSUnit_Array);
+    AppendValue(aPropID, v);
+  } else {
+    nsCSSValue::Array* arr = RZGridBuildArray(items);
+    if (! arr) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    nsCSSValue v;
+    v.SetArrayValue(arr, eCSSUnit_Array);
+    AppendValue(aPropID, v);
+  }
+  aErrorCode = NS_OK;
+  return PR_TRUE;
+}
+
+/* RetroZilla: clip-path.  Accepts the legacy url()/none/inherit keywords
+   (SVG) plus inset(<length>|<percentage>){1,4} for HTML elements (Tailwind
+   .sr-only).  inset() expands to 4 values in top/right/bottom/left order and
+   is stored as an eCSSUnit_Array; the inset form is pref-gated for proof
+   runs. */
+PRBool
+CSSParserImpl::ParseClipPath(nsresult& aErrorCode, nsCSSProperty aPropID)
+{
+  if (! GetToken(aErrorCode, PR_TRUE)) {
+    return PR_FALSE;
+  }
+  if (eCSSToken_Ident == mToken.mType) {
+    nsCSSKeyword kw = nsCSSKeywords::LookupKeyword(mToken.mIdent);
+    if (eCSSKeyword_none == kw || eCSSKeyword_inherit == kw ||
+        eCSSKeyword__moz_initial == kw || eCSSKeyword_initial == kw) {
+      if (! ExpectEndProperty(aErrorCode, PR_TRUE)) {
+        return PR_FALSE;
+      }
+      if (eCSSKeyword_initial == kw) {
+        kw = eCSSKeyword__moz_initial;
+      }
+      nsCSSValue v;
+      v.SetIntValue(kw, eCSSUnit_Enumerated);
+      AppendValue(aPropID, v);
+      aErrorCode = NS_OK;
+      return PR_TRUE;
+    }
+    UngetToken();
+  }
+  else if (eCSSToken_Function == mToken.mType &&
+           mToken.mIdent.LowerCaseEqualsLiteral("inset")) {
+    if (!nsContentUtils::GetBoolPref("layout.css.clip-path.enabled", PR_TRUE)) {
+      return PR_FALSE;
+    }
+    if (! ExpectSymbol(aErrorCode, '(', PR_TRUE)) {
+      return PR_FALSE;
+    }
+    nsVoidArray items;
+    PRBool ok = PR_TRUE;
+    while (ok) {
+      if (items.Count() > 0 && ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+        break;
+      }
+      if (items.Count() >= 4) {
+        ok = PR_FALSE;
+        break;
+      }
+      nsCSSValue* item = new nsCSSValue();
+      if (! item) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        ok = PR_FALSE;
+        break;
+      }
+      if (! ParseVariant(aErrorCode, *item, VARIANT_LP, nsnull)) {
+        delete item;
+        ok = PR_FALSE;
+        break;
+      }
+      items.AppendElement(item);
+    }
+    if (! ok || 0 == items.Count()) {
+      RZGridFreeItems(items);
+      return PR_FALSE;
+    }
+    /* expand 1-4 values to top right bottom left (like margin) */
+    PRInt32 n = items.Count();
+    nsCSSValue::Array* arr = nsCSSValue::Array::Create(4);
+    if (! arr) {
+      RZGridFreeItems(items);
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    if (1 == n) {
+      arr->Item(0) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+      arr->Item(1) = arr->Item(0);
+      arr->Item(2) = arr->Item(0);
+      arr->Item(3) = arr->Item(0);
+    }
+    else if (2 == n) {
+      arr->Item(0) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+      arr->Item(1) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(1));
+      arr->Item(2) = arr->Item(0);
+      arr->Item(3) = arr->Item(1);
+    }
+    else if (3 == n) {
+      arr->Item(0) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(0));
+      arr->Item(1) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(1));
+      arr->Item(2) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(2));
+      arr->Item(3) = arr->Item(1);
+    }
+    else {
+      PRInt32 k;
+      for (k = 0; k < 4; k++) {
+        arr->Item((PRUint16)k) = *NS_STATIC_CAST(nsCSSValue*, items.ElementAt(k));
+      }
+    }
+    RZGridFreeItems(items);
+    if (! ExpectEndProperty(aErrorCode, PR_TRUE)) {
+      arr->Release();
+      return PR_FALSE;
+    }
+    nsCSSValue v;
+    v.SetArrayValue(arr, eCSSUnit_Array);
+    AppendValue(aPropID, v);
+    aErrorCode = NS_OK;
+    return PR_TRUE;
+  }
+  else {
+    UngetToken();
+  }
+  /* legacy url(...) form (SVG clip-path) */
+  nsCSSValue value;
+  if (ParseVariant(aErrorCode, value, VARIANT_HUO, nsnull) &&
+      ExpectEndProperty(aErrorCode, PR_TRUE)) {
+    AppendValue(aPropID, value);
+    aErrorCode = NS_OK;
+    return PR_TRUE;
+  }
+  return PR_FALSE;
 }

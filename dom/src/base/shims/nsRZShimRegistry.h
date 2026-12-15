@@ -123,6 +123,17 @@ PRBool RZInstallInnerTextShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 /* RetroZilla (card 154): defined in dom/src/base/shims/nsRZDOMMiscShim.cpp */
 PRBool RZInstallDOMMiscShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZDOMMiscShim.cpp: the eager ChildNode /
+   ParentNode / ElementTraversal / insertAdjacent / outerHTML /
+   Node.contains / NodeList-iteration prototype patches
+   (RZInstallDOMTreeShim), gated by the retrozilla.dom.tree.enabled pref. */
+PRBool RZInstallDOMTreeShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZRAFShim.cpp: the eager
+   requestAnimationFrame / cancelAnimationFrame window globals
+   (RZInstallRAFShim), gated by the retrozilla.dom.raf.enabled pref. */
+PRBool RZInstallRAFShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 052): defined in content/html/content/src/nsGenericHTMLElement.cpp */
 PRBool RZInstallDOMShims(nsGlobalWindow* aWin, JSObject* aGlobal);
 
@@ -140,6 +151,42 @@ PRBool RZInstallObserversShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 PRBool RZInstallFetchShims(nsGlobalWindow* aWin, JSObject* aGlobal);
 
 PRBool RZInstallCSSShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZEventShim.cpp: the eager
+   addEventListener/removeEventListener/dispatchEvent options wrapper
+   (RZInstallEventShim) and the lazy event constructor / EventTarget
+   builtins (RZInstallEventBuiltins). */
+PRBool RZInstallEventShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+PRBool RZInstallEventBuiltins(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZMatchMediaShim.cpp: the lazy
+   window.matchMedia / MediaQueryList builtin (RZInstallMatchMediaShim),
+   gated by the retrozilla.dom.matchmedia.enabled pref. */
+PRBool RZInstallMatchMediaShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZMessageChannelShim.cpp: the lazy
+   window.postMessage / MessageChannel / MessagePort builtins
+   (RZInstallMessagingShim), gated by the retrozilla.dom.messaging.enabled
+   pref. */
+PRBool RZInstallMessagingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZEncodingShim.cpp: the lazy
+   window.TextEncoder / TextDecoder UTF-8 codecs over Uint8Array
+   (RZInstallEncodingShim), gated by the retrozilla.dom.encoding.enabled
+   pref. */
+PRBool RZInstallEncodingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZIntlShim.cpp: the lazy window.Intl
+   DateTimeFormat / NumberFormat / Collator builtins (RZInstallIntlShim),
+   gated by the retrozilla.dom.intl.enabled pref. */
+PRBool RZInstallIntlShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
+/* Defined in dom/src/base/shims/nsRZFileShim.cpp: the eager
+   HTMLInputElement.prototype.files getter/setter (RZInstallFileInputShim)
+   and lazy window.File / FileList builtins (RZInstallFileShim), gated by
+   the retrozilla.dom.file.enabled pref. */
+PRBool RZInstallFileInputShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+PRBool RZInstallFileShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
 /* RetroZilla (card 098): defined in content/base/src/nsRZDataset.cpp */
 nsresult RZDefineDatasetFactory(JSContext* aCx, JSObject* aGlobal);

@@ -1,0 +1,27 @@
+{
+  "file": "rz-css-grid-longhands-objpos.htm",
+  "min_pass": 18,
+  "proof": {
+    "prefs": {
+      "layout.css.grid-placement-longhands.enabled": false,
+      "layout.css.object-position.enabled": false,
+      "layout.css.clip-path.enabled": false,
+      "layout.css.unprefixed-cursors.enabled": false
+    },
+    "expect_fail": [
+      "grid-longhands",
+      "grid-longhands-span",
+      "grid-longhands-named",
+      "grid-longhands-parse",
+      "object-position-parse",
+      "object-position-keywords",
+      "clip-cursor-parse",
+      "clip-cursor-hit",
+      "clip-cursor-grab",
+      "clip-cursor-grabbing",
+      "clip-cursor-zoom-in",
+      "clip-cursor-zoom-out",
+      "clip-cursor-all"
+    ]
+  }
+}

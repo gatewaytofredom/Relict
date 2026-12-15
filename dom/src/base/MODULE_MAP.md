@@ -8,7 +8,14 @@ Strict VC6-safe C++98, 2-space indent. Every embedded JS string literal MUST be 
 - `shims/nsRZPerformanceShim.cpp`: `performance.now()` / timing shim (reference VC6 multi-chunk literal pattern: `kPerfShimPart1..5`).
 - `shims/nsRZWebSocketShim.cpp`: Native RFC 6455 `WebSocket` implementation.
 - `shims/nsRZWebComponentsShim.cpp`: Custom Elements & Shadow DOM shim.
-- `shims/nsRZDOMMiscShim.cpp` / `shims/nsRZInnerTextShim.cpp`: Modern DOM convenience helpers.
+- `shims/nsRZDOMMiscShim.cpp` / `shims/nsRZInnerTextShim.cpp`: Modern DOM convenience helpers (incl. the eager ChildNode/ParentNode/ElementTraversal, outerHTML, Node.contains and NodeList-iteration patches in the `rz-dom-tree-shim` descriptor).
+- `shims/nsRZRAFShim.cpp`: Eager `requestAnimationFrame` / `cancelAnimationFrame` window globals (bounded 16 ms timeout per pending frame, cancelled on cancel and on window unload).
+- `shims/nsRZMatchMediaShim.cpp`: Lazy `window.matchMedia` / `MediaQueryList` (matches, media, addListener/removeListener, addEventListener('change'), re-evaluated on window resize), mirroring the layout media query evaluator in `layout/style/nsCSSStyleSheet.cpp`.
+- `shims/nsRZMessageChannelShim.cpp`: Lazy `window.postMessage` (targetOrigin check + async MessageEvent) and `MessageChannel` / `MessagePort`.
+- `shims/nsRZEncodingShim.cpp`: Lazy `TextEncoder` / `TextDecoder` UTF-8 codecs over `Uint8Array`, gated by the `retrozilla.dom.encoding.enabled` pref.
+- `shims/nsRZIntlShim.cpp`: Lazy `Intl.DateTimeFormat` / `Intl.NumberFormat` / `Intl.Collator`, gated by the `retrozilla.dom.intl.enabled` pref.
+- `shims/nsRZFileShim.cpp`: Eager `HTMLInputElement.prototype.files` getter/setter plus lazy `File` (extending `Blob`) / `FileList`, gated by the `retrozilla.dom.file.enabled` pref.
+- `shims/nsRZEventShim.cpp`: Eager `addEventListener` options wrapper (`{capture, once, passive}`) plus lazy `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/`UIEvent`/`FocusEvent`/`InputEvent`/`MessageEvent`/`EventTarget` constructors.
 - `nsDOMURL.cpp`: `window.URL` and `URLSearchParams` (`nsDOMURL::InstallBuiltins`).
 - `nsDOMClassInfo.cpp` (~10.2K LOC): XPConnect DOM wrappers, `sClassInfoData[]`, `nsWindowSH::GlobalResolve`, `nsWindowSH::NewResolve`.
 - `nsGlobalWindow.cpp` (~8.6K LOC): Inner/outer window lifecycle (`SetNewDocument`, `FreeInnerObjects`, `SetDocShell`).

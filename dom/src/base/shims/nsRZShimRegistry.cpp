@@ -42,7 +42,6 @@
 #include "nsIScriptObjectPrincipal.h"
 #include "nsString.h"
 #include "nsDOMURL.h"
-#include "nsDOMEvent.h"
 #include "nsDOMClassInfo.h"
 
 /* RetroZilla (card 192): runtime-shared precompiled shim bytecode cache
@@ -68,13 +67,31 @@ static JSRuntime* sShimCacheRT = nsnull;
 static const char* const kRZConsoleShimGlobals[] = { "console", nsnull };
 static const char* const kRZPerformanceShimGlobals[] = { "performance", nsnull };
 static const char* const kRZURLShimGlobals[] = { "URL", "URLSearchParams", nsnull };
-static const char* const kRZEventShimGlobals[] = { "CustomEvent", nsnull };
+static const char* const kRZEventShimGlobals[] = {
+  "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "UIEvent",
+  "FocusEvent", "InputEvent", "MessageEvent", "EventTarget", nsnull
+};
 static const char* const kRZBlobShimGlobals[] = { "Blob", "FileReader", "AbortController", "AbortSignal", nsnull };
 static const char* const kRZFormDataShimGlobals[] = { "FormData", nsnull };
 static const char* const kRZFetchShimGlobals[] = { "fetch", "Headers", "Request", "Response", nsnull };
 static const char* const kRZMutationObserverShimGlobals[] = { "MutationObserver", nsnull };
 static const char* const kRZObserversShimGlobals[] = { "ResizeObserver", "IntersectionObserver", nsnull };
 static const char* const kRZCSSShimGlobals[] = { "CSS", nsnull };
+static const char* const kRZMatchMediaShimGlobals[] = {
+  "matchMedia", "MediaQueryList", nsnull
+};
+static const char* const kRZMessagingShimGlobals[] = {
+  "postMessage", "MessageChannel", "MessagePort", nsnull
+};
+static const char* const kRZEncodingShimGlobals[] = {
+  "TextEncoder", "TextDecoder", nsnull
+};
+static const char* const kRZIntlShimGlobals[] = {
+  "Intl", nsnull
+};
+static const char* const kRZFileShimGlobals[] = {
+  "File", "FileList", nsnull
+};
 
 static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-console-shim", kRZConsoleShimGlobals,
@@ -84,7 +101,7 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-url", kRZURLShimGlobals,
     NS_ARRAY_LENGTH(kRZURLShimGlobals) - 1, nsDOMURL::InstallBuiltins },
   { "rz-dom-event-builtins", kRZEventShimGlobals,
-    NS_ARRAY_LENGTH(kRZEventShimGlobals) - 1, nsDOMCustomEvent::InstallEventConstructors },
+    NS_ARRAY_LENGTH(kRZEventShimGlobals) - 1, RZInstallEventBuiltins },
   { "rz-dom-blob-shims", kRZBlobShimGlobals,
     NS_ARRAY_LENGTH(kRZBlobShimGlobals) - 1, RZInstallBlobShims },
   { "rz-dom-formdata-shim", kRZFormDataShimGlobals,
@@ -97,6 +114,16 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
     NS_ARRAY_LENGTH(kRZObserversShimGlobals) - 1, RZInstallObserversShim },
   { "rz-dom-css-shim", kRZCSSShimGlobals,
     NS_ARRAY_LENGTH(kRZCSSShimGlobals) - 1, RZInstallCSSShim },
+  { "rz-dom-matchmedia-shim", kRZMatchMediaShimGlobals,
+    NS_ARRAY_LENGTH(kRZMatchMediaShimGlobals) - 1, RZInstallMatchMediaShim },
+  { "rz-dom-messaging-shim", kRZMessagingShimGlobals,
+    NS_ARRAY_LENGTH(kRZMessagingShimGlobals) - 1, RZInstallMessagingShim },
+  { "rz-dom-encoding-shim", kRZEncodingShimGlobals,
+    NS_ARRAY_LENGTH(kRZEncodingShimGlobals) - 1, RZInstallEncodingShim },
+  { "rz-dom-intl-shim", kRZIntlShimGlobals,
+    NS_ARRAY_LENGTH(kRZIntlShimGlobals) - 1, RZInstallIntlShim },
+  { "rz-dom-file-shim", kRZFileShimGlobals,
+    NS_ARRAY_LENGTH(kRZFileShimGlobals) - 1, RZInstallFileShim },
   { nsnull, nsnull, 0, nsnull }
 };
 
@@ -282,7 +309,10 @@ RZResolveWindowShim(nsGlobalWindow *aWin, JSContext *aCx, JSObject *aGlobal,
    innerText, the DOM misc Element patches and WebSocket); every
    constructor-style shim (console, performance, URL, CustomEvent, Blob,
    FormData, fetch, MutationObserver, Resize/IntersectionObserver,
-   customElements) is resolved lazily on first global access. */
+   customElements) is resolved lazily on first global access.  The DOM
+   tree helpers (ChildNode/ParentNode/ElementTraversal, outerHTML,
+   Node.contains, NodeList iteration) and requestAnimationFrame are cheap
+   prototype/window patches, so they are installed eagerly too. */
 void
 RZInstallWindowShims(nsGlobalWindow *aWin)
 {
@@ -298,11 +328,18 @@ RZInstallWindowShims(nsGlobalWindow *aWin)
     }
   }
   RZInstallWebSocketShim(aWin, g);
+  /* The addEventListener options wrapper ({capture, once, passive}) is
+     installed eagerly: pages call addEventListener directly on fresh
+     windows without touching any constructor global first. */
+  RZInstallEventShim(aWin, g);
   /* RetroZilla (card 192): WebComponents stays eager: attachShadow /
      shadowRoot (incl. declarative shadow DOM at parse time) are prototype
      patches that must exist before any script or parser upgrade runs. */
   RZInstallWebComponentsShim(aWin, g);
   RZInstallInnerTextShim(aWin, g);
   RZInstallDOMMiscShim(aWin, g);
+  RZInstallDOMTreeShim(aWin, g);
+  RZInstallRAFShim(aWin, g);
+  RZInstallFileInputShim(aWin, g);
   RZInstallDOMShims(aWin, g);
 }

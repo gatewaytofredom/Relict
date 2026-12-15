@@ -492,6 +492,7 @@ nsComputedDOMStyle::GetDOMCSSRGBColor(nscolor aColor)
       red->SetNumber(NS_GET_R(aColor));
       green->SetNumber(NS_GET_G(aColor));
       blue->SetNumber(NS_GET_B(aColor));
+      rgbColor->SetAlpha(NS_GET_A(aColor));
 
       return rgbColor;
     }
@@ -664,6 +665,56 @@ nsComputedDOMStyle::GetColumnGap(nsIFrame *aFrame,
 
   return CallQueryInterface(val, aValue);
 }
+
+#ifdef MOZ_SVG
+nsresult
+nsComputedDOMStyle::GetStrokeDasharray(nsIFrame *aFrame,
+                                       nsIDOMCSSValue** aValue)
+{
+  const nsStyleSVG *svg = nsnull;
+  GetStyleData(eStyleStruct_SVG, (const nsStyleStruct*&)svg, aFrame);
+
+  if (!svg || !svg->mStrokeDasharray || svg->mStrokeDasharrayLength == 0) {
+    nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+    NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+    val->SetIdent(nsLayoutAtoms::none);
+    return CallQueryInterface(val, aValue);
+  }
+
+  nsDOMCSSValueList *valueList = GetROCSSValueList(PR_TRUE);
+  NS_ENSURE_TRUE(valueList, NS_ERROR_OUT_OF_MEMORY);
+
+  for (PRUint32 i = 0; i < svg->mStrokeDasharrayLength; ++i) {
+    nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+    if (!val) {
+      delete valueList;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    if (!valueList->AppendCSSValue(val)) {
+      delete valueList;
+      delete val;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    const nsStyleCoord& coord = svg->mStrokeDasharray[i];
+    switch (coord.GetUnit()) {
+      case eStyleUnit_Coord:
+        val->SetTwips(coord.GetCoordValue());
+        break;
+      case eStyleUnit_Percent:
+        val->SetPercent(coord.GetPercentValue());
+        break;
+      case eStyleUnit_Factor:
+        val->SetNumber(coord.GetFactorValue());
+        break;
+      default:
+        val->SetNumber(0);
+        break;
+    }
+  }
+
+  return CallQueryInterface(valueList, aValue);
+}
+#endif
 
 nsresult
 nsComputedDOMStyle::GetCounterIncrement(nsIFrame *aFrame,
@@ -2267,6 +2318,26 @@ nsComputedDOMStyle::GetTextOverflow(nsIFrame *aFrame,
 }
 
 nsresult
+nsComputedDOMStyle::GetWebkitLineClamp(nsIFrame *aFrame,
+                                       nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+
+  const nsStyleTextReset *text = nsnull;
+  GetStyleData(eStyleStruct_TextReset, (const nsStyleStruct*&)text, aFrame);
+
+  PRInt32 clamp = text ? text->mWebkitLineClamp : 0;
+  if (clamp > 0) {
+    val->SetNumber(clamp);
+  } else {
+    val->SetIdent(NS_LITERAL_CSTRING("none"));
+  }
+
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
 nsComputedDOMStyle::GetCursor(nsIFrame *aFrame,
                               nsIDOMCSSValue** aValue)
 {
@@ -2720,6 +2791,47 @@ nsComputedDOMStyle::GetFilter(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
   val->SetString(out);
   return CallQueryInterface(val, aValue);
 }
+
+extern void RZFormatBorderImageProperty(const nsStyleBorder* aBorder,
+                                        nsCSSProperty aProp,
+                                        nsAString& aOut);
+
+nsresult
+nsComputedDOMStyle::GetMixBlendMode(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleDisplay* displayData = nsnull;
+  GetStyleData(eStyleStruct_Display, (const nsStyleStruct*&)displayData, aFrame);
+  PRInt32 mode = displayData ? displayData->mMixBlendMode : NS_STYLE_MIX_BLEND_MODE_NORMAL;
+  val->SetIdent(nsCSSProps::ValueToKeyword(mode, nsCSSProps::kMixBlendModeKTable));
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetBorderImageProp(nsIFrame *aFrame, nsCSSProperty aProp,
+                                       nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleBorder* borderData = nsnull;
+  GetStyleData(eStyleStruct_Border, (const nsStyleStruct*&)borderData, aFrame);
+  nsAutoString out;
+  RZFormatBorderImageProperty(borderData, aProp, out);
+  val->SetString(out);
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult nsComputedDOMStyle::GetBorderImageSource(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_source, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageSlice(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_slice, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_width, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageOutset(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_outset, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageRepeat(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_repeat, aValue); }
 
 nsresult
 nsComputedDOMStyle::GetTransformOrigin(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
@@ -4048,7 +4160,7 @@ nsComputedDOMStyle::GetBorderRadiusFor(PRUint8 aSide, nsIFrame *aFrame,
   if (border) {
     nsStyleCoord coord;
     border->mBorderRadius.Get(aSide, coord);
-    
+
     switch (coord.GetUnit()) {
       case eStyleUnit_Coord:
         val->SetTwips(coord.GetCoordValue());
@@ -4333,11 +4445,15 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     // COMPUTED_STYLE_MAP_ENTRY(speak_punctuation,          SpeakPunctuation),
     // COMPUTED_STYLE_MAP_ENTRY(speech_rate,                SpeechRate),
     // COMPUTED_STYLE_MAP_ENTRY(stress,                     Stress),
+#ifdef MOZ_SVG
+    COMPUTED_STYLE_MAP_ENTRY(stroke_dasharray,              StrokeDasharray),
+#endif
     COMPUTED_STYLE_MAP_ENTRY(table_layout,                  TableLayout),
     COMPUTED_STYLE_MAP_ENTRY(text_align,                    TextAlign),
     COMPUTED_STYLE_MAP_ENTRY(text_decoration,               TextDecoration),
     COMPUTED_STYLE_MAP_ENTRY(text_indent,                   TextIndent),
     COMPUTED_STYLE_MAP_ENTRY(text_overflow,                 TextOverflow),
+    COMPUTED_STYLE_MAP_ENTRY(_webkit_line_clamp,            WebkitLineClamp),
     COMPUTED_STYLE_MAP_ENTRY(text_shadow,                   TextShadow),
     COMPUTED_STYLE_MAP_ENTRY(text_transform,                TextTransform),
     COMPUTED_STYLE_MAP_ENTRY(top,                           Top),
@@ -4404,7 +4520,13 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(user_input,                    UserInput),
     COMPUTED_STYLE_MAP_ENTRY(user_modify,                   UserModify),
     COMPUTED_STYLE_MAP_ENTRY(user_select,                   UserSelect),
-    COMPUTED_STYLE_MAP_ENTRY(_webkit_text_fill_color,       WebkitTextFillColor)
+    COMPUTED_STYLE_MAP_ENTRY(_webkit_text_fill_color,       WebkitTextFillColor),
+    COMPUTED_STYLE_MAP_ENTRY(mix_blend_mode,                MixBlendMode),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_source,           BorderImageSource),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_slice,            BorderImageSlice),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_width,            BorderImageWidth),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_outset,           BorderImageOutset),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_repeat,           BorderImageRepeat)
   };
 
   *aLength = NS_ARRAY_LENGTH(map);

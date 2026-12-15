@@ -100,6 +100,13 @@ SHIM_CPPSRCS = \
 	nsRZWebComponentsShim.cpp \
 	nsRZInnerTextShim.cpp \
 	nsRZDOMMiscShim.cpp \
+	nsRZEventShim.cpp \
+	nsRZRAFShim.cpp \
+	nsRZMatchMediaShim.cpp \
+	nsRZMessageChannelShim.cpp \
+	nsRZEncodingShim.cpp \
+	nsRZIntlShim.cpp \
+	nsRZFileShim.cpp \
 	$(NULL)
 
 CPPSRCS =			\
@@ -144,6 +151,7 @@ LOCAL_INCLUDES = \
 		-I$(srcdir)/../storage \
 		-I$(topsrcdir)/content/xbl/src \
 		-I$(topsrcdir)/content/events/src \
+		-I$(topsrcdir)/netwerk/protocol/blob/src \
 		$(NULL)
 
 DEFINES += -D_IMPL_NS_LAYOUT

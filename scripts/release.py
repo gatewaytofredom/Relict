@@ -250,8 +250,23 @@ def cmd_check(args):
 
 def scaffold_changelog_entry(version, changelog_path=CHANGELOG_FILE):
     today = datetime.date.today().isoformat()
+    entry = (
+        "\n## [%s] - %s\n\n"
+        "| Platform | Archive | Requirements | Verified On |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| **Windows 95 - XP (32-bit)** | `retrozilla-%s-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Pentium II XP SP3 |\n"
+        "| **Linux (64-bit)** | `retrozilla-%s-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |\n\n"
+        "Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).\n\n"
+        "### Changes\n"
+        "- TBD\n\n"
+        "<details>\n"
+        "<summary>Technical Details</summary>\n\n"
+        "- Win32 build passes `check_win95_imports.py` (Win95 OSR2 floor) and `check_no_sse.py` (zero SSE/SSE2).\n"
+        "- Checksums: `SHA256SUMS.txt`.\n\n"
+        "</details>\n"
+    ) % (version, today, version, version)
     if not os.path.isfile(changelog_path):
-        content = "# Changelog\n\n## [Unreleased]\n\n## [%s] - %s\n\n### Highlights\n- TBD\n" % (version, today)
+        content = "# Changelog\n\n## [Unreleased]\n" + entry
         with open(changelog_path, "w", encoding="utf-8") as fh:
             fh.write(content)
         return True
@@ -259,7 +274,6 @@ def scaffold_changelog_entry(version, changelog_path=CHANGELOG_FILE):
         return False
     with open(changelog_path, encoding="utf-8") as fh:
         text = fh.read()
-    entry = "\n## [%s] - %s\n\n### Highlights\n- TBD\n" % (version, today)
     m = re.search(r"(^##\s+\[Unreleased\][^\n]*\n)", text, re.MULTILINE)
     if m:
         pos = m.end()

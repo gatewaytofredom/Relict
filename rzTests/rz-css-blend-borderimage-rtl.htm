@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS mix-blend-mode, border-image, and RTL logical properties</title>
+<style>
+  body { margin: 0; font: 14px/1.2 sans-serif; }
+
+  /* 1. mix-blend-mode */
+  #blend-default { width: 40px; height: 40px; background: red; }
+  #blend-multiply { width: 40px; height: 40px; background: blue; mix-blend-mode: multiply; }
+  #blend-screen { width: 40px; height: 40px; background: green; mix-blend-mode: screen; }
+  #blend-overlay { width: 40px; height: 40px; background: yellow; mix-blend-mode: overlay; }
+  #blend-darken { width: 40px; height: 40px; background: cyan; mix-blend-mode: darken; }
+  #blend-lighten { width: 40px; height: 40px; background: magenta; mix-blend-mode: lighten; }
+  #blend-diff { width: 40px; height: 40px; background: orange; mix-blend-mode: difference; }
+  #blend-excl { width: 40px; height: 40px; background: purple; mix-blend-mode: exclusion; }
+  #blend-invalid { mix-blend-mode: multiply; mix-blend-mode: bogus-mode; }
+
+  /* 2. border-image */
+  #bi-default { width: 80px; height: 40px; border: 10px solid black; }
+  #bi-shorthand {
+    width: 80px; height: 40px; border: 10px solid transparent;
+    border-image: linear-gradient(red, blue) 30 fill / 12px / 4px round stretch;
+  }
+  #bi-longhands {
+    width: 80px; height: 40px; border: 8px solid transparent;
+    border-image-source: linear-gradient(to right, green, yellow);
+    border-image-slice: 20% 25%;
+    border-image-width: 10px 15px;
+    border-image-outset: 2px 3px;
+    border-image-repeat: repeat space;
+  }
+
+  /* 3. RTL logical properties */
+  .rtl-box {
+    position: relative;
+    width: 200px;
+    height: 100px;
+  }
+  #rtl-margin { margin-inline-start: 18px; margin-inline-end: 6px; }
+  #rtl-margin-sh { margin-inline: 14px 22px; }
+  #rtl-padding { padding-inline-start: 15px; padding-inline-end: 5px; }
+  #rtl-padding-sh { padding-inline: 12px 24px; }
+  #rtl-inset { position: absolute; inset-inline-start: 11px; inset-inline-end: 19px; }
+  #rtl-border { border-inline-start: 4px solid red; border-inline-end: 2px dashed blue; }
+
+  #ltr-margin { margin-inline-start: 18px; margin-inline-end: 6px; }
+  #ltr-padding { padding-inline-start: 15px; padding-inline-end: 5px; }
+  #ltr-inset { position: absolute; inset-inline-start: 11px; inset-inline-end: 19px; }
+  #ltr-border { border-inline-start: 4px solid red; border-inline-end: 2px dashed blue; }
+</style>
+</head>
+<body>
+<div id="blend-default"></div>
+<div id="blend-multiply"></div>
+<div id="blend-screen"></div>
+<div id="blend-overlay"></div>
+<div id="blend-darken"></div>
+<div id="blend-lighten"></div>
+<div id="blend-diff"></div>
+<div id="blend-excl"></div>
+<div id="blend-invalid"></div>
+
+<div id="bi-default"></div>
+<div id="bi-shorthand"></div>
+<div id="bi-longhands"></div>
+
+<div dir="rtl" class="rtl-box">
+  <div id="rtl-margin"></div>
+  <div id="rtl-margin-sh"></div>
+  <div id="rtl-padding"></div>
+  <div id="rtl-padding-sh"></div>
+  <div id="rtl-inset"></div>
+  <div id="rtl-border"></div>
+</div>
+
+<div dir="ltr" class="rtl-box">
+  <div id="ltr-margin"></div>
+  <div id="ltr-padding"></div>
+  <div id="ltr-inset"></div>
+  <div id="ltr-border"></div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function check(id, cond, msg) {
+    out.push((cond ? "PASS [" : "FAIL [") + id + "]: " + msg);
+  }
+  function cs(elId) {
+    return getComputedStyle(document.getElementById(elId), null);
+  }
+
+  /* 1. mix-blend-mode */
+  check("mix-blend-mode-default",
+        cs("blend-default").getPropertyValue("mix-blend-mode") === "normal",
+        "default mix-blend-mode is normal (" + cs("blend-default").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode",
+        cs("blend-multiply").getPropertyValue("mix-blend-mode") === "multiply",
+        "mix-blend-mode: multiply computes (" + cs("blend-multiply").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-screen",
+        cs("blend-screen").getPropertyValue("mix-blend-mode") === "screen",
+        "mix-blend-mode: screen computes (" + cs("blend-screen").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-overlay",
+        cs("blend-overlay").getPropertyValue("mix-blend-mode") === "overlay",
+        "mix-blend-mode: overlay computes (" + cs("blend-overlay").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-darken",
+        cs("blend-darken").getPropertyValue("mix-blend-mode") === "darken",
+        "mix-blend-mode: darken computes (" + cs("blend-darken").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-lighten",
+        cs("blend-lighten").getPropertyValue("mix-blend-mode") === "lighten",
+        "mix-blend-mode: lighten computes (" + cs("blend-lighten").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-difference",
+        cs("blend-diff").getPropertyValue("mix-blend-mode") === "difference",
+        "mix-blend-mode: difference computes (" + cs("blend-diff").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-exclusion",
+        cs("blend-excl").getPropertyValue("mix-blend-mode") === "exclusion",
+        "mix-blend-mode: exclusion computes (" + cs("blend-excl").getPropertyValue("mix-blend-mode") + ")");
+  check("mix-blend-mode-invalid",
+        cs("blend-invalid").getPropertyValue("mix-blend-mode") === "multiply",
+        "invalid mix-blend-mode ignored (" + cs("blend-invalid").getPropertyValue("mix-blend-mode") + ")");
+
+  /* 2. border-image */
+  check("border-image-default",
+        cs("bi-default").getPropertyValue("border-image-source") === "none",
+        "default border-image-source is none (" + cs("bi-default").getPropertyValue("border-image-source") + ")");
+  var biSh = cs("bi-shorthand");
+  check("border-image",
+        biSh.getPropertyValue("border-image-source").indexOf("linear-gradient") === 0 &&
+        biSh.getPropertyValue("border-image-slice").indexOf("30") === 0 &&
+        biSh.getPropertyValue("border-image-slice").indexOf("fill") !== -1 &&
+        biSh.getPropertyValue("border-image-width").indexOf("12px") === 0 &&
+        biSh.getPropertyValue("border-image-outset").indexOf("4px") === 0 &&
+        biSh.getPropertyValue("border-image-repeat") === "round stretch",
+        "border-image shorthand computes (" +
+        biSh.getPropertyValue("border-image-source") + " | " +
+        biSh.getPropertyValue("border-image-slice") + " | " +
+        biSh.getPropertyValue("border-image-width") + " | " +
+        biSh.getPropertyValue("border-image-outset") + " | " +
+        biSh.getPropertyValue("border-image-repeat") + ")");
+  var biLh = cs("bi-longhands");
+  check("border-image-longhands",
+        biLh.getPropertyValue("border-image-source").indexOf("linear-gradient") === 0 &&
+        biLh.getPropertyValue("border-image-slice") === "20% 25% 20% 25%" &&
+        biLh.getPropertyValue("border-image-width") === "10px 15px 10px 15px" &&
+        biLh.getPropertyValue("border-image-outset") === "2px 3px 2px 3px" &&
+        biLh.getPropertyValue("border-image-repeat") === "repeat space",
+        "border-image longhands compute (" +
+        biLh.getPropertyValue("border-image-slice") + " | " +
+        biLh.getPropertyValue("border-image-width") + " | " +
+        biLh.getPropertyValue("border-image-outset") + " | " +
+        biLh.getPropertyValue("border-image-repeat") + ")");
+
+  /* 3. RTL logical properties */
+  var rm = cs("rtl-margin");
+  var rmsh = cs("rtl-margin-sh");
+  var rp = cs("rtl-padding");
+  var rpsh = cs("rtl-padding-sh");
+  var ri = cs("rtl-inset");
+  var rb = cs("rtl-border");
+
+  check("logical-rtl",
+        rm.marginRight === "18px" && rm.marginLeft === "6px" &&
+        rp.paddingRight === "15px" && rp.paddingLeft === "5px",
+        "RTL margin/padding-inline-start map to physical right (marginR=" +
+        rm.marginRight + ", marginL=" + rm.marginLeft + ", padR=" +
+        rp.paddingRight + ", padL=" + rp.paddingLeft + ")");
+  check("logical-rtl-shorthands",
+        rmsh.marginRight === "14px" && rmsh.marginLeft === "22px" &&
+        rpsh.paddingRight === "12px" && rpsh.paddingLeft === "24px",
+        "RTL margin-inline/padding-inline shorthands map to right/left (mR=" +
+        rmsh.marginRight + ", mL=" + rmsh.marginLeft + ", pR=" +
+        rpsh.paddingRight + ", pL=" + rpsh.paddingLeft + ")");
+  check("logical-rtl-inset",
+        ri.right === "11px" && ri.left === "19px",
+        "RTL inset-inline-start/end map to right/left (right=" + ri.right + ", left=" + ri.left + ")");
+  check("logical-rtl-border",
+        rb.borderRightWidth === "4px" && rb.borderRightStyle === "solid" &&
+        rb.borderLeftWidth === "2px" && rb.borderLeftStyle === "dashed",
+        "RTL border-inline-start/end map to right/left (r=" +
+        rb.borderRightWidth + " " + rb.borderRightStyle + ", l=" +
+        rb.borderLeftWidth + " " + rb.borderLeftStyle + ")");
+
+  /* Verify LTR still maps start->left, end->right */
+  var lm = cs("ltr-margin");
+  var lp = cs("ltr-padding");
+  var li = cs("ltr-inset");
+  var lb = cs("ltr-border");
+  check("logical-ltr-baseline",
+        lm.marginLeft === "18px" && lm.marginRight === "6px" &&
+        lp.paddingLeft === "15px" && lp.paddingRight === "5px" &&
+        li.left === "11px" && li.right === "19px" &&
+        lb.borderLeftWidth === "4px" && lb.borderRightWidth === "2px",
+        "LTR logical properties map start->left, end->right");
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

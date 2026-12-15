@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla modern DOM events: eager addEventListener options, event constructors, EventTarget</title>
+</head>
+<body>
+<h1>RetroZilla modern DOM events test</h1>
+<h2 id="ael-options">addEventListener options on a fresh page</h2>
+<h2 id="event-ctors">Event constructors and EventTarget</h2>
+<div id="results">running...</div>
+<script type="text/javascript">
+	var failures = 0;
+	function check(id, name, cond) {
+		var div = document.getElementById('results');
+		var line = document.createElement('div');
+		line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+		div.appendChild(line);
+		if (!cond) failures++;
+	}
+	function section(id, name, fn) {
+		try {
+			fn();
+		} catch (ex) {
+			check(id, name + ' (exception: ' + ex + ')', false);
+		}
+	}
+	/* This page never references CustomEvent (or any event constructor)
+	   before the addEventListener options checks below, so they prove the
+	   options wrapper is installed eagerly on a fresh page. */
+	section('ael-options-fresh', 'options wrapper installed without touching CustomEvent', function() {
+		check('ael-options-fresh', 'event constructors not yet resolved', window.__rzEventsInstalled !== true);
+	});
+	section('ael-options-once', 'window addEventListener {once:true} fires exactly once', function() {
+		var n = 0;
+		window.addEventListener('rz-once', function() { n++; }, { once: true });
+		var e = document.createEvent('Events');
+		e.initEvent('rz-once', false, false);
+		window.dispatchEvent(e);
+		window.dispatchEvent(e);
+		check('ael-options-once', 'once listener fired exactly once', n === 1);
+	});
+	section('ael-options-passive', 'document addEventListener {passive:true} ignores preventDefault', function() {
+		var got = null;
+		document.addEventListener('rz-passive', function(ev) {
+			got = ev.type;
+			ev.preventDefault();
+		}, { passive: true, capture: true });
+		var e = document.createEvent('Events');
+		e.initEvent('rz-passive', false, true);
+		/* dispatchEvent returns false when a cancelable event was really
+		   prevented; a passive listener's preventDefault must not count. */
+		var r = document.dispatchEvent(e);
+		check('ael-options-passive', 'passive listener fired and preventDefault was ignored',
+			got === 'rz-passive' && r === true);
+	});
+	section('ael-options-capture', 'addEventListener {capture:true} options object works', function() {
+		var n = 0;
+		window.addEventListener('rz-cap', function() { n++; }, { capture: true });
+		var e = document.createEvent('Events');
+		e.initEvent('rz-cap', false, false);
+		window.dispatchEvent(e);
+		check('ael-options-capture', 'capture options object accepted', n === 1);
+	});
+	section('ael-options-remove', 'removeEventListener with options object removes listener', function() {
+		var n = 0;
+		function fn() { n++; }
+		window.addEventListener('rz-rem', fn);
+		/* {once:true} must not coerce to capture; capture stays false */
+		window.removeEventListener('rz-rem', fn, { once: true });
+		var e = document.createEvent('Events');
+		e.initEvent('rz-rem', false, false);
+		window.dispatchEvent(e);
+		check('ael-options-remove', 'listener removed via options object', n === 0);
+	});
+	section('ael-options-bool', 'legacy boolean capture argument still works', function() {
+		var n = 0;
+		window.addEventListener('rz-bool', function() { n++; }, true);
+		var e = document.createEvent('Events');
+		e.initEvent('rz-bool', false, false);
+		window.dispatchEvent(e);
+		check('ael-options-bool', 'boolean capture still accepted', n === 1);
+	});
+
+	section('event-ctor', 'new Event() with options', function() {
+		var e = new Event('rz-ev', { bubbles: true, cancelable: true });
+		check('event-ctor', 'new Event() type/bubbles/cancelable',
+			e.type === 'rz-ev' && e.bubbles === true && e.cancelable === true);
+	});
+	section('customevent-ctor', 'new CustomEvent() carries detail', function() {
+		var e = new CustomEvent('rz-ce', { detail: 42, bubbles: true });
+		check('customevent-ctor', 'new CustomEvent() type/detail',
+			e.type === 'rz-ce' && e.detail === 42);
+	});
+	section('mouseevent-ctor', 'new MouseEvent() with init fields', function() {
+		var e = new MouseEvent('click', { bubbles: true, clientX: 7, clientY: 9, button: 1 });
+		check('mouseevent-ctor', 'new MouseEvent() type/clientX/clientY',
+			e.type === 'click' && e.clientX === 7 && e.clientY === 9 && e.button === 1);
+	});
+	section('keyboardevent-ctor', 'new KeyboardEvent() with keyCode', function() {
+		var e = new KeyboardEvent('keydown', { keyCode: 13, ctrlKey: true });
+		check('keyboardevent-ctor', 'new KeyboardEvent() type/keyCode/ctrlKey',
+			e.type === 'keydown' && e.keyCode === 13 && e.ctrlKey === true);
+	});
+	section('uievent-ctor', 'new UIEvent()', function() {
+		var e = new UIEvent('load', { bubbles: true });
+		check('uievent-ctor', 'new UIEvent() type/bubbles',
+			e.type === 'load' && e.bubbles === true);
+	});
+	section('focusevent-ctor', 'new FocusEvent()', function() {
+		var e = new FocusEvent('focus');
+		check('focusevent-ctor', 'new FocusEvent() type', e.type === 'focus');
+	});
+	section('inputevent-ctor', 'new InputEvent() carries data', function() {
+		var e = new InputEvent('input', { data: 'a', bubbles: true });
+		check('inputevent-ctor', 'new InputEvent() type/data',
+			e.type === 'input' && e.data === 'a');
+	});
+	section('messageevent-ctor', 'new MessageEvent() carries data', function() {
+		var e = new MessageEvent('message', { data: 'hi' });
+		check('messageevent-ctor', 'new MessageEvent() type/data',
+			e.type === 'message' && e.data === 'hi');
+	});
+	section('eventtarget-ctor', 'new EventTarget() is constructible', function() {
+		var t = new EventTarget();
+		check('eventtarget-ctor', 'EventTarget instance has addEventListener/dispatchEvent',
+			typeof t.addEventListener === 'function' && typeof t.dispatchEvent === 'function');
+	});
+	section('eventtarget-dispatch', 'EventTarget dispatchEvent reaches listeners', function() {
+		var t = new EventTarget();
+		var got = null;
+		t.addEventListener('rz-et', function(ev) { got = ev.type; });
+		t.dispatchEvent(new Event('rz-et'));
+		check('eventtarget-dispatch', 'listener received event type', got === 'rz-et');
+	});
+	section('eventtarget-once', 'EventTarget {once:true} fires exactly once', function() {
+		var t = new EventTarget();
+		var n = 0;
+		t.addEventListener('rz-et2', function() { n++; }, { once: true });
+		t.dispatchEvent(new Event('rz-et2'));
+		t.dispatchEvent(new Event('rz-et2'));
+		check('eventtarget-once', 'once listener fired exactly once', n === 1);
+	});
+	section('eventtarget-remove', 'EventTarget removeEventListener works', function() {
+		var t = new EventTarget();
+		var n = 0;
+		function fn() { n++; }
+		t.addEventListener('rz-et3', fn);
+		t.removeEventListener('rz-et3', fn);
+		t.dispatchEvent(new Event('rz-et3'));
+		check('eventtarget-remove', 'removed listener not called', n === 0);
+	});
+	section('dispatch-clean', 'new Event() dispatches cleanly on window', function() {
+		var got = null;
+		window.addEventListener('rz-disp', function(ev) { got = ev.type; });
+		window.dispatchEvent(new Event('rz-disp'));
+		check('dispatch-clean', 'dispatched constructor-built event received', got === 'rz-disp');
+	});
+	var summary = document.createElement('div');
+	summary.appendChild(document.createTextNode(failures == 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+	document.getElementById('results').appendChild(summary);
+</script>
+</body>
+</html>

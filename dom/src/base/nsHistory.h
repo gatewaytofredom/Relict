@@ -43,8 +43,11 @@
 #include "nscore.h"
 #include "nsIScriptContext.h"
 #include "nsISHistory.h"
+#include "jsapi.h"
 
 class nsIDocShell;
+class nsISHEntry;
+class nsIURI;
 
 // Script "History" object
 class nsHistory : public nsIDOMHistory,
@@ -68,6 +71,18 @@ public:
 protected:
   nsresult GetSessionHistoryFromDocShell(nsIDocShell * aDocShell,
                                          nsISHistory ** aReturn);
+
+  // HTML5 session history helpers
+  nsresult GetScriptContext(nsIScriptContext **aScx);
+  nsresult ParseStateArgs(jsval *aDataVal, nsAString &aUrl);
+  nsresult GetCurrentSHEntry(nsISHEntry **aEntry);
+  nsresult ResolveStateURL(const nsAString &aUrl, nsIURI **aOut);
+  nsresult SetStateForEntry(nsISHEntry *aEntry, jsval aVal);
+  nsresult GetStateForEntry(nsISHEntry *aEntry, jsval *aVal);
+  nsresult SetStateExpando(jsval aVal);
+  nsresult FirePopStateForIndex(PRInt32 aIndex);
+  nsresult TraversePushStateEntry(PRInt32 aIndex);
+  static PRBool PushStateEnabled();
 
   nsIDocShell* mDocShell;
 };

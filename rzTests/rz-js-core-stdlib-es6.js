@@ -86,7 +86,7 @@ eq("ab".padStart(1), "ab", "padStart no-op");
 /* --- String.prototype.at --- */
 eq("hello".at(1), "e", "string at(1)");
 eq("hello".at(-2), "l", "string at(-2)");
-eq("hello".at(99), "", "string at out of bounds");
+eq("hello".at(99), undefined, "string at out of bounds");
 
 /* --- String.prototype.replaceAll --- */
 eq("a-b-c".replaceAll("-", "+"), "a+b+c", "replaceAll basic");

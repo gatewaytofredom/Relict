@@ -76,6 +76,8 @@
 #include "jssymbol.h"
 #include "jsmap.h"
 #include "jspromise.h"
+#include "jstypedarray.h"
+#include "jsproxy.h"
 #include "jsscan.h"
 #include "jsscope.h"
 #include "jsscript.h"
@@ -605,6 +607,9 @@ JS_TypeOfValue(JSContext *cx, jsval v)
         obj = JSVAL_TO_OBJECT(v);
         if (obj) {
             ops = obj->map->ops;
+            /* RetroZilla: typeof a proxy depends on its target's callability. */
+            if (js_IsProxyObject(cx, obj))
+                return js_ProxyTypeOf(cx, obj);
 #if JS_HAS_XML_SUPPORT
             if (ops == &js_XMLObjectOps.base) {
                 type = JSTYPE_XML;
@@ -1298,8 +1303,11 @@ JS_InitStandardClasses(JSContext *cx, JSObject *obj)
            js_InitDateClass(cx, obj) &&
            js_InitJSONClass(cx, obj);
     /* RetroZilla (cards 042/043/089): init Symbol/@@iterator, Map/Set, Promise */
+    /* RetroZilla: also init ArrayBuffer/DataView/TypedArray natives */
     return js_InitSymbolClass(cx, obj) && js_InitMapSetClass(cx, obj) &&
-           js_InitPromiseClass(cx, obj) && okstd; }
+           js_InitPromiseClass(cx, obj) &&
+           js_InitTypedArrayClass(cx, obj) &&
+           js_InitProxyClass(cx, obj) && okstd; }
 }
 
 #define ATOM_OFFSET(name)       offsetof(JSAtomState,name##Atom)
@@ -1493,7 +1501,8 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
         }
         if (cstr && (strcmp(cstr, "JSON") == 0 || strcmp(cstr, "Symbol") == 0 ||
                      strcmp(cstr, "Map") == 0 || strcmp(cstr, "Set") == 0 ||
-                     strcmp(cstr, "WeakMap") == 0 || strcmp(cstr, "WeakSet") == 0)) {
+                     strcmp(cstr, "WeakMap") == 0 || strcmp(cstr, "WeakSet") == 0 ||
+                     strcmp(cstr, "Proxy") == 0 || strcmp(cstr, "Reflect") == 0)) {
             /* Skip if the class is already defined (e.g. xpcshell eagerly ran
                JS_InitStandardClasses); re-initializing an existing class
                corrupts it. */
@@ -1509,10 +1518,37 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
             } else if (strcmp(cstr, "Symbol") == 0) {
                 if (!js_InitSymbolClass(cx, obj))
                     return JS_FALSE;
+            } else if (strcmp(cstr, "Proxy") == 0 || strcmp(cstr, "Reflect") == 0) {
+                if (!js_InitProxyClass(cx, obj))
+                    return JS_FALSE;
             } else {
                 if (!js_InitMapSetClass(cx, obj))
                     return JS_FALSE;
             }
+            *resolved = JS_TRUE;
+            return JS_TRUE;
+        }
+        if (cstr && (strcmp(cstr, "ArrayBuffer") == 0 ||
+                     strcmp(cstr, "DataView") == 0 ||
+                     strcmp(cstr, "Int8Array") == 0 ||
+                     strcmp(cstr, "Uint8Array") == 0 ||
+                     strcmp(cstr, "Uint8ClampedArray") == 0 ||
+                     strcmp(cstr, "Int16Array") == 0 ||
+                     strcmp(cstr, "Uint16Array") == 0 ||
+                     strcmp(cstr, "Int32Array") == 0 ||
+                     strcmp(cstr, "Uint32Array") == 0 ||
+                     strcmp(cstr, "Float32Array") == 0 ||
+                     strcmp(cstr, "Float64Array") == 0)) {
+            /* Skip if already defined (e.g. xpcshell eagerly ran
+               JS_InitStandardClasses); re-initializing corrupts classes. */
+            jsval existing;
+            if (JS_GetProperty(cx, obj, cstr, &existing) &&
+                !JSVAL_IS_VOID(existing) && !JSVAL_IS_NULL(existing)) {
+                *resolved = JS_TRUE;
+                return JS_TRUE;
+            }
+            if (!js_InitTypedArrayClass(cx, obj))
+                return JS_FALSE;
             *resolved = JS_TRUE;
             return JS_TRUE;
         }
@@ -2413,6 +2449,12 @@ JS_GetPrototype(JSContext *cx, JSObject *obj)
     JSObject *proto;
 
     CHECK_REQUEST(cx);
+    /* RetroZilla: proxies consult the getPrototypeOf trap. */
+    if (js_IsProxyObject(cx, obj)) {
+        if (!js_ProxyGetPrototypeOf(cx, obj, &proto))
+            return NULL;
+        return proto;
+    }
     proto = JSVAL_TO_OBJECT(GC_AWARE_GET_SLOT(cx, obj, JSSLOT_PROTO));
 
     /* Beware ref to dead object (we may be called from obj's finalizer). */

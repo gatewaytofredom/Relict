@@ -64,8 +64,24 @@
 #include "nsIJSNativeInitializer.h"
 #include "nsPIDOMWindow.h"
 #include "nsIDOMLSProgressEvent.h"
+#include "nsITimer.h"
+#include "nsIVariant.h"
 
 class nsILoadGroup;
+
+/* Minimal XMLHttpRequest Level 2 upload event target (RetroZilla). */
+class nsXMLHttpRequestUpload : public nsIDOMEventTarget
+{
+public:
+  nsXMLHttpRequestUpload();
+  virtual ~nsXMLHttpRequestUpload();
+
+  NS_DECL_ISUPPORTS
+  NS_DECL_NSIDOMEVENTTARGET
+
+protected:
+  nsCOMArray<nsIDOMEventListener> mListeners[8]; /* indexed by event type */
+};
 
 class nsXMLHttpRequest : public nsIXMLHttpRequest,
                          public nsIJSXMLHttpRequest,
@@ -77,6 +93,7 @@ class nsXMLHttpRequest : public nsIXMLHttpRequest,
                          public nsIInterfaceRequestor,
                          public nsIDOMGCParticipant,
                          public nsSupportsWeakReference,
+                         public nsITimerCallback,
                          public nsIJSNativeInitializer_MOZILLA_1_8_BRANCH
 {
 public:
@@ -119,6 +136,9 @@ public:
   // nsIInterfaceRequestor
   NS_DECL_NSIINTERFACEREQUESTOR
 
+  // nsITimerCallback (XHR2 timeout)
+  NS_DECL_NSITIMERCALLBACK
+
   // nsIJSNativeInitializer
   NS_IMETHOD Initialize(nsISupports* aOwner, JSContext* cx, JSObject* obj,
                        PRUint32 argc, jsval* argv);
@@ -156,6 +176,21 @@ protected:
   nsresult GetLoadGroup(nsILoadGroup **aLoadGroup);
   nsIURI *GetBaseURI();
   nsresult CreateEvent(nsEvent* event, nsIDOMEvent** domevent);
+
+  /* RetroZilla (CORS / XHR Level 2) helpers */
+  nsresult SendInternal(nsIVariant* aBody);
+  PRBool IsCrossOriginURI(nsIURI* aURI);
+  nsresult GetRequestOrigin(nsACString& aOrigin);
+  nsresult CheckCORSResponse(nsIChannel* aChannel, PRBool aIsPreflight,
+                             PRBool* aPassed);
+  nsresult GetCORSResponseHeader(nsIChannel* aChannel, const nsACString& aHeader,
+                                 nsACString& aValue);
+  PRBool NeedsCORSPreflight(const nsACString& aMethod);
+  nsresult DoCORSPreflight(nsIVariant* aBody);
+  void StartTimeoutTimer();
+  void CancelTimeoutTimer();
+  void FireTimeoutEvent();
+  nsresult GetResponseValue(nsIVariant** aResult);
   void NotifyEventListeners(nsIDOMEventListener* aHandler,
                             const nsCOMArray<nsIDOMEventListener>* aListeners,
                             nsIDOMEvent* aEvent);
@@ -190,6 +225,11 @@ protected:
   nsMarkedJSFunctionHolder<nsIDOMEventListener> mOnLoadListener;
   nsMarkedJSFunctionHolder<nsIDOMEventListener> mOnErrorListener;
   nsMarkedJSFunctionHolder<nsIDOMEventListener> mOnProgressListener;
+  nsMarkedJSFunctionHolder<nsIDOMEventListener> mOnTimeoutListener;
+  nsMarkedJSFunctionHolder<nsIDOMEventListener> mOnAbortListener;
+
+  nsTArray<ListenerHolder*> mTimeoutEventListeners;
+  nsTArray<ListenerHolder*> mAbortEventListeners;
 
   nsMarkedJSFunctionHolder<nsIOnReadyStateChangeHandler> mOnReadystatechangeListener;
 
@@ -228,6 +268,23 @@ protected:
   PRUint32 mState;
 
   PRPackedBool mDenyResponseDataAccess;
+
+  /* RetroZilla (CORS / XHR Level 2) state */
+  nsCString mResponseType;              /* "", text, json, blob, ... */
+  PRUint32 mTimeout;                    /* ms, 0 = none */
+  PRPackedBool mWithCredentials;
+  PRPackedBool mCrossOrigin;            /* CORS applies to this request */
+  PRPackedBool mCORSPreflight;          /* preflight OPTIONS in flight */
+  PRPackedBool mCORSDenied;             /* response failed the CORS check */
+  PRPackedBool mTimedOut;
+  PRPackedBool mRequestFailed;
+  nsCString mExposedHeaders;            /* lowercased ACEH list, comma-sep */
+  nsCString mPreflightMethod;
+  nsCString mPreflightHeaders;          /* ACRH value, comma-sep lowercased */
+  nsCOMPtr<nsIVariant> mPendingBody;
+  nsCOMPtr<nsIChannel> mPreflightChannel;
+  nsCOMPtr<nsITimer> mTimeoutTimer;
+  nsCOMPtr<nsXMLHttpRequestUpload> mUpload;
 };
 
 

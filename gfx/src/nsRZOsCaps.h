@@ -83,6 +83,10 @@ typedef struct RZOsProcTable {
 } RZOsProcTable;
 
 NS_GFX_(const RZOsProcTable*) RZ_GetOsProcTable(void);
+
+/* Records and queries whether Win32 confinement has applied SetDllDirectoryA(""). */
+NS_GFX_(void)   RZ_SetWin32DllDirHardened(PRBool aHardened);
+NS_GFX_(PRBool) RZ_IsWin32DllDirHardened(void);
 #endif /* XP_WIN */
 
 /* Returns the cached host OS capability profile (initialized once). */

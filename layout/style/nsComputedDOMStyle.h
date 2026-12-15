@@ -273,6 +273,7 @@ private:
   nsresult GetTextDecoration(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextIndent(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextOverflow(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetWebkitLineClamp(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextShadow(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTextTransform(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetLetterSpacing(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
@@ -302,6 +303,13 @@ private:
   nsresult GetTransform(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTransformOrigin(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetFilter(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetMixBlendMode(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageProp(nsIFrame *aFrame, nsCSSProperty aProp, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageSource(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageSlice(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageOutset(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageRepeat(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
 
   /* User interface properties */
   nsresult GetCursor(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
@@ -314,6 +322,11 @@ private:
   nsresult GetColumnCount(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetColumnWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetColumnGap(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+
+#ifdef MOZ_SVG
+  /* SVG properties */
+  nsresult GetStrokeDasharray(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+#endif
 
   nsROCSSPrimitiveValue* GetROCSSPrimitiveValue();
   nsDOMCSSValueList* GetROCSSValueList(PRBool aCommaDelimited);

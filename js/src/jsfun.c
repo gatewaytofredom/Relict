@@ -1721,6 +1721,188 @@ out:
     return ok;
 }
 
+/*
+ * RetroZilla (ES5.1 15.3.4.5): Function.prototype.bind support.
+ *
+ * fun_bind creates a new Function object whose private native is
+ * bound_function_call.  The bound object keeps two reserved slots:
+ *   slot 0: the target function object (jsval)
+ *   slot 1: a data array [boundThis, boundArg1, ..., boundArgN]
+ * bound_function_call prepends the bound this/args and forwards the call
+ * (or the construction, via js_InvokeConstructor) to the target.
+ */
+static JSBool
+bound_function_call(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                    jsval *rval)
+{
+    jsval targetval, dataval, boundthis, callee;
+    JSObject *boundobj, *data;
+    jsuint datalen, boundargc, i, total;
+    jsval *sp, *base;
+    void *mark;
+    JSStackFrame *fp;
+    jsval *oldsp;
+    JSBool ok, constructing;
+
+    /* In this engine a native's obj argument is 'this'; the callee (our
+     * bound function object) sits at argv[-2]. */
+    callee = argv[-2];
+    if (!JSVAL_IS_OBJECT(callee))
+        return JS_FALSE;
+    boundobj = JSVAL_TO_OBJECT(callee);
+    if (!JS_GetReservedSlot(cx, boundobj, 0, &targetval) ||
+        !JS_GetReservedSlot(cx, boundobj, 1, &dataval) ||
+        !JSVAL_IS_OBJECT(targetval) || !JSVAL_IS_OBJECT(dataval))
+        return JS_FALSE;
+    data = JSVAL_TO_OBJECT(dataval);
+    if (!js_GetLengthProperty(cx, data, &datalen))
+        return JS_FALSE;
+    if (datalen > 0) {
+        if (!JS_GetElement(cx, data, 0, &boundthis))
+            return JS_FALSE;
+        boundargc = datalen - 1;
+    } else {
+        boundthis = JSVAL_VOID;
+        boundargc = 0;
+    }
+
+    constructing = (cx->fp->flags & JSFRAME_CONSTRUCTING) != 0;
+    total = boundargc + argc;
+    if (total >= ARRAY_INIT_LIMIT)
+        total = ARRAY_INIT_LIMIT - 1;
+    if (boundargc > total)
+        boundargc = total;
+
+    base = sp = js_AllocStack(cx, 2 + total, &mark);
+    if (!sp)
+        return JS_FALSE;
+
+    *sp++ = targetval;
+    *sp++ = constructing ? JSVAL_NULL : boundthis;
+    for (i = 0; i < boundargc; i++) {
+        if (!JS_GetElement(cx, data, (jsint)(i + 1), sp)) {
+            js_FreeStack(cx, mark);
+            return JS_FALSE;
+        }
+        sp++;
+    }
+    for (i = 0; i + boundargc < total; i++)
+        *sp++ = argv[i];
+
+    /*
+     * Both js_Invoke and js_InvokeConstructor derive their argument vector
+     * from cx->fp->sp, so lift the current frame's sp over the freshly
+     * pushed [callee, this, args...] before forwarding the call.
+     */
+    fp = cx->fp;
+    oldsp = fp->sp;
+    fp->sp = sp;
+    if (constructing) {
+        /* new boundFn(...): construct the target with the bound args. */
+        ok = js_InvokeConstructor(cx, base, (uintN)total);
+        if (ok)
+            *rval = base[0];
+    } else {
+        ok = js_Invoke(cx, (uintN)total,
+                       JSINVOKE_INTERNAL | JSINVOKE_SKIP_CALLER);
+        *rval = fp->sp[-1];
+    }
+    fp->sp = oldsp;
+    js_FreeStack(cx, mark);
+    return ok;
+}
+
+static JSBool
+fun_bind(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    static const char bind_str[] = "bind";
+    JSObject *target, *bound, *data;
+    JSFunction *fun, *targetfun;
+    jsval fval, v, lenval;
+    JSTempValueRooter tvr0, tvr1;
+    jsuint i;
+    jsint boundlen, targetlen;
+
+    if (!OBJ_DEFAULT_VALUE(cx, obj, JSTYPE_FUNCTION, &argv[-1]))
+        return JS_FALSE;
+    fval = argv[-1];
+    if (!VALUE_IS_FUNCTION(cx, fval)) {
+        JSString *str = JS_ValueToString(cx, fval);
+        if (str) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_INCOMPATIBLE_PROTO,
+                                 js_Function_str, bind_str,
+                                 JS_GetStringBytes(str));
+        }
+        return JS_FALSE;
+    }
+    target = JSVAL_TO_OBJECT(fval);
+
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, fval, &tvr0);
+
+    /* data = [thisArg, boundArg1, ..., boundArgN] */
+    data = js_NewArrayObject(cx, argc, NULL);
+    if (!data) {
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, OBJECT_TO_JSVAL(data), &tvr1);
+    v = (argc > 0) ? argv[0] : JSVAL_VOID;
+    if (!JS_SetElement(cx, data, 0, &v)) {
+        JS_POP_TEMP_ROOT(cx, &tvr1);
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+    for (i = 1; i < argc; i++) {
+        if (!JS_SetElement(cx, data, (jsint)i, &argv[i])) {
+            JS_POP_TEMP_ROOT(cx, &tvr1);
+            JS_POP_TEMP_ROOT(cx, &tvr0);
+            return JS_FALSE;
+        }
+    }
+
+    bound = js_NewObject(cx, &js_FunctionClass, NULL, OBJ_GET_PARENT(cx, target));
+    if (!bound) {
+        JS_POP_TEMP_ROOT(cx, &tvr1);
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+    fun = js_NewFunction(cx, bound, bound_function_call, 0, 0,
+                         OBJ_GET_PARENT(cx, target), NULL);
+    if (!fun) {
+        JS_POP_TEMP_ROOT(cx, &tvr1);
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+    if (!JS_SetReservedSlot(cx, bound, 0, fval) ||
+        !JS_SetReservedSlot(cx, bound, 1, OBJECT_TO_JSVAL(data))) {
+        JS_POP_TEMP_ROOT(cx, &tvr1);
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+
+    /* Bound function length: max(0, target.length - boundArgCount). */
+    targetlen = 0;
+    targetfun = (JSFunction *) JS_GetPrivate(cx, target);
+    if (targetfun)
+        targetlen = (jsint)targetfun->nargs;
+    boundlen = targetlen - (jsint)(argc > 0 ? argc - 1 : 0);
+    if (boundlen < 0)
+        boundlen = 0;
+    lenval = INT_TO_JSVAL(boundlen);
+    if (!JS_DefineProperty(cx, bound, "length", lenval, NULL, NULL,
+                           JSPROP_READONLY | JSPROP_PERMANENT)) {
+        JS_POP_TEMP_ROOT(cx, &tvr1);
+        JS_POP_TEMP_ROOT(cx, &tvr0);
+        return JS_FALSE;
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr1);
+    JS_POP_TEMP_ROOT(cx, &tvr0);
+    *rval = OBJECT_TO_JSVAL(bound);
+    return JS_TRUE;
+}
+
 #ifdef NARCISSUS
 static JSBool
 fun_applyConstructor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
@@ -1781,6 +1963,7 @@ static JSFunctionSpec function_methods[] = {
     {js_toString_str,   fun_toString,   1,0,0},
     {"apply",           fun_apply,      2,0,0},
     {call_str,          fun_call,       1,0,0},
+    {"bind",            fun_bind,       1,0,0},
 #ifdef NARCISSUS
     {"__applyConstructor__", fun_applyConstructor, 1,0,0},
 #endif

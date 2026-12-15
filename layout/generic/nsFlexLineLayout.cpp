@@ -81,6 +81,9 @@ RZResolveFlexMargin(const nsStyleCoord& aCoord, nscoord aWidthAvail,
       ? NSToCoordRound(aCoord.GetPercentValue() * (float)aWidthAvail)
       : 0;
   }
+  if (u == eStyleUnit_Calc) {
+    return aWidthDefinite ? aCoord.ResolveCalc(aWidthAvail) : 0;
+  }
   return 0;
 }
 nscoord
@@ -93,6 +96,9 @@ RZResolveFlexCoord(const nsStyleCoord& aCoord, nscoord aAvailable,
   }
   if (eStyleUnit_Percent == unit && aAvailableDefinite) {
     return (nscoord)((float)aAvailable * aCoord.GetPercentValue());
+  }
+  if (eStyleUnit_Calc == unit && aAvailableDefinite) {
+    return aCoord.ResolveCalc(aAvailable);
   }
   return aFallback;
 }

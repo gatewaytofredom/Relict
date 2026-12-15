@@ -375,7 +375,9 @@ nsContainerFrame::GetFrameForPointUsing(const nsPoint& aPoint,
   }
 
   if ( inThisFrame && aConsiderSelf ) {
-    if (nsLayoutUtils::IsVisibleForHitTesting(this)) {
+    if (nsLayoutUtils::IsVisibleForHitTesting(this) &&
+        nsLayoutUtils::PointInClipPathInset(this,
+          nsPoint(aPoint.x - mRect.x, aPoint.y - mRect.y))) {
       *aFrame = this;
       return NS_OK;
     }
@@ -457,6 +459,17 @@ nsContainerFrame::PositionFrameView(nsIFrame* aKidFrame)
   pt += aKidFrame->GetPosition();
   vm->MoveViewTo(view, pt.x, pt.y);
 }
+
+/* RetroZilla: additional CSS filter() op types carried in the view filter
+   descriptor, continuing after eRZFilterOp_Grayscale (2) in nsIView.h.
+   The software painter ignores op types it does not know, so these are
+   stored (not dropped) without changing existing visual behavior. */
+#define NS_RZ_FILTER_OP_BLUR        3
+#define NS_RZ_FILTER_OP_DROP_SHADOW 4
+#define NS_RZ_FILTER_OP_SATURATE    5
+#define NS_RZ_FILTER_OP_SEPIA       6
+#define NS_RZ_FILTER_OP_INVERT      7
+#define NS_RZ_FILTER_OP_HUE_ROTATE  8
 
 static PRBool
 NonZeroStyleCoord(const nsStyleCoord& aCoord) {
@@ -797,8 +810,16 @@ nsContainerFrame::SyncFrameViewProperties(nsPresContext*  aPresContext,
           amt = arg.GetFloatValue();
         } else if (eCSSUnit_Percent == arg.GetUnit()) {
           amt = arg.GetPercentValue();
+        } else if (eCSSUnit_Pixel == arg.GetUnit()) {
+          /* blur radius in px; keep it bounded for 128 MB Pentium II targets */
+          float px = arg.GetFloatValue();
+          amt = px * aPresContext->PixelsToTwips();
+          if (amt > 4096.0f) amt = 4096.0f;
+        } else if (eCSSUnit_Degree == arg.GetUnit()) {
+          amt = arg.GetFloatValue();
         }
-        if (amt < 0.0f) {
+        if (amt < 0.0f && !name.EqualsLiteral("hue-rotate") &&
+            !name.EqualsLiteral("drop-shadow")) {
           amt = 0.0f;
         }
         if (name.EqualsLiteral("opacity")) {
@@ -811,6 +832,20 @@ nsContainerFrame::SyncFrameViewProperties(nsPresContext*  aPresContext,
           } else if (name.EqualsLiteral("grayscale")) {
             opType = eRZFilterOp_Grayscale;
             if (amt > 1.0f) amt = 1.0f;
+          } else if (name.EqualsLiteral("saturate")) {
+            opType = NS_RZ_FILTER_OP_SATURATE;
+          } else if (name.EqualsLiteral("sepia")) {
+            opType = NS_RZ_FILTER_OP_SEPIA;
+            if (amt > 1.0f) amt = 1.0f;
+          } else if (name.EqualsLiteral("invert")) {
+            opType = NS_RZ_FILTER_OP_INVERT;
+            if (amt > 1.0f) amt = 1.0f;
+          } else if (name.EqualsLiteral("hue-rotate")) {
+            opType = NS_RZ_FILTER_OP_HUE_ROTATE;
+          } else if (name.EqualsLiteral("blur")) {
+            opType = NS_RZ_FILTER_OP_BLUR;
+          } else if (name.EqualsLiteral("drop-shadow")) {
+            opType = NS_RZ_FILTER_OP_DROP_SHADOW;
           }
           viewFilter.mOps[viewFilter.mCount].mType = opType;
           viewFilter.mOps[viewFilter.mCount].mAmount = amt;
@@ -819,6 +854,7 @@ nsContainerFrame::SyncFrameViewProperties(nsPresContext*  aPresContext,
       }
     }
   }
+  viewFilter.mBlendMode = display->mMixBlendMode;
   vm->SetViewOpacity(aView, effectiveOpacity);
   vm->SetViewFilter(aView, viewFilter);
 
@@ -885,7 +921,8 @@ nsContainerFrame::FrameNeedsView(nsIFrame* aFrame)
 
   nsStyleContext* sc = aFrame->GetStyleContext();
   const nsStyleDisplay* display = sc->GetStyleDisplay();
-  if (display->mOpacity != 1.0f || display->HasFilter()) {
+  if (display->mOpacity != 1.0f || display->HasFilter() ||
+      display->HasMixBlendMode()) {
     return PR_TRUE;
   }
 

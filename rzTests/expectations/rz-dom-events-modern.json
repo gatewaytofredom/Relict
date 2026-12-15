@@ -1,0 +1,27 @@
+{
+  "file": "rz-dom-events-modern.htm",
+  "min_pass": 19,
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.events.enabled": false
+    },
+    "expect_fail": [
+      "ael-options-once",
+      "ael-options-passive",
+      "ael-options-remove",
+      "event-ctor",
+      "customevent-ctor",
+      "mouseevent-ctor",
+      "keyboardevent-ctor",
+      "uievent-ctor",
+      "focusevent-ctor",
+      "inputevent-ctor",
+      "messageevent-ctor",
+      "eventtarget-ctor",
+      "eventtarget-dispatch",
+      "eventtarget-once",
+      "eventtarget-remove",
+      "dispatch-clean"
+    ]
+  }
+}

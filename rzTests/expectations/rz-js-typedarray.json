@@ -1,0 +1,10 @@
+{
+  "file": "rz-js-typedarray.js",
+  "min_pass": 36,
+  "proof": {
+    "scheme": "https",
+    "expect_fail": [
+      "proof-control"
+    ]
+  }
+}

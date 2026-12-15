@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>HTML5 History API: pushState, replaceState, state, popstate</title>
+<script type="text/javascript">
+function line(s) {
+  var el = document.getElementById("out");
+  var d = document.createElement("div");
+  d.appendChild(document.createTextNode(s));
+  el.appendChild(d);
+}
+function report(id, cond, msg) {
+  line((cond ? "PASS [" + id + "]: " : "FAIL [" + id + "]: ") + msg);
+}
+var popEvents = [];
+window.addEventListener("popstate", function (ev) {
+  popEvents.push({type: ev.type, state: ev.state});
+}, false);
+
+function runTests() {
+  var base = location.pathname;
+  window.__noReload = "yes";
+
+  try {
+    report("push-replace-api",
+           typeof history.pushState === "function" &&
+           typeof history.replaceState === "function",
+           "history.pushState and history.replaceState are functions");
+  } catch (e) {
+    report("push-replace-api", false, "api check threw " + e);
+  }
+
+  report("push-replace-initial-state", history.state === null,
+         "history.state is null before any pushState");
+
+  var lenBefore = history.length;
+  var okUrl = false, okState = false, okLen = false, okNoReload = false;
+  try {
+    history.pushState({n: 1}, "t1", base + "?ps=1#frag");
+    okUrl = (location.search === "?ps=1") && (location.hash === "#frag") &&
+            (location.pathname === base);
+    okState = history.state !== null && history.state.n === 1;
+    okLen = history.length === lenBefore + 1;
+    okNoReload = window.__noReload === "yes";
+  } catch (e) {
+    okUrl = okState = okLen = okNoReload = false;
+  }
+  report("push-replace-url", okUrl,
+         "pushState updated pathname/search/hash without reload");
+  report("push-replace-state", okState,
+         "history.state reflects the pushed state object");
+  report("push-replace-length", okLen, "history.length grew by one");
+  report("push-replace-noreload", okNoReload,
+         "page was not reloaded by pushState");
+
+  var okRep = false, okRepState = false, okRepLen = false;
+  try {
+    var lenMid = history.length;
+    history.replaceState({n: 2}, "t2", base + "?ps=2");
+    okRep = (location.search === "?ps=2") && (location.hash === "");
+    okRepState = history.state !== null && history.state.n === 2;
+    okRepLen = history.length === lenMid;
+  } catch (e) {
+    okRep = okRepState = okRepLen = false;
+  }
+  report("push-replace-replace", okRep && okRepState && okRepLen,
+         "replaceState updated url and state, length unchanged");
+
+  var okThrow = false, okName = false, okUntouched = false;
+  try {
+    history.pushState({n: 99}, "x", "http://example.com/evil");
+  } catch (e) {
+    okThrow = true;
+    // DOM SECURITY_ERR (code 18); legacy name is NS_ERROR_DOM_SECURITY_ERR.
+    okName = e && (e.name === "SecurityError" ||
+                   e.name === "NS_ERROR_DOM_SECURITY_ERR" ||
+                   e.code === 18);
+  }
+  okUntouched = (location.search === "?ps=2");
+  report("same-origin", okThrow && okName,
+         "cross-origin pushState threw a SecurityError");
+  report("same-origin-untouched", okUntouched,
+         "location was not changed by the rejected pushState");
+
+  var okPop = false;
+  try {
+    history.pushState({n: 3}, "t3", base + "?ps=3");
+    history.back();
+    okPop = popEvents.length === 1 && popEvents[0].type === "popstate" &&
+            popEvents[0].state !== null && popEvents[0].state.n === 2;
+    window.setTimeout(function () {
+      var okPopUrl = (location.search === "?ps=2") &&
+                     history.state !== null && history.state.n === 2;
+      report("popstate", okPop,
+             "popstate fired on back() with event.state of restored entry");
+      report("popstate-url", okPopUrl,
+             "back() restored prior URL and history.state");
+      var okFwd = false;
+      history.forward();
+      okFwd = popEvents.length === 2 && popEvents[1].state !== null &&
+              popEvents[1].state.n === 3;
+      report("popstate-forward", okFwd,
+             "popstate fired on forward() with event.state n=3");
+      window.setTimeout(function () {
+        report("popstate-forward-url", location.search === "?ps=3",
+               "forward() restored URL ?ps=3");
+        report("done", true, "all sections ran");
+      }, 400);
+    }, 400);
+  } catch (e) {
+    report("popstate", false, "popstate section threw " + e);
+    report("popstate-url", false, "popstate-url skipped after throw");
+    report("popstate-forward", false, "popstate-forward skipped after throw");
+    report("popstate-forward-url", false, "popstate-forward-url skipped");
+  }
+}
+</script>
+</head>
+<body onload="runTests()">
+<h1>HTML5 History API (pushState/replaceState/state/popstate)</h1>
+<div id="out"></div>
+</body>
+</html>

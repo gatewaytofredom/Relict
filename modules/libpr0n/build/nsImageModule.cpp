@@ -91,6 +91,11 @@
 #include "nsSVGDecoder.h"
 #endif
 
+#ifdef IMG_BUILD_DECODER_webp
+// webp
+#include "nsWebPDecoder.h"
+#endif
+
 
 #ifdef IMG_BUILD_ENCODER_png
 // png
@@ -149,6 +154,11 @@ NS_GENERIC_FACTORY_CONSTRUCTOR(nsXBMDecoder)
 NS_GENERIC_FACTORY_CONSTRUCTOR(nsSVGDecoder)
 #endif
 
+#ifdef IMG_BUILD_DECODER_webp
+// webp
+NS_GENERIC_FACTORY_CONSTRUCTOR(nsWebPDecoder)
+#endif
+
 static const char* gImageMimeTypes[] = {
 #ifdef IMG_BUILD_DECODER_gif
   "image/gif",
@@ -174,6 +184,9 @@ static const char* gImageMimeTypes[] = {
 #endif
 #ifdef IMG_BUILD_DECODER_svg
   "image/svg+xml"
+#endif
+#ifdef IMG_BUILD_DECODER_webp
+  "image/webp"
 #endif
 };
 
@@ -325,6 +338,14 @@ static const nsModuleComponentInfo components[] =
     NS_SVGDECODER_CID,
     "@mozilla.org/image/decoder;2?type=image/svg+xml",
     nsSVGDecoderConstructor, },
+#endif
+
+#ifdef IMG_BUILD_DECODER_webp
+  // webp
+  { "WebP Decoder",
+    NS_WEBPDECODER_CID,
+    "@mozilla.org/image/decoder;2?type=image/webp",
+    nsWebPDecoderConstructor, },
 #endif
 };
 

@@ -39,6 +39,7 @@
 
 interface nsIDOMDocument;
 interface nsIDOMEventListener;
+interface nsIDOMEventTarget;
 interface nsIChannel;
 interface nsIVariant;
 
@@ -281,6 +282,44 @@ interface nsIXMLHttpRequest : nsISupports
    * will be called as each part of the response is received.
    */
   attribute boolean multipart;
+
+  /**
+   * XMLHttpRequest Level 2 (RetroZilla): the upload event target.
+   * Listeners registered here receive upload progress events.
+   */
+  readonly attribute nsIDOMEventTarget upload;
+
+  /**
+   * XMLHttpRequest Level 2 (RetroZilla): controls how the response
+   * is exposed through the response attribute.  One of "", "text",
+   * "arraybuffer", "blob", "document" or "json".
+   */
+  attribute AUTF8String responseType;
+
+  /**
+   * XMLHttpRequest Level 2 (RetroZilla): the response, converted
+   * according to responseType.  For responseType "json" this is the
+   * parsed JSON value, for "blob" a Blob object, otherwise the
+   * response text (or the responseXML document for "document").
+   */
+  readonly attribute nsIVariant response;
+
+  /**
+   * XMLHttpRequest Level 2 (RetroZilla): timeout in milliseconds.
+   * When set on an asynchronous request and the response does not
+   * complete in time, a timeout event is fired and the request is
+   * aborted.  0 (the default) means no timeout.
+   */
+  attribute unsigned long timeout;
+
+  /**
+   * XMLHttpRequest Level 2 / CORS (RetroZilla): when true, cookies
+   * and HTTP authentication are sent with cross-origin requests.
+   * Such requests additionally require the server to answer with
+   * Access-Control-Allow-Credentials: true and an exact (non "*")
+   * Access-Control-Allow-Origin value.
+   */
+  attribute boolean withCredentials;
 };
 
 
@@ -345,6 +384,25 @@ interface nsIJSXMLHttpRequest : nsISupports {
    * Call open() before setting new event listeners.
    */
   attribute nsIOnReadyStateChangeHandler onreadystatechange;
+
+  /**
+   * Meant to be a script-only mechanism for setting a timeout event
+   * listener (XMLHttpRequest Level 2).  The attribute is expected to be
+   * a JavaScript function object.  When the request times out, the
+   * function is invoked.
+   *
+   * Mozilla only.
+   */
+  attribute nsIDOMEventListener ontimeout;
+
+  /**
+   * Meant to be a script-only mechanism for setting an abort event
+   * listener.  The attribute is expected to be a JavaScript function
+   * object.  When the request is aborted, the function is invoked.
+   *
+   * Mozilla only.
+   */
+  attribute nsIDOMEventListener onabort;
 };
 
 %{ C++

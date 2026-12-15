@@ -330,6 +330,11 @@ protected:
   PRBool ParseColumns(nsresult& aErrorCode);
   PRBool ParseBackground(nsresult& aErrorCode);
   PRBool ParseBackgroundPosition(nsresult& aErrorCode);
+  /* RetroZilla: modern background syntax helpers (slash size, multi-layer
+     comma lists, 3/4-value edge-offset positions) */
+  PRBool ParseBackgroundLayerPosition(nsresult& aErrorCode,
+                                      nsCSSValue& aX, nsCSSValue& aY);
+  PRBool ParseBackgroundLayerSize(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseBorderColor(nsresult& aErrorCode);
   PRBool ParseBorderColors(nsresult& aErrorCode,
                            nsCSSValueList** aResult,
@@ -391,6 +396,13 @@ protected:
   PRBool ParseGridArea(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseGridTemplate(nsresult& aErrorCode);
   PRBool ParseGridAutoFlow(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: grid placement longhands (grid-column/row-start/end);
+     pref-gated, implemented in nsCSSParserGrid.cpp */
+  PRBool ParseGridLineLonghand(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: object-position (aligns object-fit images); pref-gated */
+  PRBool ParseObjectPosition(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: clip-path, extended with inset() for HTML elements */
+  PRBool ParseClipPath(nsresult& aErrorCode, nsCSSProperty aPropID);
   /* RetroZilla (card 035): transform / transform-origin */
   PRBool ParseTransformList(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseTransformOrigin(nsresult& aErrorCode, nsCSSProperty aPropID);
@@ -415,6 +427,8 @@ protected:
   PRBool ParseTransitionShorthand(nsresult& aErrorCode);
   /* RetroZilla (card 214): CSS filter */
   PRBool ParseFilterList(nsresult& aErrorCode, nsCSSProperty aPropID);
+  /* RetroZilla: -webkit-line-clamp */
+  PRBool ParseWebkitLineClamp(nsresult& aErrorCode, nsCSSProperty aPropID);
   PRBool ParseContainerTypeOrName(nsresult& aErrorCode, nsCSSProperty aPropID,
                                   nsCSSValue& aValue);
   PRBool ParseContainer(nsresult& aErrorCode);
@@ -435,6 +449,21 @@ protected:
   /* RetroZilla (card 167): CSS logical properties + place-* shorthands */
   PRBool ParseLogicalBoxPair(nsresult& aErrorCode,
                              nsCSSProperty aStartProp, nsCSSProperty aEndProp);
+  PRBool ParseDirectionalLogicalPair(nsresult& aErrorCode,
+                                     nsCSSProperty aStartShorthand,
+                                     nsCSSProperty aEndShorthand);
+  PRBool ParseMixBlendMode(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseBorderImageSourceValue(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseBorderImageSliceValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                    PRBool aAllowInherit);
+  PRBool ParseBorderImageWidthValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                    PRBool aAllowInherit);
+  PRBool ParseBorderImageOutsetValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                     PRBool aAllowInherit);
+  PRBool ParseBorderImageRepeatValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                     PRBool aAllowInherit);
+  PRBool ParseBorderImageLonghand(nsresult& aErrorCode, nsCSSProperty aPropID);
+  PRBool ParseBorderImage(nsresult& aErrorCode);
   PRBool ParseBorderSidePair(nsresult& aErrorCode,
                              const nsCSSProperty aPropIDsA[],
                              const nsCSSProperty aPropIDsB[]);

@@ -79,7 +79,9 @@ CLEAN :
 	-@erase "$(INTDIR)\jsjson.obj"
 	-@erase "$(INTDIR)\jsmap.obj"
 	-@erase "$(INTDIR)\jspromise.obj"
+	-@erase "$(INTDIR)\jstypedarray.obj"
 	-@erase "$(INTDIR)\jssymbol.obj"
+	-@erase "$(INTDIR)\jsproxy.obj"
 	-@erase "$(INTDIR)\jshash.obj"
 	-@erase "$(INTDIR)\jsiter.obj"
 	-@erase "$(INTDIR)\jsinterp.obj"
@@ -184,7 +186,9 @@ LINK32_OBJS= \
 	"$(INTDIR)\jsjson.obj" \
 	"$(INTDIR)\jsmap.obj" \
 	"$(INTDIR)\jspromise.obj" \
+	"$(INTDIR)\jstypedarray.obj" \
 	"$(INTDIR)\jssymbol.obj" \
+	"$(INTDIR)\jsproxy.obj" \
 	"$(INTDIR)\jshash.obj" \
 	"$(INTDIR)\jsiter.obj" \
 	"$(INTDIR)\jsinterp.obj" \
@@ -253,7 +257,9 @@ CLEAN :
 	-@erase "$(INTDIR)\jsjson.obj"
 	-@erase "$(INTDIR)\jsmap.obj"
 	-@erase "$(INTDIR)\jspromise.obj"
+	-@erase "$(INTDIR)\jstypedarray.obj"
 	-@erase "$(INTDIR)\jssymbol.obj"
+	-@erase "$(INTDIR)\jsproxy.obj"
 	-@erase "$(INTDIR)\jshash.obj"
 	-@erase "$(INTDIR)\jsiter.obj"
 	-@erase "$(INTDIR)\jsinterp.obj"
@@ -360,7 +366,9 @@ LINK32_OBJS= \
 	"$(INTDIR)\jsjson.obj" \
 	"$(INTDIR)\jsmap.obj" \
 	"$(INTDIR)\jspromise.obj" \
+	"$(INTDIR)\jstypedarray.obj" \
 	"$(INTDIR)\jssymbol.obj" \
+	"$(INTDIR)\jsproxy.obj" \
 	"$(INTDIR)\jshash.obj" \
 	"$(INTDIR)\jsiter.obj" \
 	"$(INTDIR)\jsinterp.obj" \
@@ -3598,6 +3606,8 @@ SOURCE=.\jsscript.c
 SOURCE=.\jssymbol.c
 SOURCE=.\jsmap.c
 SOURCE=.\jspromise.c
+SOURCE=.\jstypedarray.c
+SOURCE=.\jsproxy.c
 
 !IF  "$(CFG)" == "js - Win32 Release"
 

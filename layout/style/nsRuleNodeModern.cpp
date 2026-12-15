@@ -171,6 +171,9 @@ RZSideCoordForBasis(const nsStyleSides& aSides, PRUint8 aSide, nscoord aBasis)
   if (c.GetUnit() == eStyleUnit_Percent) {
     return NSToCoordRound((float)aBasis * c.GetPercentValue());
   }
+  if (c.GetUnit() == eStyleUnit_Calc) {
+    return c.ResolveCalc(aBasis);
+  }
   return 0;
 }
 
@@ -196,9 +199,12 @@ RZResolveAncestorWidth(nsStyleContext* aAnc, nsPresContext* aPresContext,
       w -= bdr->GetBorderWidth(NS_SIDE_LEFT);
       w -= bdr->GetBorderWidth(NS_SIDE_RIGHT);
     }
-  } else if (pos->mWidth.GetUnit() == eStyleUnit_Percent) {
+  } else if (pos->mWidth.GetUnit() == eStyleUnit_Percent ||
+             pos->mWidth.GetUnit() == eStyleUnit_Calc) {
     nscoord pw = RZResolveAncestorWidth(aAnc->GetParent(), aPresContext, aDepth + 1);
-    w = NSToCoordRound((float)pw * pos->mWidth.GetPercentValue());
+    w = (pos->mWidth.GetUnit() == eStyleUnit_Calc)
+      ? pos->mWidth.ResolveCalc(pw)
+      : NSToCoordRound((float)pw * pos->mWidth.GetPercentValue());
     if (pos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER ||
         pos->mBoxSizing == NS_STYLE_BOX_SIZING_PADDING) {
       const nsStylePadding* pad = aAnc->GetStylePadding();
@@ -268,9 +274,12 @@ RZResolveAncestorHeight(nsStyleContext* aAnc, nsPresContext* aPresContext,
     if (h < 0) h = 0;
     return h;
   }
-  if (pos->mHeight.GetUnit() == eStyleUnit_Percent) {
+  if (pos->mHeight.GetUnit() == eStyleUnit_Percent ||
+      pos->mHeight.GetUnit() == eStyleUnit_Calc) {
     nscoord ph = RZResolveAncestorHeight(aAnc->GetParent(), aPresContext, aDepth + 1);
-    nscoord h = NSToCoordRound((float)ph * pos->mHeight.GetPercentValue());
+    nscoord h = (pos->mHeight.GetUnit() == eStyleUnit_Calc)
+      ? pos->mHeight.ResolveCalc(ph)
+      : NSToCoordRound((float)ph * pos->mHeight.GetPercentValue());
     if (pos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER ||
         pos->mBoxSizing == NS_STYLE_BOX_SIZING_PADDING) {
       const nsStylePadding* pad = aAnc->GetStylePadding();
@@ -550,6 +559,166 @@ RZEvalMathFunction(const nsCSSValue& aValue,
   return PR_TRUE;
 }
 
+struct RZLinearCalcVal {
+  double mLength;
+  double mPercent;
+  double mScalar;
+  PRBool mIsLength;
+  PRBool mHasPercent;
+};
+
+static PRBool
+RZEvalLinearCalcNode(const nsCSSValue& aNode,
+                     nsStyleContext* aStyleContext,
+                     nsPresContext* aPresContext,
+                     PRBool& aInherited,
+                     PRInt32 aDepth,
+                     RZLinearCalcVal& aOut)
+{
+  if (aDepth > 32) {
+    return PR_FALSE;
+  }
+  if (aNode.IsLengthUnit()) {
+    nscoord len = CalcLength(aNode, nsnull, aStyleContext, aPresContext, aInherited);
+    aOut.mLength = (double)len;
+    aOut.mPercent = 0.0;
+    aOut.mScalar = 0.0;
+    aOut.mIsLength = PR_TRUE;
+    aOut.mHasPercent = PR_FALSE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() == eCSSUnit_Percent) {
+    aOut.mLength = 0.0;
+    aOut.mPercent = (double)aNode.GetPercentValue();
+    aOut.mScalar = 0.0;
+    aOut.mIsLength = PR_TRUE;
+    aOut.mHasPercent = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() == eCSSUnit_Number) {
+    aOut.mLength = 0.0;
+    aOut.mPercent = 0.0;
+    aOut.mScalar = (double)aNode.GetFloatValue();
+    aOut.mIsLength = PR_FALSE;
+    aOut.mHasPercent = PR_FALSE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() != eCSSUnit_Array) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* arr = aNode.GetArrayValue();
+  if (!arr || arr->Count() < 2 ||
+      arr->Item(0).GetUnit() != eCSSUnit_Enumerated) {
+    return PR_FALSE;
+  }
+  PRInt32 fn = arr->Item(0).GetIntValue();
+  PRUint16 count = arr->Count();
+  if (fn == NS_CSS_MATH_CALC) {
+    if (count != 2) return PR_FALSE;
+    return RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                                aInherited, aDepth + 1, aOut);
+  }
+  if (fn == NS_CSS_MATH_ADD || fn == NS_CSS_MATH_SUB) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength != rhs.mIsLength) {
+      if (lhs.mIsLength && rhs.mScalar == 0.0) {
+        rhs.mIsLength = PR_TRUE;
+        rhs.mLength = 0.0;
+        rhs.mPercent = 0.0;
+      } else if (rhs.mIsLength && lhs.mScalar == 0.0) {
+        lhs.mIsLength = PR_TRUE;
+        lhs.mLength = 0.0;
+        lhs.mPercent = 0.0;
+      } else {
+        return PR_FALSE;
+      }
+    }
+    aOut.mIsLength = lhs.mIsLength;
+    aOut.mHasPercent = lhs.mHasPercent || rhs.mHasPercent;
+    if (lhs.mIsLength) {
+      aOut.mLength = (fn == NS_CSS_MATH_ADD) ? (lhs.mLength + rhs.mLength)
+                                             : (lhs.mLength - rhs.mLength);
+      aOut.mPercent = (fn == NS_CSS_MATH_ADD) ? (lhs.mPercent + rhs.mPercent)
+                                              : (lhs.mPercent - rhs.mPercent);
+      aOut.mScalar = 0.0;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = (fn == NS_CSS_MATH_ADD) ? (lhs.mScalar + rhs.mScalar)
+                                             : (lhs.mScalar - rhs.mScalar);
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_MUL) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength && rhs.mIsLength) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength) {
+      aOut.mLength = lhs.mLength * rhs.mScalar;
+      aOut.mPercent = lhs.mPercent * rhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = lhs.mHasPercent;
+    } else if (rhs.mIsLength) {
+      aOut.mLength = rhs.mLength * lhs.mScalar;
+      aOut.mPercent = rhs.mPercent * lhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = rhs.mHasPercent;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = lhs.mScalar * rhs.mScalar;
+      aOut.mIsLength = PR_FALSE;
+      aOut.mHasPercent = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_DIV) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (rhs.mIsLength || rhs.mScalar == 0.0) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength) {
+      aOut.mLength = lhs.mLength / rhs.mScalar;
+      aOut.mPercent = lhs.mPercent / rhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = lhs.mHasPercent;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = lhs.mScalar / rhs.mScalar;
+      aOut.mIsLength = PR_FALSE;
+      aOut.mHasPercent = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
 PRBool SetCoord(const nsCSSValue& aValue, nsStyleCoord& aCoord,
                        const nsStyleCoord& aParentCoord,
                        PRInt32 aMask, nsStyleContext* aStyleContext,
@@ -589,16 +758,42 @@ PRBool SetCoord(const nsCSSValue& aValue, nsStyleCoord& aCoord,
   }
   else if (aValue.GetUnit() == eCSSUnit_Array &&
            ((aMask & SETCOORD_LENGTH) != 0 || (aMask & SETCOORD_PERCENT) != 0)) {
-    /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc() evaluate to a length */
-    nscoord mathResult;
-    if (RZEvalMathFunction(aValue, nsnull, aStyleContext, aPresContext,
-                           aPercentBasis, aInherited, mathResult)) {
-      if (aClampNonNeg && mathResult < 0) {
-        mathResult = 0;
+    /* Preserve linear calc(% + length) pairs through style structs so layout
+       can resolve percentages against the true containing-block size. */
+    PRBool storedCalc = PR_FALSE;
+    if ((aMask & SETCOORD_LENGTH) != 0 &&
+        (aMask & SETCOORD_PERCENT) != 0 &&
+        (aPercentBasis == eRZPercent_Width || aPercentBasis == eRZPercent_Height) &&
+        nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled", PR_TRUE)) {
+      RZLinearCalcVal linear;
+      PRBool linearInherited = aInherited;
+      if (RZEvalLinearCalcNode(aValue, aStyleContext, aPresContext,
+                               linearInherited, 0, linear) &&
+          linear.mIsLength && linear.mHasPercent &&
+          linear.mPercent == linear.mPercent &&
+          linear.mLength == linear.mLength) {
+        aInherited = linearInherited;
+        double clampedLen = linear.mLength;
+        if (clampedLen > 100000000.0) clampedLen = 100000000.0;
+        if (clampedLen < -100000000.0) clampedLen = -100000000.0;
+        aCoord.SetCalcValue((float)linear.mPercent,
+                            NSToCoordRound((float)clampedLen),
+                            aClampNonNeg);
+        storedCalc = PR_TRUE;
       }
-      aCoord.SetCoordValue(mathResult);
-    } else {
-      result = PR_FALSE;
+    }
+    if (!storedCalc) {
+      /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc() evaluate to a length */
+      nscoord mathResult;
+      if (RZEvalMathFunction(aValue, nsnull, aStyleContext, aPresContext,
+                             aPercentBasis, aInherited, mathResult)) {
+        if (aClampNonNeg && mathResult < 0) {
+          mathResult = 0;
+        }
+        aCoord.SetCoordValue(mathResult);
+      } else {
+        result = PR_FALSE;
+      }
     }
   }
   else if (((aMask & SETCOORD_LENGTH) != 0) && 
@@ -889,6 +1084,311 @@ nsRuleNode::RZComputeFilter(const nsCSSDisplay& aDisplayData,
   }
   if (eCSSUnit_Array == unit) {
     aDisplay->mFilter = aDisplayData.mFilter;
+  }
+}
+
+/* static */ PRBool
+nsRuleNode::RZIsBlendBorderImageRTLEnabled()
+{
+  return nsContentUtils::GetBoolPref("layout.css.blend-borderimage-rtl.enabled",
+                                     PR_TRUE);
+}
+
+/* RetroZilla: compute mix-blend-mode into nsStyleDisplay */
+void
+nsRuleNode::RZComputeMixBlendMode(const nsCSSDisplay& aDisplayData,
+                                  nsStyleDisplay* aDisplay,
+                                  const nsStyleDisplay* aParentDisplay,
+                                  nsStyleContext* aContext,
+                                  PRBool& aInherited)
+{
+  nsCSSUnit unit = aDisplayData.mMixBlendMode.GetUnit();
+  if (eCSSUnit_Null == unit) {
+    return;
+  }
+  if (!RZIsBlendBorderImageRTLEnabled()) {
+    aDisplay->mMixBlendMode = NS_STYLE_MIX_BLEND_MODE_NORMAL;
+    return;
+  }
+  if (eCSSUnit_Enumerated == unit) {
+    aDisplay->mMixBlendMode = (PRUint8)aDisplayData.mMixBlendMode.GetIntValue();
+  } else if (eCSSUnit_Inherit == unit) {
+    aInherited = PR_TRUE;
+    aDisplay->mMixBlendMode = aParentDisplay->mMixBlendMode;
+  } else if (eCSSUnit_Initial == unit) {
+    aDisplay->mMixBlendMode = NS_STYLE_MIX_BLEND_MODE_NORMAL;
+  }
+}
+
+/* RetroZilla: resolve inset-inline-start/end respecting direction: rtl */
+void
+nsRuleNode::RZApplyLogicalOffsets(const nsCSSPosition& aPosData,
+                                  nsStylePosition* aPos,
+                                  const nsStylePosition* aParentPos,
+                                  nsStyleContext* aContext,
+                                  PRBool& aInherited)
+{
+  PRBool hasStart = (eCSSUnit_Null != aPosData.mOffsetStart.GetUnit());
+  PRBool hasEnd = (eCSSUnit_Null != aPosData.mOffsetEnd.GetUnit());
+  if (!hasStart && !hasEnd) {
+    return;
+  }
+  aInherited = PR_TRUE;
+  PRBool rtl = (aContext->GetStyleVisibility()->mDirection ==
+                NS_STYLE_DIRECTION_RTL) && RZIsBlendBorderImageRTLEnabled();
+  nsStyleCoord coord;
+  nsStyleCoord parentCoord;
+  if (hasStart) {
+    PRUint8 side = rtl ? NS_SIDE_RIGHT : NS_SIDE_LEFT;
+    aParentPos->mOffset.Get(side, parentCoord);
+    if (SetCoord(aPosData.mOffsetStart, coord, parentCoord, SETCOORD_LPAH,
+                 aContext, mPresContext, aInherited, eRZPercent_Width)) {
+      aPos->mOffset.Set(side, coord);
+    }
+  }
+  if (hasEnd) {
+    PRUint8 side = rtl ? NS_SIDE_LEFT : NS_SIDE_RIGHT;
+    aParentPos->mOffset.Get(side, parentCoord);
+    if (SetCoord(aPosData.mOffsetEnd, coord, parentCoord, SETCOORD_LPAH,
+                 aContext, mPresContext, aInherited, eRZPercent_Width)) {
+      aPos->mOffset.Set(side, coord);
+    }
+  }
+}
+
+/* RetroZilla: resolve border-inline-start/end longhands respecting direction: rtl */
+static void
+RZApplyOneLogicalBorderSide(nsRuleNode* aRuleNode,
+                            nsPresContext* aPresContext,
+                            nsStyleContext* aContext,
+                            const nsStyleBorder* aParentBorder,
+                            nsStyleBorder* aBorder,
+                            PRUint8 aSide,
+                            const nsCSSValue& aWidthVal,
+                            const nsCSSValue& aStyleVal,
+                            const nsCSSValue& aColorVal,
+                            PRBool& aInherited)
+{
+  nsStyleCoord coord;
+  nsStyleCoord parentCoord;
+  nsCSSUnit wUnit = aWidthVal.GetUnit();
+  if (eCSSUnit_Enumerated == wUnit) {
+    aBorder->SetBorderWidth(aSide,
+      (aPresContext->GetBorderWidthTable())[aWidthVal.GetIntValue()]);
+  } else if (SetCoord(aWidthVal, coord, parentCoord,
+                      SETCOORD_LENGTH, aContext, aPresContext,
+                      aInherited)) {
+    if (coord.GetUnit() == eStyleUnit_Coord) {
+      aBorder->SetBorderWidth(aSide, coord.GetCoordValue());
+    }
+  } else if (eCSSUnit_Inherit == wUnit) {
+    aInherited = PR_TRUE;
+    aBorder->SetBorderWidth(aSide, aParentBorder->GetBorderWidth(aSide));
+  } else if (eCSSUnit_Initial == wUnit) {
+    aBorder->SetBorderWidth(aSide,
+      (aPresContext->GetBorderWidthTable())[NS_STYLE_BORDER_WIDTH_MEDIUM]);
+  }
+
+  nsCSSUnit sUnit = aStyleVal.GetUnit();
+  if (eCSSUnit_Enumerated == sUnit) {
+    aBorder->SetBorderStyle(aSide, (PRUint8)aStyleVal.GetIntValue());
+  } else if (eCSSUnit_None == sUnit || eCSSUnit_Initial == sUnit) {
+    aBorder->SetBorderStyle(aSide, NS_STYLE_BORDER_STYLE_NONE);
+  } else if (eCSSUnit_Inherit == sUnit) {
+    aInherited = PR_TRUE;
+    aBorder->SetBorderStyle(aSide, aParentBorder->GetBorderStyle(aSide));
+  }
+
+  nsCSSUnit cUnit = aColorVal.GetUnit();
+  if (eCSSUnit_Inherit == cUnit) {
+    nsStyleContext* parentContext = aContext->GetParent();
+    if (parentContext) {
+      aInherited = PR_TRUE;
+      nscolor borderColor = NS_RGB(0, 0, 0);
+      PRBool transparent = PR_FALSE;
+      PRBool foreground = PR_FALSE;
+      aParentBorder->GetBorderColor(aSide, borderColor, transparent, foreground);
+      if (transparent) {
+        aBorder->SetBorderTransparent(aSide);
+      } else if (foreground) {
+        aBorder->SetBorderColor(aSide, parentContext->GetStyleColor()->mColor);
+      } else {
+        aBorder->SetBorderColor(aSide, borderColor);
+      }
+    } else {
+      aBorder->SetBorderToForeground(aSide);
+    }
+  } else if (eCSSUnit_Null != cUnit) {
+    nscolor borderColor = NS_RGB(0, 0, 0);
+    nscolor unused = NS_RGB(0, 0, 0);
+    if (SetColor(aColorVal, unused, aPresContext, aContext,
+                 borderColor, aInherited)) {
+      aBorder->SetBorderColor(aSide, borderColor);
+    } else if (eCSSUnit_Enumerated == cUnit) {
+      if (NS_STYLE_COLOR_TRANSPARENT == aColorVal.GetIntValue()) {
+        aBorder->SetBorderTransparent(aSide);
+      } else if (NS_STYLE_COLOR_MOZ_USE_TEXT_COLOR == aColorVal.GetIntValue()) {
+        aBorder->SetBorderToForeground(aSide);
+      }
+    }
+  }
+}
+
+void
+nsRuleNode::RZApplyLogicalBorders(const nsCSSMargin& aMarginData,
+                                  nsStyleBorder* aBorder,
+                                  const nsStyleBorder* aParentBorder,
+                                  nsStyleContext* aContext,
+                                  PRBool& aInherited)
+{
+  PRBool hasStart =
+    (eCSSUnit_Null != aMarginData.mBorderStartWidth.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderStartStyle.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderStartColor.GetUnit());
+  PRBool hasEnd =
+    (eCSSUnit_Null != aMarginData.mBorderEndWidth.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderEndStyle.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderEndColor.GetUnit());
+  if (!hasStart && !hasEnd) {
+    return;
+  }
+  aInherited = PR_TRUE;
+  PRBool rtl = (aContext->GetStyleVisibility()->mDirection ==
+                NS_STYLE_DIRECTION_RTL) && RZIsBlendBorderImageRTLEnabled();
+  if (hasStart) {
+    RZApplyOneLogicalBorderSide(this, mPresContext, aContext, aParentBorder,
+                                aBorder, rtl ? NS_SIDE_RIGHT : NS_SIDE_LEFT,
+                                aMarginData.mBorderStartWidth,
+                                aMarginData.mBorderStartStyle,
+                                aMarginData.mBorderStartColor,
+                                aInherited);
+  }
+  if (hasEnd) {
+    RZApplyOneLogicalBorderSide(this, mPresContext, aContext, aParentBorder,
+                                aBorder, rtl ? NS_SIDE_LEFT : NS_SIDE_RIGHT,
+                                aMarginData.mBorderEndWidth,
+                                aMarginData.mBorderEndStyle,
+                                aMarginData.mBorderEndColor,
+                                aInherited);
+  }
+}
+
+/* RetroZilla: compute border-image-* longhands into nsStyleBorder */
+void
+nsRuleNode::RZComputeBorderImage(const nsCSSMargin& aMarginData,
+                                 nsStyleBorder* aBorder,
+                                 const nsStyleBorder* aParentBorder,
+                                 nsStyleContext* aContext,
+                                 PRBool& aInherited)
+{
+  PRBool hasAny =
+    (eCSSUnit_Null != aMarginData.mBorderImageSource.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderImageSlice.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderImageWidth.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderImageOutset.GetUnit()) ||
+    (eCSSUnit_Null != aMarginData.mBorderImageRepeat.GetUnit());
+  if (!hasAny) {
+    return;
+  }
+  if (!RZIsBlendBorderImageRTLEnabled()) {
+    delete aBorder->mBorderImage;
+    aBorder->mBorderImage = nsnull;
+    return;
+  }
+  if (!aBorder->mBorderImage) {
+    aBorder->mBorderImage = new nsRZBorderImageData();
+    if (!aBorder->mBorderImage) {
+      return;
+    }
+  }
+  nsRZBorderImageData* bi = aBorder->mBorderImage;
+  const nsRZBorderImageData* pbi = aParentBorder ? aParentBorder->mBorderImage : nsnull;
+
+  /* border-image-source */
+  nsCSSUnit srcUnit = aMarginData.mBorderImageSource.GetUnit();
+  if (eCSSUnit_None == srcUnit || eCSSUnit_Initial == srcUnit) {
+    bi->mSource.Reset();
+    bi->mImageRequest = nsnull;
+  } else if (eCSSUnit_Inherit == srcUnit) {
+    aInherited = PR_TRUE;
+    if (pbi) {
+      bi->mSource = pbi->mSource;
+      bi->mImageRequest = pbi->mImageRequest;
+    } else {
+      bi->mSource.Reset();
+      bi->mImageRequest = nsnull;
+    }
+  } else if (eCSSUnit_URL == srcUnit) {
+    bi->mSource = aMarginData.mBorderImageSource;
+    nsCSSValue imgCopy(aMarginData.mBorderImageSource);
+    imgCopy.StartImageLoad(mPresContext->GetDocument(), PR_TRUE);
+    bi->mImageRequest = imgCopy.GetImageValue();
+  } else if (eCSSUnit_Image == srcUnit) {
+    bi->mSource = aMarginData.mBorderImageSource;
+    bi->mImageRequest = aMarginData.mBorderImageSource.GetImageValue();
+  } else if (eCSSUnit_Array == srcUnit) {
+    bi->mSource = aMarginData.mBorderImageSource;
+    bi->mImageRequest = nsnull;
+  }
+
+  /* border-image-slice */
+  nsCSSUnit slUnit = aMarginData.mBorderImageSlice.GetUnit();
+  if (eCSSUnit_Initial == slUnit) {
+    bi->mSlice.Reset();
+  } else if (eCSSUnit_Inherit == slUnit) {
+    aInherited = PR_TRUE;
+    if (pbi) {
+      bi->mSlice = pbi->mSlice;
+    } else {
+      bi->mSlice.Reset();
+    }
+  } else if (eCSSUnit_Null != slUnit) {
+    bi->mSlice = aMarginData.mBorderImageSlice;
+  }
+
+  /* border-image-width */
+  nsCSSUnit wUnit = aMarginData.mBorderImageWidth.GetUnit();
+  if (eCSSUnit_Initial == wUnit) {
+    bi->mWidth.Reset();
+  } else if (eCSSUnit_Inherit == wUnit) {
+    aInherited = PR_TRUE;
+    if (pbi) {
+      bi->mWidth = pbi->mWidth;
+    } else {
+      bi->mWidth.Reset();
+    }
+  } else if (eCSSUnit_Null != wUnit) {
+    bi->mWidth = aMarginData.mBorderImageWidth;
+  }
+
+  /* border-image-outset */
+  nsCSSUnit oUnit = aMarginData.mBorderImageOutset.GetUnit();
+  if (eCSSUnit_Initial == oUnit) {
+    bi->mOutset.Reset();
+  } else if (eCSSUnit_Inherit == oUnit) {
+    aInherited = PR_TRUE;
+    if (pbi) {
+      bi->mOutset = pbi->mOutset;
+    } else {
+      bi->mOutset.Reset();
+    }
+  } else if (eCSSUnit_Null != oUnit) {
+    bi->mOutset = aMarginData.mBorderImageOutset;
+  }
+
+  /* border-image-repeat */
+  nsCSSUnit rUnit = aMarginData.mBorderImageRepeat.GetUnit();
+  if (eCSSUnit_Initial == rUnit) {
+    bi->mRepeat.Reset();
+  } else if (eCSSUnit_Inherit == rUnit) {
+    aInherited = PR_TRUE;
+    if (pbi) {
+      bi->mRepeat = pbi->mRepeat;
+    } else {
+      bi->mRepeat.Reset();
+    }
+  } else if (eCSSUnit_Null != rUnit) {
+    bi->mRepeat = aMarginData.mBorderImageRepeat;
   }
 }
 

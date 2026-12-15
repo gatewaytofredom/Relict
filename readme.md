@@ -1,97 +1,54 @@
 # RetroZilla
 
-A modern web browser engine for vintage PCs: **Windows 95 through XP** (down to a **Pentium II with no SSE**) and **Linux**.
+A fork of [rn10950/RetroZilla](https://github.com/rn10950/RetroZilla) (Gecko 1.8.1 / SeaMonkey) that adds newer CSS, JS, HTML5, and HTTP/2 support while keeping Windows 95 OSR2 through XP (Pentium II, no SSE) and Linux builds working. Tri-licensed MPL 1.1 / GPL 2.0 / LGPL 2.1.
 
-Forked from **[rn10950/RetroZilla](https://github.com/rn10950/RetroZilla)** (Gecko 1.8.1 / SeaMonkey), this continuation keeps the tiny memory footprint and 1990s OS compatibility while bringing **2020s CSS, ES6+ JavaScript, and HTML5** directly to old hardware.
+## Downloads
 
-- **Active branch:** `nightly` (`master` tracks upstream `rn10950/RetroZilla`)
-- **License:** MPL 1.1 / GPL 2.0 / LGPL 2.1
+Pre-built binaries are on **[GitHub Releases](https://github.com/gatewaytofredom/RetroZilla/releases)**. Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).
 
----
+| Build | Platform | Requirements |
+| :--- | :--- | :--- |
+| `retrozilla-*-win32-pentium2.zip` | Windows 95 OSR2 - XP (32-bit) | Pentium II+ (no SSE), 64-128 MB RAM |
+| `retrozilla-*-linux-x86_64.tar.xz` | Linux (64-bit) | x86_64, GTK2 |
 
-## Feature Support Matrix
+## Feature Support
 
-### Layout & Styling
+`Yes` Supported · `~` Partial · `No` Not supported
+
 | Feature | Status | Notes |
 | :--- | :---: | :--- |
-| **CSS Grid** (`minmax`, named areas, `fr`, `gap`) | Yes | Full modern page grids |
-| **Flexbox** (multi-line, wrapping, `order`, alignment) | Yes | Tested against WPT Flexbox subset |
-| **Themes & Variables** (`--*` / `var()`, `light-dark()`) | Yes | Live dark/light mode switching |
-| **Modern Cascade** (`@layer`, CSS Nesting `&`, `:where()` / `:is()`) | Yes | Includes 2022-2024 CSS specs |
-| **Modern Colors & Gradients** (`oklch`, `oklab`, `color-mix`, multi-stop) | Yes | Plus `#RGBA` / `#RRGGBBAA` |
-| **Sizing & Flow** (`min/max/clamp`, `aspect-ratio`, `position: sticky`, `display: contents`) | Yes | Responsive layouts & sticky headers |
-| **Visuals** (`border-radius`, 2D `transform`, `mask-image`) | Yes | Rounded cards, transforms, and SVG mask icons |
-| **Web Fonts** (`@font-face` WOFF / TTF) | Partial | Parsing in place; live font loading in progress |
-| **3D Transforms & CSS Animations / Transitions** | Planned | Not yet implemented |
+| **CSS Layout** | Yes | Grid, Flexbox, `position: sticky`, `aspect-ratio`, `min/max/clamp`, `min/max/fit-content`, `ch` |
+| **CSS Cascade & Styling** | Yes | Variables (`--*`, `light-dark()`), `@layer`, Nesting, `:is()`/`:where()`, Media Queries L4, `unset`/`revert`, `oklch`/`oklab`/`hwb`, gradients |
+| **CSS Transforms & Animations** | ~ | 2D `transform`, `@keyframes`, transitions, `CSS.supports()`; no 3D transforms |
+| **Web Fonts (`@font-face`)** | ~ | Parsing supported; live WOFF/TTF loading partial |
+| **JavaScript (ES6+)** | ~ | `let`/`const`, classes, arrows, destructuring, spread, `?.`/`??`, `Promise`, `async`/`await`, generators, ES modules, `Map`/`Set`/`WeakMap`, `JSON`; no `TypedArray`, `Proxy`, or Wasm |
+| **DOM & Web APIs** | Yes | `fetch`, `WebSocket`, `URL`, `querySelector`, `classList`, `Mutation`/`Intersection`/`ResizeObserver`, `localStorage`, `crypto.getRandomValues` |
+| **HTML5 & Graphics** | Yes | HTML5 parser & elements (`<dialog>`, `<details>`, `<template>`, `<picture>`), inline SVG, Canvas 2D, JPEG/PNG/GIF (MMX fast paths) |
+| **Networking & TLS** | Yes | HTTP/2 (ALPN, multiplexing, flow control) and modern TLS |
+| **WebP & Media Playback** | No | No WebP decoder or `<video>`/`<audio>` playback |
+| **Heavy SPAs & Anti-Bot Walls** | No | YouTube player, Discord, Google Docs, and JS anti-bot challenges |
+| **Modern OS Sandbox** | No | Single-process Gecko 1.8.1; use for general browsing, not banking |
 
-### JavaScript & Web APIs
-| Feature | Status | Notes |
-| :--- | :---: | :--- |
-| **ES6+ Syntax** (`class`, arrows, templates, destructuring, spread, `?.`, `??`) | Yes | Runs natively in C89 SpiderMonkey |
-| **Async & Iteration** (`Promise`, `async/await`, generators, `Symbol`, `for..of`) | Yes | Tested against Test262 subset |
-| **Collections & JSON** (`Map`, `Set`, `WeakMap`, `WeakSet`, native `JSON`) | Yes | Ephemeron-aware GC for `WeakMap` |
-| **Networking** (`fetch`, CORS, `WebSocket` `ws:`/`wss:`, modern TLS) | Yes | Direct connections, no proxy needed |
-| **DOM & Observers** (`querySelector`, `Mutation`/`Intersection`/`ResizeObserver`, `URL`) | Yes | Plus `localStorage` and `crypto.getRandomValues` |
-| **Heavy Web Apps** (full GitHub UI, YouTube, Discord, big React/Next.js SPAs) | Partial | Still in progress; see [site scoreboard](docs/site-scoreboard-m4.md) |
+## Building from Source
 
-### HTML5, Graphics & Media
-| Feature | Status | Notes |
-| :--- | :---: | :--- |
-| **HTML5 Parser & Controls** (`<dialog>`, `<details>`, `<template>`, `<picture>`) | Yes | Tested against HTML5lib suite |
-| **SVG** (inline `<svg>` and SVG inside `<img>` / CSS masks) | Yes | Crisp vector icons and graphics |
-| **Canvas 2D** (`roundRect`, `ellipse`, dashed lines, `Path2D`) | Yes | Modern 2D drawing APIs |
-| **JPEG / PNG / GIF** | Yes | With CPUID-gated MMX fast paths |
-| **WebP & HTML5 `<video>` Streaming** | Planned | Not yet implemented |
-
-### Platforms & Hardware
-| Target | Status | Notes |
-| :--- | :---: | :--- |
-| **Linux (x86 / x86_64, GCC 13+)** | Yes | Primary build & CI target |
-| **Windows 95 OSR2 - XP (Pentium II, zero SSE)** | Partial | Cross-builds pass automated Win95 API & zero-SSE checks; final static packaging & real-hardware Win95 boot testing in progress ([audit](docs/win95-cross-audit.md)) |
-| **Native Windows Build (VC6 SP5)** | Yes | Enforced automatically on every change |
-
----
-
-## Good to Know
-
-- **What actually works (visually audited, low-JS / content sites):** [example.com](https://example.com/), [Hacker News](https://news.ycombinator.com/), [Python Docs](https://docs.python.org/3/), [Wikipedia](https://en.wikipedia.org/), [Lobsters](https://lobste.rs/), [DuckDuckGo Lite](https://lite.duckduckgo.com/lite/), [NPR Text](https://text.npr.org/), and similar documentation sites, wikis, blogs, and self-hosted tools.
-- **What does not work reliably yet:** Sites behind modern JS anti-bot / challenge walls (Google Search results, Cloudflare-gated Stack Overflow, logged-out Reddit) and heavy SPA web apps (GitHub, YouTube, MDN, BBC, Ars Technica) are either blocked by anti-bot JS or still being brought up. See [docs/live-site-audit-2026-12-06.md](docs/live-site-audit-2026-12-06.md) for the last site-by-site visual audit.
-- **Security note:** Single-process Gecko 1.8.1 on vintage Windows has no modern OS sandbox. Use it behind a home router for browsing, docs, forums, and retro computing, not for banking or sensitive accounts.
-
----
-
-## Quick Build
-
-Check your environment first (full Linux, MinGW, and VC6 instructions live in [docs/building.md](docs/building.md)):
+Full Linux, MinGW-w64 cross-compile, and VC6 SP5 instructions are in [docs/building.md](docs/building.md).
 
 ```bash
+python3 scripts/setup_dev.py
 python3 scripts/check_env.py
-```
 
-**Linux:**
-```bash
+# Linux
 MOZCONFIG="$PWD/mozconfig-linux.txt" make -f client.mk build
-./obj-linux-release/dist/bin/retrozilla https://en.wikipedia.org/
-```
 
-**Windows 95 / Pentium II (cross-compiled from Linux):**
-```bash
+# Windows 95 / Pentium II (cross-compiled from Linux)
 MOZCONFIG="$PWD/mozconfig-win32-pentium2.txt" make -f client.mk build
-# Output: obj-win32-pentium2/dist/bin/retrozilla.exe
-```
 
-**Run the full verification gate:**
-```bash
+# Verification gate
 python3 scripts/gate.py
 ```
 
----
+## Branches & Contributing
 
-## Contributing & Credits
-
-Bug reports, vintage hardware screenshots, and pull requests against `nightly` are welcome.
-- **Build guide:** [docs/building.md](docs/building.md)
-- **Portability & engineering rules:** [AGENTS.md](AGENTS.md) and [contributing.md](contributing.md)
-- **Open work:** tracked on a personal board kept outside this repository (see the Personal Kanban Board section of [AGENTS.md](AGENTS.md)); file bugs and requests through GitHub Issues
-
-Built on the work of the original Mozilla / SeaMonkey / Gecko 1.8.1 contributors and upstream RetroZilla by [rn10950](https://github.com/rn10950/RetroZilla) ([website](https://rn10950.github.io/RetroZillaWeb/)).
+- **Branches:** `release/2.4` (2.4.x releases), `nightly` (default dev branch; target PRs here), `master` (upstream mirror).
+- **Guides:** [docs/building.md](docs/building.md), [docs/RELEASING.md](docs/RELEASING.md), [AGENTS.md](AGENTS.md), and [contributing.md](contributing.md).
+- **Credits:** Built on Mozilla / SeaMonkey / Gecko 1.8.1 and upstream RetroZilla by [rn10950](https://github.com/rn10950/RetroZilla).

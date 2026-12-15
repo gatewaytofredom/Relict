@@ -577,7 +577,8 @@ pref("network.http.redirection-limit", 20);
 
 // Enable http compression: comment this out in case of problems with 1.1
 // NOTE: support for "compress" has been disabled per bug 196406.
-pref("network.http.accept-encoding" ,"gzip,deflate");
+// "br" is Brotli, decoded by the vendored C89 decoder in modules/brotli.
+pref("network.http.accept-encoding" ,"gzip,deflate,br");
 
 pref("network.http.pipelining"      , false);
 pref("network.http.spdy.enabled.http2", true);
@@ -801,6 +802,12 @@ pref("intl.locale.matchOS",                 false);
 pref("intl.fallbackCharsetList.ISO-8859-1", "windows-1252");
 pref("font.language.group",                 "chrome://navigator/locale/navigator.properties");
 
+// @font-face user fonts: decode WOFF2 containers with the vendored Brotli
+// decoder (modules/brotli) and register the CSS font-family name as an alias
+// of the sfnt internal name so aliased families match elements.
+pref("retrozilla.font-face.woff2", true);
+pref("retrozilla.font-face.alias", true);
+
 pref("images.dither", "auto");
 pref("security.directory",              "");
 
@@ -1000,6 +1007,8 @@ pref("layout.css.report_errors", true);
 pref("layout.css.pointer-events-html.enabled", true);
 pref("layout.css.text-shadow.enabled", true);
 pref("layout.css.intrinsic-sizing.enabled", true);
+pref("layout.css.calc-layout-time.enabled", true);
+pref("layout.css.blend-borderimage-rtl.enabled", true);
 
 // pref to permit users to make verified SOAP calls by default
 pref("capability.policy.default.SOAPCall.invokeVerifySourceHeader", "allAccess");

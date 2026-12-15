@@ -37,6 +37,7 @@
 
 #include "nsLayoutUtils.h"
 #include "nsIFrame.h"
+#include "nsStyleStruct.h"
 #include "nsPresContext.h"
 #include "nsIContent.h"
 #include "nsFrameList.h"
@@ -730,6 +731,267 @@ nsLayoutUtils::RZEvalTransformMath(const nsCSSValue& aNode,
   return PR_FALSE;
 }
 
+/* static */ PRBool
+nsLayoutUtils::RZIsCSSMathValue(const nsCSSValue& aValue)
+{
+  if (eCSSUnit_Array != aValue.GetUnit()) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* arr = aValue.GetArrayValue();
+  if (!arr || arr->Count() < 2 ||
+      eCSSUnit_Enumerated != arr->Item(0).GetUnit()) {
+    return PR_FALSE;
+  }
+  PRInt32 fn = arr->Item(0).GetIntValue();
+  return (fn == NS_CSS_MATH_CALC || fn == NS_CSS_MATH_MIN ||
+          fn == NS_CSS_MATH_MAX || fn == NS_CSS_MATH_CLAMP ||
+          fn == NS_CSS_MATH_ADD || fn == NS_CSS_MATH_SUB ||
+          fn == NS_CSS_MATH_MUL || fn == NS_CSS_MATH_DIV);
+}
+
+static PRBool
+RZEvalMathNodeWithBasis(const nsCSSValue& aNode,
+                        nsStyleContext* aStyleContext,
+                        nsPresContext* aPresContext,
+                        double aPercentBasis,
+                        PRBool aPercentDefinite,
+                        float aScaleTwips,
+                        PRInt32 aDepth,
+                        double& aOutVal,
+                        PRBool& aOutIsLength)
+{
+  if (aDepth > 32) {
+    return PR_FALSE;
+  }
+  nsCSSUnit unit = aNode.GetUnit();
+  if (eCSSUnit_Pixel == unit) {
+    aOutVal = (double)aNode.GetFloatValue() * (double)aScaleTwips;
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (eCSSUnit_Percent == unit) {
+    if (!aPercentDefinite) {
+      return PR_FALSE;
+    }
+    aOutVal = aPercentBasis * (double)aNode.GetPercentValue();
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (eCSSUnit_Number == unit) {
+    aOutVal = (double)aNode.GetFloatValue();
+    aOutIsLength = PR_FALSE;
+    return PR_TRUE;
+  }
+  if (aNode.IsFixedLengthUnit()) {
+    aOutVal = (double)aNode.GetLengthTwips();
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (eCSSUnit_EM == unit || eCSSUnit_Char == unit ||
+      eCSSUnit_EN == unit || eCSSUnit_XHeight == unit) {
+    nscoord fsz = aStyleContext
+      ? aStyleContext->GetStyleFont()->mFont.size
+      : (aPresContext ? aPresContext->GetDefaultFont(kPresContext_DefaultVariableFont_ID)->size : 0);
+    double mult = (eCSSUnit_EN == unit || eCSSUnit_XHeight == unit) ? 0.5 : 1.0;
+    aOutVal = (double)aNode.GetFloatValue() * (double)fsz * mult;
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (eCSSUnit_RootEM == unit) {
+    nscoord rootSize = 0;
+    if (aStyleContext) {
+      nsStyleContext* root = aStyleContext;
+      while (root->GetParent()) {
+        root = root->GetParent();
+      }
+      rootSize = root->GetStyleFont()->mFont.size;
+    } else if (aPresContext) {
+      rootSize = aPresContext->GetDefaultFont(kPresContext_DefaultVariableFont_ID)->size;
+    }
+    aOutVal = (double)aNode.GetFloatValue() * (double)rootSize;
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (aPresContext &&
+      (eCSSUnit_ViewportWidth == unit || eCSSUnit_ViewportHeight == unit ||
+       eCSSUnit_ViewportMin == unit || eCSSUnit_ViewportMax == unit)) {
+    nsRect vis = aPresContext->GetVisibleArea();
+    nscoord dim = vis.width;
+    if (eCSSUnit_ViewportHeight == unit) {
+      dim = vis.height;
+    } else if (eCSSUnit_ViewportMin == unit) {
+      dim = vis.width < vis.height ? vis.width : vis.height;
+    } else if (eCSSUnit_ViewportMax == unit) {
+      dim = vis.width > vis.height ? vis.width : vis.height;
+    }
+    aOutVal = (double)dim * ((double)aNode.GetFloatValue() / 100.0);
+    aOutIsLength = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (eCSSUnit_Array != unit) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* arr = aNode.GetArrayValue();
+  if (!arr || arr->Count() < 2 ||
+      eCSSUnit_Enumerated != arr->Item(0).GetUnit()) {
+    return PR_FALSE;
+  }
+  PRInt32 fn = arr->Item(0).GetIntValue();
+  if (NS_CSS_MATH_CALC == fn) {
+    return RZEvalMathNodeWithBasis(arr->Item(1), aStyleContext, aPresContext,
+                                   aPercentBasis, aPercentDefinite, aScaleTwips,
+                                   aDepth + 1, aOutVal, aOutIsLength);
+  }
+  if (NS_CSS_MATH_ADD == fn || NS_CSS_MATH_SUB == fn) {
+    if (arr->Count() < 3) return PR_FALSE;
+    double lhs = 0.0, rhs = 0.0;
+    PRBool lhsLen = PR_FALSE, rhsLen = PR_FALSE;
+    if (!RZEvalMathNodeWithBasis(arr->Item(1), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, lhs, lhsLen) ||
+        !RZEvalMathNodeWithBasis(arr->Item(2), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, rhs, rhsLen)) {
+      return PR_FALSE;
+    }
+    if (lhsLen != rhsLen) {
+      if (lhsLen && rhs == 0.0) {
+        rhsLen = PR_TRUE;
+      } else if (rhsLen && lhs == 0.0) {
+        lhsLen = PR_TRUE;
+      } else {
+        return PR_FALSE;
+      }
+    }
+    aOutVal = (NS_CSS_MATH_ADD == fn) ? (lhs + rhs) : (lhs - rhs);
+    aOutIsLength = lhsLen;
+    return PR_TRUE;
+  }
+  if (NS_CSS_MATH_MUL == fn) {
+    if (arr->Count() < 3) return PR_FALSE;
+    double lhs = 0.0, rhs = 0.0;
+    PRBool lhsLen = PR_FALSE, rhsLen = PR_FALSE;
+    if (!RZEvalMathNodeWithBasis(arr->Item(1), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, lhs, lhsLen) ||
+        !RZEvalMathNodeWithBasis(arr->Item(2), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, rhs, rhsLen)) {
+      return PR_FALSE;
+    }
+    if (lhsLen && rhsLen) {
+      return PR_FALSE;
+    }
+    aOutVal = lhs * rhs;
+    aOutIsLength = lhsLen || rhsLen;
+    return PR_TRUE;
+  }
+  if (NS_CSS_MATH_DIV == fn) {
+    if (arr->Count() < 3) return PR_FALSE;
+    double lhs = 0.0, rhs = 0.0;
+    PRBool lhsLen = PR_FALSE, rhsLen = PR_FALSE;
+    if (!RZEvalMathNodeWithBasis(arr->Item(1), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, lhs, lhsLen) ||
+        !RZEvalMathNodeWithBasis(arr->Item(2), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, rhs, rhsLen)) {
+      return PR_FALSE;
+    }
+    if (rhsLen || rhs == 0.0) {
+      return PR_FALSE;
+    }
+    aOutVal = lhs / rhs;
+    aOutIsLength = lhsLen;
+    return PR_TRUE;
+  }
+  if (NS_CSS_MATH_CLAMP == fn) {
+    if (arr->Count() < 4) return PR_FALSE;
+    double lo = 0.0, val = 0.0, hi = 0.0;
+    PRBool loLen = PR_FALSE, valLen = PR_FALSE, hiLen = PR_FALSE;
+    if (!RZEvalMathNodeWithBasis(arr->Item(1), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, lo, loLen) ||
+        !RZEvalMathNodeWithBasis(arr->Item(2), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, val, valLen) ||
+        !RZEvalMathNodeWithBasis(arr->Item(3), aStyleContext, aPresContext,
+                                 aPercentBasis, aPercentDefinite, aScaleTwips,
+                                 aDepth + 1, hi, hiLen)) {
+      return PR_FALSE;
+    }
+    if (val > hi) val = hi;
+    if (val < lo) val = lo;
+    aOutVal = val;
+    aOutIsLength = valLen || loLen || hiLen;
+    return PR_TRUE;
+  }
+  if (NS_CSS_MATH_MIN == fn || NS_CSS_MATH_MAX == fn) {
+    double best = 0.0;
+    PRBool bestLen = PR_FALSE;
+    PRUint32 i;
+    for (i = 1; i < arr->Count(); i++) {
+      double cur = 0.0;
+      PRBool curLen = PR_FALSE;
+      if (!RZEvalMathNodeWithBasis(arr->Item((PRUint16)i), aStyleContext,
+                                   aPresContext, aPercentBasis,
+                                   aPercentDefinite, aScaleTwips,
+                                   aDepth + 1, cur, curLen)) {
+        return PR_FALSE;
+      }
+      if (1 == i) {
+        best = cur;
+        bestLen = curLen;
+      } else {
+        if ((NS_CSS_MATH_MIN == fn && cur < best) ||
+            (NS_CSS_MATH_MAX == fn && cur > best)) {
+          best = cur;
+        }
+        bestLen = bestLen || curLen;
+      }
+    }
+    aOutVal = best;
+    aOutIsLength = bestLen;
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
+/* static */ PRBool
+nsLayoutUtils::RZEvalMathValue(const nsCSSValue& aNode,
+                               nsStyleContext* aStyleContext,
+                               nsPresContext* aPresContext,
+                               double aPercentBasis,
+                               PRBool aPercentDefinite,
+                               double& aOutTwips)
+{
+  if (!RZIsCSSMathValue(aNode)) {
+    return PR_FALSE;
+  }
+  float scale = aPresContext ? aPresContext->ScaledPixelsToTwips() : 15.0f;
+  double val = 0.0;
+  PRBool isLen = PR_FALSE;
+  if (!RZEvalMathNodeWithBasis(aNode, aStyleContext, aPresContext,
+                               aPercentBasis, aPercentDefinite, scale,
+                               0, val, isLen)) {
+    return PR_FALSE;
+  }
+  if (!isLen) {
+    if (val == 0.0) {
+      aOutTwips = 0.0;
+      return PR_TRUE;
+    }
+    return PR_FALSE;
+  }
+  if (val != val) {
+    return PR_FALSE;
+  }
+  if (val > 100000000.0) val = 100000000.0;
+  if (val < -100000000.0) val = -100000000.0;
+  aOutTwips = val;
+  return PR_TRUE;
+}
+
 PRBool
 nsLayoutUtils::IsVisibleForHitTesting(nsIFrame* aFrame)
 {
@@ -744,4 +1006,49 @@ nsLayoutUtils::IsVisibleForHitTesting(nsIFrame* aFrame)
   }
 #endif
   return PR_TRUE;
+}
+
+/* RetroZilla: TRUE when the point (in the frame's coordinate space) falls
+   inside the frame's clip-path: inset() shape, if any. */
+PRBool
+nsLayoutUtils::PointInClipPathInset(nsIFrame* aFrame, const nsPoint& aPt)
+{
+#ifdef MOZ_SVG
+  const nsStyleSVGReset* svgReset = aFrame->GetStyleSVGReset();
+  if (!svgReset || eCSSUnit_Array != svgReset->mClipPathInset.GetUnit() ||
+      !svgReset->mClipPathInset.GetArrayValue()) {
+    return PR_TRUE;
+  }
+  nsCSSValue::Array* arr = svgReset->mClipPathInset.GetArrayValue();
+  if (arr->Count() < 1) {
+    return PR_TRUE;
+  }
+  nsSize size = aFrame->GetSize();
+  float scale = aFrame->GetPresContext()->ScaledPixelsToTwips();
+  nsRect r(0, 0, size.width, size.height);
+  nscoord insets[4];
+  PRUint32 k;
+  for (k = 0; k < 4; k++) {
+    insets[k] = 0;
+    if (k < arr->Count()) {
+      const nsCSSValue& v = arr->Item((PRUint16)k);
+      if (eCSSUnit_Percent == v.GetUnit()) {
+        float base = (k == 0 || k == 2) ? (float)size.height : (float)size.width;
+        insets[k] = (nscoord)(base * v.GetPercentValue());
+      }
+      else if (eCSSUnit_Pixel == v.GetUnit()) {
+        insets[k] = (nscoord)(v.GetFloatValue() * scale);
+      }
+    }
+  }
+  r.x += insets[3];
+  r.y += insets[0];
+  r.width -= insets[3] + insets[1];
+  r.height -= insets[0] + insets[2];
+  if (r.width < 0) r.width = 0;
+  if (r.height < 0) r.height = 0;
+  return r.Contains(aPt);
+#else
+  return PR_TRUE;
+#endif
 }

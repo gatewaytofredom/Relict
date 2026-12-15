@@ -103,6 +103,11 @@ NS_NewSVGClipPathElement(nsIContent **aResult, nsINodeInfo *aNodeInfo);
 nsresult
 NS_NewSVGTextPathElement(nsIContent **aResult, nsINodeInfo *aNodeInfo);
 
+/* RetroZilla: atoms for the SVG <a> and <pattern> tags, which have no
+   nsSVGAtoms entry of their own.  NS_NewAtom interns, so these aliases are
+   the same atoms as any other "a"/"pattern" atom in the process. */
+static nsIAtom *sSVGAAnchorAtom = nsnull;
+static nsIAtom *sSVGPatternAtom = nsnull;
 
 nsresult
 NS_NewSVGElement(nsIContent** aResult, nsINodeInfo *aNodeInfo)
@@ -118,7 +123,20 @@ NS_NewSVGElement(nsIContent** aResult, nsINodeInfo *aNodeInfo)
     doc->EnsureCatalogStyleSheet(kSVGStyleSheetURI);
 
   nsIAtom *name = aNodeInfo->NameAtom();
-  
+
+  if (!sSVGAAnchorAtom) sSVGAAnchorAtom = NS_NewAtom("a");
+  if (!sSVGPatternAtom) sSVGPatternAtom = NS_NewAtom("pattern");
+
+  /* RetroZilla: inline SVG <a> is a link container (rendered like a group,
+     with href/xlink:href attributes); <mask> and <pattern> are non-rendered
+     definition containers, created as defs-class elements. */
+  if (name == sSVGAAnchorAtom)
+    return NS_NewSVGGElement(aResult, aNodeInfo);
+  if (name == nsSVGAtoms::mask)
+    return NS_NewSVGDefsElement(aResult, aNodeInfo);
+  if (name == sSVGPatternAtom)
+    return NS_NewSVGDefsElement(aResult, aNodeInfo);
+
   if (name == nsSVGAtoms::polyline)
     return NS_NewSVGPolylineElement(aResult, aNodeInfo);
   if (name == nsSVGAtoms::polygon)

@@ -54,8 +54,28 @@
 #include "nsISupportsPrimitives.h"
 
 #include "nsAutoPtr.h"
+#include "nsServiceManagerUtils.h"
+#include "nsIPrefBranch.h"
+
+#include "png.h"
 
 NS_IMPL_ISUPPORTS1(nsICODecoder, imgIDecoder)
+
+/* PNG-in-ICO payloads are capped so a hostile directory entry cannot make
+ * us buffer unbounded data (256x256 favicons are tiny). */
+#define RZ_ICO_MAX_PNG_BYTES (32u * 1024u * 1024u)
+
+static void PNGAPI rz_png_error_cb(png_structp png_ptr, png_const_charp msg)
+{
+  (void)msg;
+  longjmp(png_ptr->jmpbuf, 1);
+}
+
+static void PNGAPI rz_png_warn_cb(png_structp png_ptr, png_const_charp msg)
+{
+  (void)png_ptr;
+  (void)msg;
+}
 
 #define ICONCOUNTOFFSET 4
 #define DIRENTRYOFFSET 6
@@ -151,6 +171,10 @@ nsICODecoder::nsICODecoder()
   mDecodingAndMask = PR_FALSE;
   mDecodedBuffer = nsnull;
   mAlphaBuffer = nsnull;
+  mPNGBuffer = nsnull;
+  mPNGBufferLen = mPNGBufferSize = 0;
+  mPNGPhase = 0;
+  mPNGEnabled = PR_TRUE;
   memset(mDirEntryArray, 0, sizeof(mDirEntryArray));
   memset(mBIHraw, 0, sizeof(mBIHraw));
 }
@@ -170,6 +194,13 @@ NS_IMETHODIMP nsICODecoder::Init(imgILoad *aLoad)
   mFrame = do_CreateInstance("@mozilla.org/gfx/image/frame;2");
   if (!mFrame)
     return NS_ERROR_OUT_OF_MEMORY;
+
+  /* Feature switch for PNG-encoded ICO entries (default on). */
+  PRBool pngEnabled = PR_TRUE;
+  nsCOMPtr<nsIPrefBranch> prefs = do_GetService("@mozilla.org/preferences-service;1");
+  if (prefs)
+    prefs->GetBoolPref("image.ico.png.enabled", &pngEnabled);
+  mPNGEnabled = (PRPackedBool)(pngEnabled ? 1 : 0);
 
   return aLoad->SetImage(mImage);
 }
@@ -200,6 +231,10 @@ NS_IMETHODIMP nsICODecoder::Close()
   mDecodingAndMask = PR_FALSE;
   free(mDecodedBuffer);
   free(mAlphaBuffer);
+  free(mPNGBuffer);
+  mPNGBuffer = nsnull;
+  mPNGBufferLen = mPNGBufferSize = 0;
+  mPNGPhase = 0;
 
   return NS_OK;
 }
@@ -297,6 +332,79 @@ nsresult nsICODecoder::ProcessData(const char* aBuffer, PRUint32 aCount) {
   while (aCount && mPos < mImageOffset) { // Skip to our offset
     mPos++; aBuffer++; aCount--;
   }
+
+  // PNG-in-ICO: sniff the first 8 bytes at the image offset for the PNG
+  // signature before treating the payload as a BMP.  mPNGPhase:
+  // 0 = undecided, 1 = sniffing, 2 = accumulating PNG, 3 = PNG decoded,
+  // 4 = confirmed BMP.
+  if (mPNGPhase == 0 && mPNGEnabled && mPos >= mImageOffset)
+    mPNGPhase = 1;
+
+  if (mPNGPhase == 1 && aCount > 0) {
+    while (aCount > 0 && mPNGBufferLen < 8) {
+      if (mPNGBufferSize < 8) {
+        PRUint8* newBuf = (PRUint8*)realloc(mPNGBuffer, 8);
+        if (!newBuf)
+          return NS_ERROR_OUT_OF_MEMORY;
+        mPNGBuffer = newBuf;
+        mPNGBufferSize = 8;
+      }
+      mPNGBuffer[mPNGBufferLen++] = (PRUint8)*aBuffer;
+      aBuffer++; aCount--; mPos++;
+    }
+    if (mPNGBufferLen == 8) {
+      static const PRUint8 pngSig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+      if (memcmp(mPNGBuffer, pngSig, 8) == 0) {
+        if (mDirEntry.mBytesInRes < 8 ||
+            mDirEntry.mBytesInRes > RZ_ICO_MAX_PNG_BYTES)
+          return NS_ERROR_FAILURE;
+        mPNGPhase = 2;
+      } else {
+        // Not a PNG: hand the sniffed bytes to the BMP info header path.
+        memcpy(mBIHraw, mPNGBuffer, 8);
+        mPNGBufferLen = 0;
+        mPNGPhase = 4;
+      }
+    } else {
+      return NS_OK; // need more data to finish the signature
+    }
+  }
+
+  if (mPNGPhase == 2) {
+    // Accumulate the PNG payload until the directory entry size is reached.
+    PRUint32 expected = mDirEntry.mBytesInRes;
+    PRUint32 remaining = expected - mPNGBufferLen;
+    PRUint32 toCopy = (aCount < remaining) ? aCount : remaining;
+    if (toCopy) {
+      if (mPNGBufferLen + toCopy > mPNGBufferSize) {
+        PRUint32 newSize = mPNGBufferSize ? mPNGBufferSize : 4096;
+        while (newSize < mPNGBufferLen + toCopy) {
+          if (newSize > PR_UINT32_MAX / 2)
+            return NS_ERROR_FAILURE;
+          newSize *= 2;
+        }
+        PRUint8* newBuf = (PRUint8*)realloc(mPNGBuffer, newSize);
+        if (!newBuf)
+          return NS_ERROR_OUT_OF_MEMORY;
+        mPNGBuffer = newBuf;
+        mPNGBufferSize = newSize;
+      }
+      memcpy(mPNGBuffer + mPNGBufferLen, aBuffer, toCopy);
+      mPNGBufferLen += toCopy;
+      aBuffer += toCopy;
+      aCount -= toCopy;
+      mPos += toCopy;
+    }
+    if (mPNGBufferLen == expected) {
+      nsresult pngRv = DecodePNGPayload();
+      mPNGPhase = 3;
+      return pngRv;
+    }
+    return NS_OK;
+  }
+
+  if (mPNGPhase == 3)
+    return NS_OK; // PNG payload fully handled; ignore any trailing bytes
 
   if (mCurrIcon == mNumIcons && mPos >= mImageOffset && mPos < mImageOffset + BITMAPINFOSIZE) {
     // We've found the icon.
@@ -619,5 +727,192 @@ void nsICODecoder::ProcessInfoHeader() {
   mBIH.yppm = LITTLE_TO_NATIVE32(mBIH.yppm);
   mBIH.colors = LITTLE_TO_NATIVE32(mBIH.colors);
   mBIH.important_colors = LITTLE_TO_NATIVE32(mBIH.important_colors);
+}
+
+/* Scratch state for one progressive PNG-in-ICO decode. */
+typedef struct {
+  nsICODecoder* dec;
+  PRUint8* line;
+  PRUint8* alpha;
+  PRUint32 width, height, bpr, abpr;
+  png_uint_32 rowbytes;
+  int channels;
+} RZICOPNGState;
+
+void PNGAPI
+nsICODecoder::png_info_callback(png_structp png_ptr, png_infop info_ptr)
+{
+  RZICOPNGState* st = (RZICOPNGState*)png_get_progressive_ptr(png_ptr);
+  nsICODecoder* dec = st->dec;
+  png_uint_32 width, height;
+  int bit_depth, color_type, interlace_type, compression_type, filter_type;
+  gfx_format format;
+  nsresult rv;
+
+  png_get_IHDR(png_ptr, info_ptr, &width, &height, &bit_depth, &color_type,
+               &interlace_type, &compression_type, &filter_type);
+
+  /* ICO entries are at most 256x256; enforce the cap and overflow-safe
+   * size math on everything derived from the header. */
+  if (width == 0 || height == 0 || width > 256 || height > 256)
+    png_error(png_ptr, "PNG-in-ICO: bad dimensions");
+  if (width > PR_UINT32_MAX / 4 || height > PR_UINT32_MAX / (width * 4))
+    png_error(png_ptr, "PNG-in-ICO: dimensions overflow");
+  if (interlace_type != PNG_INTERLACE_NONE)
+    png_error(png_ptr, "PNG-in-ICO: interlaced payload not supported");
+
+  if (color_type == PNG_COLOR_TYPE_PALETTE)
+    png_set_expand(png_ptr);
+  if (color_type == PNG_COLOR_TYPE_GRAY && bit_depth < 8)
+    png_set_expand(png_ptr);
+  if (png_get_valid(png_ptr, info_ptr, PNG_INFO_tRNS))
+    png_set_expand(png_ptr);
+  if (bit_depth == 16)
+    png_set_strip_16(png_ptr);
+  if (color_type == PNG_COLOR_TYPE_GRAY ||
+      color_type == PNG_COLOR_TYPE_GRAY_ALPHA)
+    png_set_gray_to_rgb(png_ptr);
+#if defined(XP_WIN) || defined(XP_OS2) || defined(XP_BEOS) || defined(MOZ_WIDGET_PHOTON)
+  png_set_bgr(png_ptr);
+#endif
+
+  png_read_update_info(png_ptr, info_ptr);
+  st->channels = png_get_channels(png_ptr, info_ptr);
+  if (st->channels != 3 && st->channels != 4)
+    png_error(png_ptr, "PNG-in-ICO: bad channel count");
+  st->rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+  if (st->rowbytes > PR_UINT32_MAX / height)
+    png_error(png_ptr, "PNG-in-ICO: row size overflow");
+  st->width = (PRUint32)width;
+  st->height = (PRUint32)height;
+
+  rv = dec->mImage->Init((PRInt32)width, (PRInt32)height, dec->mObserver);
+  if (NS_FAILED(rv))
+    png_error(png_ptr, "PNG-in-ICO: container init failed");
+  if (dec->mIsCursor) {
+    nsCOMPtr<nsIProperties> props(do_QueryInterface(dec->mImage));
+    if (props) {
+      nsCOMPtr<nsISupportsPRUint32> intwrapx = do_CreateInstance("@mozilla.org/supports-PRUint32;1");
+      nsCOMPtr<nsISupportsPRUint32> intwrapy = do_CreateInstance("@mozilla.org/supports-PRUint32;1");
+      if (intwrapx && intwrapy) {
+        intwrapx->SetData(dec->mDirEntry.mXHotspot);
+        intwrapy->SetData(dec->mDirEntry.mYHotspot);
+        props->Set("hotspotX", intwrapx);
+        props->Set("hotspotY", intwrapy);
+      }
+    }
+  }
+  rv = dec->mObserver->OnStartContainer(nsnull, dec->mImage);
+  if (NS_FAILED(rv))
+    png_error(png_ptr, "PNG-in-ICO: OnStartContainer failed");
+
+  format = gfxIFormats::RGB;
+  if (st->channels == 4)
+    dec->mImage->GetPreferredAlphaChannelFormat(&format);
+#if defined(XP_WIN) || defined(XP_OS2) || defined(XP_BEOS) || defined(MOZ_WIDGET_PHOTON)
+  format += 1; // RGB to BGR
+#endif
+
+  rv = dec->mFrame->Init(0, 0, (PRInt32)width, (PRInt32)height, format, 24);
+  if (NS_FAILED(rv))
+    png_error(png_ptr, "PNG-in-ICO: frame init failed");
+  rv = dec->mImage->AppendFrame(dec->mFrame);
+  if (NS_FAILED(rv))
+    png_error(png_ptr, "PNG-in-ICO: AppendFrame failed");
+  dec->mObserver->OnStartFrame(nsnull, dec->mFrame);
+
+  dec->mFrame->GetImageBytesPerRow(&st->bpr);
+  dec->mFrame->GetAlphaBytesPerRow(&st->abpr);
+  if (st->bpr < width * 3 || (st->channels == 4 && st->abpr < width))
+    png_error(png_ptr, "PNG-in-ICO: frame row too small");
+
+  st->line = (PRUint8*)malloc(st->bpr);
+  if (!st->line)
+    png_error(png_ptr, "PNG-in-ICO: out of memory");
+  if (st->channels == 4) {
+    st->alpha = (PRUint8*)malloc(st->abpr);
+    if (!st->alpha)
+      png_error(png_ptr, "PNG-in-ICO: out of memory");
+  }
+}
+
+void PNGAPI
+nsICODecoder::png_row_callback(png_structp png_ptr, png_bytep new_row,
+                               png_uint_32 row_num, int pass)
+{
+  RZICOPNGState* st = (RZICOPNGState*)png_get_progressive_ptr(png_ptr);
+  (void)pass;
+  if (!new_row || row_num >= st->height)
+    return;
+
+  if (st->channels == 3) {
+    if (st->bpr > st->rowbytes)
+      memset(st->line, 0, st->bpr);
+    memcpy(st->line, new_row, st->rowbytes);
+    st->dec->mFrame->SetImageData(st->line, st->bpr, (PRUint32)row_num * st->bpr);
+  } else {
+    PRUint32 x;
+    PRUint8* cptr = st->line;
+    PRUint8* aptr = st->alpha;
+    const png_byte* p = new_row;
+    memset(st->alpha, 0, st->abpr);
+    for (x = 0; x < st->width; x++) {
+      *cptr++ = *p++;
+      *cptr++ = *p++;
+      *cptr++ = *p++;
+      *aptr++ = *p++;
+    }
+    st->dec->mFrame->SetAlphaData(st->alpha, st->abpr, (PRUint32)row_num * st->abpr);
+    st->dec->mFrame->SetImageData(st->line, st->bpr, (PRUint32)row_num * st->bpr);
+  }
+}
+
+/* Decode a buffered PNG payload (PNG-encoded ICO entry) into mFrame using
+ * the in-tree libpng progressive reader.  All allocations are
+ * overflow-checked and freed on every exit path so malformed payloads
+ * cannot leak. */
+nsresult nsICODecoder::DecodePNGPayload()
+{
+  png_structp png_ptr;
+  png_infop info_ptr;
+  RZICOPNGState st;
+
+  png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                   rz_png_error_cb, rz_png_warn_cb);
+  if (!png_ptr)
+    return NS_ERROR_OUT_OF_MEMORY;
+  info_ptr = png_create_info_struct(png_ptr);
+  if (!info_ptr) {
+    png_destroy_read_struct(&png_ptr, NULL, NULL);
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+
+  st.dec = this;
+  st.line = nsnull;
+  st.alpha = nsnull;
+  st.width = st.height = st.bpr = st.abpr = 0;
+  st.rowbytes = 0;
+  st.channels = 0;
+
+  png_set_progressive_read_fn(png_ptr, &st,
+                              png_info_callback, png_row_callback, NULL);
+
+  if (setjmp(png_ptr->jmpbuf)) {
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+    free(st.line);
+    free(st.alpha);
+    return NS_ERROR_FAILURE;
+  }
+
+  png_process_data(png_ptr, info_ptr, mPNGBuffer, mPNGBufferLen);
+
+  nsIntRect r(0, 0, (PRInt32)st.width, (PRInt32)st.height);
+  mObserver->OnDataAvailable(nsnull, mFrame, &r);
+  mObserver->OnStopFrame(nsnull, mFrame);
+
+  png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+  free(st.line);
+  free(st.alpha);
+  return NS_OK;
 }
 

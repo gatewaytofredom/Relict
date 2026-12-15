@@ -489,6 +489,32 @@ protected:
                        nsStyleContext* aContext,
                        PRBool& aInherited);
 
+  static PRBool RZIsBlendBorderImageRTLEnabled();
+
+  void RZComputeMixBlendMode(const struct nsCSSDisplay& aDisplayData,
+                             nsStyleDisplay* aDisplay,
+                             const nsStyleDisplay* aParentDisplay,
+                             nsStyleContext* aContext,
+                             PRBool& aInherited);
+
+  void RZApplyLogicalOffsets(const struct nsCSSPosition& aPosData,
+                             nsStylePosition* aPos,
+                             const nsStylePosition* aParentPos,
+                             nsStyleContext* aContext,
+                             PRBool& aInherited);
+
+  void RZApplyLogicalBorders(const struct nsCSSMargin& aMarginData,
+                             nsStyleBorder* aBorder,
+                             const nsStyleBorder* aParentBorder,
+                             nsStyleContext* aContext,
+                             PRBool& aInherited);
+
+  void RZComputeBorderImage(const struct nsCSSMargin& aMarginData,
+                            nsStyleBorder* aBorder,
+                            const nsStyleBorder* aParentBorder,
+                            nsStyleContext* aContext,
+                            PRBool& aInherited);
+
   void RZComputeAnimData(const struct nsCSSDisplay& aDisplayData,
                          nsStyleDisplay* aDisplay,
                          const nsStyleDisplay* aParentDisplay,

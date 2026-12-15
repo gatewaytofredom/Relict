@@ -152,6 +152,39 @@ struct nsStyleColor : public nsStyleStruct {
   nscolor mColor;                 // [inherited]
 };
 
+/* RetroZilla: one entry per background layer for multi-layer backgrounds
+   (comma-separated "background" shorthand) and for 3/4-value edge-offset
+   background positions.  Layer 0 (the top-most layer) is mirrored into the
+   classic nsStyleBackground members below so existing consumers keep
+   working; when mLayers is non-null it holds all layers (mLayers[0] is the
+   top-most) and the painter renders them bottom-to-top.  All members are
+   deep-copied by the nsStyleBackground copy constructor. */
+struct nsStyleBackgroundLayer {
+  nsStyleBackgroundLayer();
+  nsStyleBackgroundLayer(const nsStyleBackgroundLayer& aOther);
+  ~nsStyleBackgroundLayer();
+
+  nsCOMPtr<imgIRequest> mImage;  // image layer; null for gradient/none
+  nsCSSValue mGradient;          // eCSSUnit_Array gradient, or Null
+  nsCSSValue mSize;              // background-size (Array or single), Null = auto
+  PRUint8 mRepeat;               // NS_STYLE_BG_REPEAT_*
+  PRUint8 mAttachment;           // NS_STYLE_BG_ATTACHMENT_*
+  PRUint8 mOrigin;               // NS_STYLE_BG_ORIGIN_*
+  PRUint8 mClip;                 // NS_STYLE_BG_CLIP_*
+
+  /* Resolved position per axis: mPosXMode/mPosYMode 0 = percent (mFloat),
+     1 = length (mCoord), 2 = edge offset (mCoord = offset from the edge
+     named by mPosXEdge/mPosYEdge: 0 = left/top, 1 = right/bottom). */
+  PRUint8 mPosXMode;
+  PRUint8 mPosYMode;
+  PRUint8 mPosXEdge;
+  PRUint8 mPosYEdge;
+  union {
+    nscoord mCoord;
+    float   mFloat;
+  } mPosX, mPosY;
+};
+
 struct nsStyleBackground : public nsStyleStruct {
   nsStyleBackground(nsPresContext* aPresContext);
   nsStyleBackground(const nsStyleBackground& aOther);
@@ -204,6 +237,13 @@ struct nsStyleBackground : public nsStyleStruct {
   nsCOMPtr<imgIRequest> mMaskImage;   // [reset] mask-image or null
   nsCSSValue mMaskSize;           // [reset] eCSSUnit_Array or Null
   nsCSSValue mMaskPosition;       // [reset] eCSSUnit_Array (1-2 items) or Null
+
+  /* RetroZilla: multi-layer backgrounds.  mLayers is a heap array of
+     mLayerCount layer objects (mLayers[0] = top-most layer) or null for a
+     classic single-layer background.  Owned by this struct: deep-copied by
+     the copy constructor and freed by the destructor. */
+  PRUint32 mLayerCount;              // [reset]
+  nsStyleBackgroundLayer** mLayers;  // [reset]
 
   PRBool IsTransparent() const
   {
@@ -358,8 +398,22 @@ struct nsRZBoxShadowItem {
                            const nsRZBoxShadowItem* aB);
 };
 
+struct nsRZBorderImageData {
+  nsCSSValue mSource;
+  nsCOMPtr<imgIRequest> mImageRequest;
+  nsCSSValue mSlice;
+  nsCSSValue mWidth;
+  nsCSSValue mOutset;
+  nsCSSValue mRepeat;
+
+  nsRZBorderImageData();
+  nsRZBorderImageData(const nsRZBorderImageData& aOther);
+  ~nsRZBorderImageData();
+  PRBool Equals(const nsRZBorderImageData& aOther) const;
+};
+
 struct nsStyleBorder: public nsStyleStruct {
-  nsStyleBorder() : mBorderColors(nsnull), mBoxShadow(nsnull) {};
+  nsStyleBorder() : mBorderColors(nsnull), mBoxShadow(nsnull), mBorderImage(nsnull) {};
   nsStyleBorder(nsPresContext* aContext);
   nsStyleBorder(const nsStyleBorder& aBorder);
   ~nsStyleBorder(void) {
@@ -370,6 +424,8 @@ struct nsStyleBorder: public nsStyleStruct {
     }
     nsRZBoxShadowItem::DestroyList(mBoxShadow);
     mBoxShadow = nsnull;
+    delete mBorderImage;
+    mBorderImage = nsnull;
   };
 
   NS_DEFINE_STATIC_STYLESTRUCTID_ACCESSOR(eStyleStruct_Border)
@@ -386,6 +442,16 @@ struct nsStyleBorder: public nsStyleStruct {
   PRUint8       mFloatEdge;       // [reset] see nsStyleConsts.h
   nsBorderColors** mBorderColors; // [reset] multiple levels of color for a border.
   nsRZBoxShadowItem* mBoxShadow;  // [reset] box-shadow list (null = none)
+  nsRZBorderImageData* mBorderImage; // [reset] border-image data (null = none)
+
+  PRBool HasBorderImage() const {
+    if (!mBorderImage) {
+      return PR_FALSE;
+    }
+    nsCSSUnit u = mBorderImage->mSource.GetUnit();
+    return u == eCSSUnit_URL || u == eCSSUnit_Array ||
+           mBorderImage->mImageRequest != nsnull;
+  }
 
   void EnsureBorderColors() {
     if (!mBorderColors) {
@@ -708,6 +774,11 @@ struct nsRZFlexGridData {
   nsCSSValue    mGridTemplateRows;
   nsCSSValue    mGridColumn;
   nsCSSValue    mGridRow;
+  /* RetroZilla: grid placement longhands (grid-column/row-start/end) */
+  nsCSSValue    mGridColumnStart;
+  nsCSSValue    mGridColumnEnd;
+  nsCSSValue    mGridRowStart;
+  nsCSSValue    mGridRowEnd;
   nsCSSValue    mGridGap;
   nsCSSValue    mGridTemplateAreas;
   nsCSSValue    mGridArea;
@@ -803,6 +874,7 @@ struct nsStyleTextReset : public nsStyleStruct {
   PRUint8 mTextDecoration;              // [reset] see nsStyleConsts.h
   PRUint8 mUnicodeBidi;                 // [reset] see nsStyleConsts.h
   PRUint8 mTextOverflow;                // [reset] see nsStyleConsts.h
+  PRInt32 mWebkitLineClamp;             // [reset] (extension) 0 = none
 
   nsStyleCoord  mVerticalAlign;         // [reset] see nsStyleConsts.h for enums
 };
@@ -947,14 +1019,23 @@ struct nsStyleDisplay : public nsStyleStruct {
      marker for cover/contain/scale-down) */
   nsCSSValue mObjectFit;        // [reset]
 
+  /* RetroZilla: object-position (nsCSSValue array of 1-2 position
+     components: keyword/percent/length), consumed by nsImageFrame */
+  nsCSSValue mObjectPosition;   // [reset]
+
   /* RetroZilla (card 214): CSS filter function list or none */
   nsCSSValue mFilter;           // [reset]
+  PRUint8    mMixBlendMode;     // [reset] see NS_STYLE_MIX_BLEND_MODE_*
 
   /* CSS Animations & Transitions (refcounted, null when unused) */
   nsRZAnimData* mAnimData;      // [reset]
 
   PRBool HasFilter() const {
     return eCSSUnit_Array == mFilter.GetUnit();
+  }
+
+  PRBool HasMixBlendMode() const {
+    return NS_STYLE_MIX_BLEND_MODE_NORMAL != mMixBlendMode;
   }
 
   PRBool IsBlockLevel() const {return (NS_STYLE_DISPLAY_BLOCK == mDisplay) ||
@@ -1478,6 +1559,10 @@ struct nsStyleSVGReset : public nsStyleStruct {
 
   nsStyleSVGPaint  mStopColor;        // [reset]
   nsCOMPtr<nsIURI> mClipPath;         // [reset]
+  /* RetroZilla: clip-path: inset() shape for HTML elements, stored as an
+     nsCSSValue array of 1-4 length/percent insets (top right bottom left);
+     eCSSUnit_Null when the clip-path is a URL or none. */
+  nsCSSValue       mClipPathInset;    // [reset]
   float            mStopOpacity;      // [reset]
   PRUint8          mDominantBaseline; // [reset] see nsStyleConsts.h
 };

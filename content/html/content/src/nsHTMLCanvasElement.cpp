@@ -424,6 +424,119 @@ nsHTMLCanvasElement::ToDataURLImpl(const nsAString& aMimeType,
   return NS_OK;
 }
 
+// nsHTMLCanvasElement::toBlob
+//
+// Valid calls (arguments are read from the JS call context):
+//  toBlob(callback);                  -- defaults to image/png
+//  toBlob(callback, type);            -- uses given type
+//  toBlob(callback, type, params);    -- encoder params (e.g. quality)
+// The callback is invoked with a Blob-like object ({size, type}).
+
+NS_IMETHODIMP
+nsHTMLCanvasElement::ToBlob()
+{
+  nsresult rv;
+
+  // if there's no context, it's an error to call toBlob.
+  if (!mCurrentContext)
+    return NS_ERROR_FAILURE;
+
+  // Feature pref so the API can be disabled for negative-control proof runs.
+  if (!nsContentUtils::GetBoolPref("canvas.2d.text-transform.enabled", PR_TRUE))
+    return NS_OK; /* disabled: never invoke the callback */
+
+  nsCOMPtr<nsIXPCNativeCallContext> ncc;
+  rv = nsContentUtils::XPConnect()->
+    GetCurrentNativeCallContext(getter_AddRefs(ncc));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (!ncc)
+    return NS_ERROR_FAILURE;
+
+  JSContext *ctx = nsnull;
+  rv = ncc->GetJSContext(&ctx);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  PRUint32 argc = 0;
+  jsval *argv = nsnull;
+  ncc->GetArgc(&argc);
+  ncc->GetArgvPtr(&argv);
+
+  if (argc < 1 || !JSVAL_IS_OBJECT(argv[0]) || JSVAL_IS_NULL(argv[0]))
+    return NS_ERROR_DOM_TYPE_MISMATCH_ERR;
+
+  JSObject *callback = JSVAL_TO_OBJECT(argv[0]);
+
+  nsAutoString mimeType(NS_LITERAL_STRING("image/png"));
+  nsAutoString encoderOptions;
+  if (argc >= 2 && JSVAL_IS_STRING(argv[1])) {
+    JSString *type = JS_ValueToString(ctx, argv[1]);
+    if (type)
+      mimeType = NS_REINTERPRET_CAST(PRUnichar*, JS_GetStringChars(type));
+  }
+  if (argc >= 3 && JSVAL_IS_STRING(argv[2])) {
+    JSString *params = JS_ValueToString(ctx, argv[2]);
+    if (params)
+      encoderOptions = NS_REINTERPRET_CAST(PRUnichar*, JS_GetStringChars(params));
+  }
+
+  // encode the canvas contents so we know the blob size
+  nsCOMPtr<nsIInputStream> imgStream;
+  NS_ConvertUTF16toUTF8 mime8(mimeType);
+  rv = mCurrentContext->GetInputStream(mime8, encoderOptions,
+                                       getter_AddRefs(imgStream));
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  PRUint32 bufSize = 0;
+  rv = imgStream->Available(&bufSize);
+  NS_ENSURE_SUCCESS(rv, rv);
+  bufSize += 16;
+  PRUint32 imgSize = 0;
+  char *imgData = (char*) PR_Malloc(bufSize);
+  if (!imgData)
+    return NS_ERROR_OUT_OF_MEMORY;
+  PRUint32 numRead = 0;
+  while ((rv = imgStream->Read(&imgData[imgSize], bufSize - imgSize,
+                               &numRead)) == NS_OK && numRead > 0) {
+    imgSize += numRead;
+    if (imgSize == bufSize) {
+      bufSize *= 2;
+      char *newData = (char*) PR_Realloc(imgData, bufSize);
+      if (!newData) {
+        PR_Free(imgData);
+        return NS_ERROR_OUT_OF_MEMORY;
+      }
+      imgData = newData;
+    }
+  }
+  PR_Free(imgData);
+
+  // build a Blob-like object: { size: <bytes>, type: <mime> }
+  JSObject *blob = JS_NewObject(ctx, NULL, NULL, NULL);
+  if (!blob)
+    return NS_ERROR_OUT_OF_MEMORY;
+  nsAutoGCRoot blobRoot(&blob, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  NS_ConvertUTF16toUTF8 mimeType8(mimeType);
+  JSString *typeStr = JS_NewStringCopyZ(ctx, mimeType8.get());
+  if (!typeStr)
+    return NS_ERROR_OUT_OF_MEMORY;
+
+  if (!JS_DefineProperty(ctx, blob, "size", INT_TO_JSVAL((PRInt32)imgSize),
+                         NULL, NULL, 0) ||
+      !JS_DefineProperty(ctx, blob, "type", STRING_TO_JSVAL(typeStr),
+                         NULL, NULL, 0))
+    return NS_ERROR_FAILURE;
+
+  jsval blobVal = OBJECT_TO_JSVAL(blob);
+  jsval funVal = OBJECT_TO_JSVAL(callback);
+  jsval rval = JSVAL_VOID;
+  JS_CallFunctionValue(ctx, nsnull, funVal, 1, &blobVal, &rval);
+
+  return NS_OK;
+}
+
 NS_IMETHODIMP
 nsHTMLCanvasElement::GetContext(const nsAString& aContextId,
                                 nsISupports **aContext)

@@ -264,6 +264,12 @@ CSS_PROP_DISPLAY(transform, transform, Transform, Display, mTransform, eCSSType_
 CSS_PROP_DISPLAY(transform-origin, transform_origin, TransformOrigin, Display, mTransformOrigin, eCSSType_Value, nsnull)
 /* RetroZilla (card 036) */
 CSS_PROP_DISPLAY(object-fit, object_fit, ObjectFit, Display, mObjectFit, eCSSType_Value, nsnull)
+/* RetroZilla: object-position (aligns object-fit images inside the content
+   box).  Stored as an nsCSSValue array of 1-2 position components.
+   Excluded from the CSS2 tearoff like the other internal props. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_DISPLAY(object-position, object_position, ObjectPosition, Display, mObjectPosition, eCSSType_Value, nsnull)
+#endif /* !defined(CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_SHORTHAND(-moz-border-radius, _moz_border_radius, MozBorderRadius)
 CSS_PROP_BORDER(-moz-border-radius-topleft, _moz_border_radius_topLeft, MozBorderRadiusTopleft, Margin, mBorderRadius.mTop, eCSSType_Value, nsnull)
 CSS_PROP_BORDER(-moz-border-radius-topright, _moz_border_radius_topRight, MozBorderRadiusTopright, Margin, mBorderRadius.mRight, eCSSType_Value, nsnull)
@@ -467,6 +473,17 @@ CSS_PROP_POSITION(grid-template-columns, grid_template_columns, GridTemplateColu
 CSS_PROP_POSITION(grid-template-rows, grid_template_rows, GridTemplateRows, Position, mGridTemplateRows, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(grid-column, grid_column, GridColumn, Position, mGridColumn, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(grid-row, grid_row, GridRow, Position, mGridRow, eCSSType_Value, nsnull)
+/* RetroZilla: grid placement longhands (grid-column-start/end,
+   grid-row-start/end).  Stored like grid-column/grid-row as nsCSSValue
+   line values; nsGridContainerFrame combines them (falling back to the
+   grid-column/grid-row shorthand values when a longhand is unset).
+   Excluded from the CSS2 tearoff like the other internal grid props. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_POSITION(grid-column-start, grid_column_start, GridColumnStart, Position, mGridColumnStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-column-end, grid_column_end, GridColumnEnd, Position, mGridColumnEnd, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-row-start, grid_row_start, GridRowStart, Position, mGridRowStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(grid-row-end, grid_row_end, GridRowEnd, Position, mGridRowEnd, eCSSType_Value, nsnull)
+#endif /* !defined(CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_POSITION(grid-gap, grid_gap, GridGap, Position, mGridGap, eCSSType_Value, nsnull)
 /* RetroZilla (card 145): CSS Grid named areas + grid-area placement +
    grid-template shorthand.  Values are stored as nsCSSValue (String for a
@@ -507,20 +524,20 @@ CSS_PROP_POSITION(order, order, Order, Position, mOrder, eCSSType_Value, nsnull)
    nsIDOMCSS2Properties accessors; they are still parsed, cascaded, and
    reachable via getPropertyValue()/setProperty(). */
 #ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
-CSS_PROP_MARGIN(margin-inline-start, margin_inline_start, MarginInlineStart, Margin, mMargin.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_MARGIN(margin-inline-end, margin_inline_end, MarginInlineEnd, Margin, mMargin.mRight, eCSSType_Value, nsnull)
+CSS_PROP_SHORTHAND(margin-inline-start, margin_inline_start, MarginInlineStart)
+CSS_PROP_SHORTHAND(margin-inline-end, margin_inline_end, MarginInlineEnd)
 CSS_PROP_MARGIN(margin-block-start, margin_block_start, MarginBlockStart, Margin, mMargin.mTop, eCSSType_Value, nsnull)
 CSS_PROP_MARGIN(margin-block-end, margin_block_end, MarginBlockEnd, Margin, mMargin.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(margin-inline, margin_inline, MarginInline)
 CSS_PROP_SHORTHAND(margin-block, margin_block, MarginBlock)
-CSS_PROP_PADDING(padding-inline-start, padding_inline_start, PaddingInlineStart, Margin, mPadding.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_PADDING(padding-inline-end, padding_inline_end, PaddingInlineEnd, Margin, mPadding.mRight, eCSSType_Value, nsnull)
+CSS_PROP_SHORTHAND(padding-inline-start, padding_inline_start, PaddingInlineStart)
+CSS_PROP_SHORTHAND(padding-inline-end, padding_inline_end, PaddingInlineEnd)
 CSS_PROP_PADDING(padding-block-start, padding_block_start, PaddingBlockStart, Margin, mPadding.mTop, eCSSType_Value, nsnull)
 CSS_PROP_PADDING(padding-block-end, padding_block_end, PaddingBlockEnd, Margin, mPadding.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(padding-inline, padding_inline, PaddingInline)
 CSS_PROP_SHORTHAND(padding-block, padding_block, PaddingBlock)
-CSS_PROP_POSITION(inset-inline-start, inset_inline_start, InsetInlineStart, Position, mOffset.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_POSITION(inset-inline-end, inset_inline_end, InsetInlineEnd, Position, mOffset.mRight, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(inset-inline-start, inset_inline_start, InsetInlineStart, Position, mOffsetStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(inset-inline-end, inset_inline_end, InsetInlineEnd, Position, mOffsetEnd, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(inset-block-start, inset_block_start, InsetBlockStart, Position, mOffset.mTop, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(inset-block-end, inset_block_end, InsetBlockEnd, Position, mOffset.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(inset, inset, Inset)
@@ -655,6 +672,10 @@ CSS_PROP_DISPLAY(filter, filter, Filter, Display, mFilter, eCSSType_Value, nsnul
    of the list so existing eCSSProperty_* enums do not shift. */
 #ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
 CSS_PROP_TEXTRESET(text-overflow, text_overflow, TextOverflow, Text, mTextOverflow, eCSSType_Value, kTextOverflowKTable)
+/* RetroZilla: -webkit-line-clamp (multi-line ellipsis clamp count).
+   Appended at the END of the list so existing eCSSProperty_* enums do not
+   shift. */
+CSS_PROP_TEXTRESET(-webkit-line-clamp, _webkit_line_clamp, WebkitLineClamp, Text, mWebkitLineClamp, eCSSType_Value, nsnull)
 /* RetroZilla: CSS Grid auto-flow, auto-tracks, and independent
    justify-items / justify-self. Appended at the END so existing
    eCSSProperty_* enums do not shift. */
@@ -683,6 +704,24 @@ CSS_PROP_DISPLAY(transition-duration, transition_duration, TransitionDuration, D
 CSS_PROP_DISPLAY(transition-timing-function, transition_timing_function, TransitionTimingFunction, Display, mTransitionTimingFunction, eCSSType_Value, kTimingFunctionKTable)
 CSS_PROP_DISPLAY(transition-delay, transition_delay, TransitionDelay, Display, mTransitionDelay, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(transition, transition, Transition)
+
+/* RetroZilla: RTL logical border longhands, mix-blend-mode, and border-image.
+   Appended at the END so existing eCSSProperty_* enums do not shift. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_BORDER(border-inline-start-width, border_inline_start_width, BorderInlineStartWidth, Margin, mBorderStartWidth, eCSSType_Value, kBorderWidthKTable)
+CSS_PROP_BORDER(border-inline-start-style, border_inline_start_style, BorderInlineStartStyle, Margin, mBorderStartStyle, eCSSType_Value, kBorderStyleKTable)
+CSS_PROP_BORDER(border-inline-start-color, border_inline_start_color, BorderInlineStartColor, Margin, mBorderStartColor, eCSSType_Value, kBorderColorKTable)
+CSS_PROP_BORDER(border-inline-end-width, border_inline_end_width, BorderInlineEndWidth, Margin, mBorderEndWidth, eCSSType_Value, kBorderWidthKTable)
+CSS_PROP_BORDER(border-inline-end-style, border_inline_end_style, BorderInlineEndStyle, Margin, mBorderEndStyle, eCSSType_Value, kBorderStyleKTable)
+CSS_PROP_BORDER(border-inline-end-color, border_inline_end_color, BorderInlineEndColor, Margin, mBorderEndColor, eCSSType_Value, kBorderColorKTable)
+CSS_PROP_DISPLAY(mix-blend-mode, mix_blend_mode, MixBlendMode, Display, mMixBlendMode, eCSSType_Value, kMixBlendModeKTable)
+CSS_PROP_BORDER(border-image-source, border_image_source, BorderImageSource, Margin, mBorderImageSource, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-slice, border_image_slice, BorderImageSlice, Margin, mBorderImageSlice, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-width, border_image_width, BorderImageWidth, Margin, mBorderImageWidth, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-outset, border_image_outset, BorderImageOutset, Margin, mBorderImageOutset, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-repeat, border_image_repeat, BorderImageRepeat, Margin, mBorderImageRepeat, eCSSType_Value, kBorderImageRepeatKTable)
+CSS_PROP_SHORTHAND(border-image, border_image, BorderImage)
+#endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 
 // Callers that want information on the properties that are in
 // the style structs but not in the nsCSS* structs should define

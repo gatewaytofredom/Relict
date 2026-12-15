@@ -1,0 +1,10 @@
+{
+  "file": "rz-js-es2016-symbols.js",
+  "min_pass": 40,
+  "proof": {
+    "scheme": "https",
+    "expect_fail": [
+      "proof-proof-control"
+    ]
+  }
+}
