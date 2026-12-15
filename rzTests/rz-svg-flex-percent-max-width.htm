@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SVG percentage width and min/max-width clamping in flex and block</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-size: 16px; }
+  .banner {
+    display: flex;
+    align-items: center;
+    width: 700px;
+    padding: 0 20px;
+  }
+  .logo {
+    margin: 0;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .logo-link {
+    display: block;
+  }
+  .logo-svg {
+    display: block;
+    width: 100%;
+    max-width: 244px;
+    height: 80px;
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+    gap: 16px;
+  }
+  .search-wrap {
+    flex-shrink: 1;
+  }
+  .search-bar {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    border: 1px solid #888;
+    border-radius: 20px;
+    height: 40px;
+  }
+  .search-icon {
+    flex: 0 0 38px;
+    width: 38px;
+    height: 38px;
+  }
+  .nav-btn {
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+  }
+  .clamped-box {
+    width: 600px;
+  }
+  .svg-max {
+    width: 100%;
+    max-width: 200px;
+    height: 60px;
+  }
+  .svg-min {
+    width: 40px;
+    min-width: 120px;
+    height: 20px;
+    min-height: 50px;
+  }
+  .svg-pct-no-max-flex {
+    display: flex;
+    width: 700px;
+  }
+  .svg-pct-no-max {
+    display: block;
+    width: 100%;
+    height: 80px;
+  }
+  .sibling-fixed {
+    margin-left: auto;
+    width: 100px;
+    height: 40px;
+  }
+</style>
+</head>
+<body>
+<div class="banner" id="banner">
+  <h1 class="logo" id="logo">
+    <a class="logo-link" href="#">
+      <svg class="logo-svg" id="logoSvg" viewBox="0 0 244 80" width="244" height="80">
+        <rect width="244" height="80" fill="#446"/>
+      </svg>
+    </a>
+  </h1>
+  <div class="nav" id="nav">
+    <div class="search-wrap" id="searchWrap">
+      <div class="search-bar" id="searchBar">
+        <span class="search-icon" id="searchIcon"></span>
+      </div>
+    </div>
+    <div class="nav-btn"></div>
+    <div class="nav-btn"></div>
+  </div>
+</div>
+
+<div class="clamped-box">
+  <svg class="svg-max" id="svgMax" viewBox="0 0 200 60" width="200" height="60">
+    <rect width="200" height="60" fill="#644"/>
+  </svg>
+  <svg class="svg-min" id="svgMin" viewBox="0 0 120 50" width="40" height="20">
+    <rect width="120" height="50" fill="#464"/>
+  </svg>
+</div>
+
+<div class="svg-pct-no-max-flex">
+  <div id="pctFlexItem" style="min-width:0;flex-shrink:1">
+    <svg class="svg-pct-no-max" id="svgPctNoMax" viewBox="0 0 244 80" width="244" height="80">
+      <rect width="244" height="80" fill="#466"/>
+    </svg>
+  </div>
+  <div class="sibling-fixed" id="siblingFixed"></div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var lines = [];
+  function check(id, cond, msg) {
+    lines.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var logoR = document.getElementById("logo").getBoundingClientRect();
+  var logoSvgR = document.getElementById("logoSvg").getBoundingClientRect();
+  var searchWrapR = document.getElementById("searchWrap").getBoundingClientRect();
+  var searchBarR = document.getElementById("searchBar").getBoundingClientRect();
+  var svgMaxR = document.getElementById("svgMax").getBoundingClientRect();
+  var svgMinR = document.getElementById("svgMin").getBoundingClientRect();
+  var pctItemR = document.getElementById("pctFlexItem").getBoundingClientRect();
+  var siblingR = document.getElementById("siblingFixed").getBoundingClientRect();
+
+  check("svg-flex-logo-width",
+    Math.abs(logoR.width - 244) <= 2,
+    "logo h1 width=" + logoR.width.toFixed(1) + " (expected ~244)");
+  check("svg-flex-svg-width",
+    Math.abs(logoSvgR.width - 244) <= 2,
+    "logo svg width=" + logoSvgR.width.toFixed(1) + " (expected ~244)");
+  check("svg-flex-search-not-squished",
+    Math.abs(searchBarR.width - 40) <= 2 && Math.abs(searchWrapR.width - 40) <= 2,
+    "searchBar=" + searchBarR.width.toFixed(1) + " searchWrap=" + searchWrapR.width.toFixed(1) + " (expected ~40)");
+  check("svg-block-max-width",
+    Math.abs(svgMaxR.width - 200) <= 2,
+    "svgMax width=" + svgMaxR.width.toFixed(1) + " (expected ~200)");
+  check("svg-block-min-width-height",
+    Math.abs(svgMinR.width - 120) <= 2 && Math.abs(svgMinR.height - 50) <= 2,
+    "svgMin=" + svgMinR.width.toFixed(1) + "x" + svgMinR.height.toFixed(1) + " (expected ~120x50)");
+  check("svg-pct-indefinite-flex-item",
+    Math.abs(pctItemR.width - 244) <= 2 && Math.abs(siblingR.width - 100) <= 2,
+    "pctItem=" + pctItemR.width.toFixed(1) + " sibling=" + siblingR.width.toFixed(1) + " (expected 244, 100)");
+
+  document.getElementById("out").textContent = lines.join("\n");
+})();
+</script>
+</body>
+</html>

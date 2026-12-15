@@ -927,14 +927,35 @@ RZ_GetIntrinsicISizes(nsPresContext*           aPresContext,
 
   const nsStyleDisplay* disp = aFrame->GetStyleDisplay();
   PRBool isScroll = (aFrame->GetType() == nsLayoutAtoms::scrollFrame);
-  if (!isScroll &&
-      (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
-       disp->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX)) {
-    out = RZComputeFlexIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
-  } else if (!isScroll &&
-             (disp->mDisplay == NS_STYLE_DISPLAY_GRID ||
-              disp->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID)) {
-    out = RZComputeGridIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
+  PRBool isFlexDisp = (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+                       disp->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX);
+  PRBool isGridDisp = (disp->mDisplay == NS_STYLE_DISPLAY_GRID ||
+                       disp->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID);
+  if (isFlexDisp || isGridDisp) {
+    nsIFrame* target = aFrame;
+    nscoord scrollBP = 0;
+    if (isScroll) {
+      nsIFrame* scrolled = aFrame->GetFirstChild(nsnull);
+      if (scrolled) {
+        target = scrolled;
+        nsHTMLReflowState scrollRS(aPresContext, aParentReflowState, aFrame,
+                                   nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
+        scrollBP = scrollRS.mComputedBorderPadding.LeftRight();
+      } else {
+        target = nsnull;
+      }
+    }
+    if (target) {
+      out = isFlexDisp
+        ? RZComputeFlexIntrinsicISizes(aPresContext, target, aParentReflowState, aForceRefresh)
+        : RZComputeGridIntrinsicISizes(aPresContext, target, aParentReflowState, aForceRefresh);
+      if (isScroll && scrollBP > 0) {
+        out.minISize += scrollBP;
+        out.prefISize += scrollBP;
+      }
+    } else {
+      out = RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+    }
   } else if (aFrame->GetType() == nsLayoutAtoms::imageFrame) {
     nsCOMPtr<nsIImageFrame> imgFrame(do_QueryInterface(aFrame));
     nsSize imgSize(0, 0);

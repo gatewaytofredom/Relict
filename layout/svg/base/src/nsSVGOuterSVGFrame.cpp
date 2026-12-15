@@ -430,6 +430,7 @@ nsSVGOuterSVGFrame::Init(nsPresContext*  aPresContext,
 static float
 RZResolveSVGAxis(PRBool aIsDocumentRoot, PRBool aSpecified,
                  nscoord aComputed, nscoord aCBSizeTwips,
+                 PRBool aCBIndefinite,
                  const nsStyleCoord& aCoord, PRBool aHasAttr,
                  nsISVGSVGElement* aSVGElement, PRBool aWidth,
                  float aPxPerTwips)
@@ -443,7 +444,8 @@ RZResolveSVGAxis(PRBool aIsDocumentRoot, PRBool aSpecified,
   if (!aIsDocumentRoot && eStyleUnit_Coord == aCoord.GetUnit()) {
     return (float)aCoord.GetCoordValue() * aPxPerTwips;
   }
-  if (!aIsDocumentRoot && eStyleUnit_Percent == aCoord.GetUnit()) {
+  if (!aIsDocumentRoot && eStyleUnit_Percent == aCoord.GetUnit() &&
+      !aCBIndefinite) {
     return (float)aCBSizeTwips * aPxPerTwips * aCoord.GetPercentValue();
   }
   if (aHasAttr || aIsDocumentRoot) {
@@ -465,6 +467,37 @@ RZResolveSVGAxis(PRBool aIsDocumentRoot, PRBool aSpecified,
     }
   }
   return -1.0f;
+}
+
+static float
+RZClampSVGAxis(float aVal, nscoord aComputedMin, nscoord aComputedMax,
+               const nsStyleCoord& aMinCoord, const nsStyleCoord& aMaxCoord,
+               nscoord aCBSizeTwips, PRBool aCBIndefinite, float aPxPerTwips)
+{
+  float maxPx = -1.0f;
+  if (aComputedMax != NS_UNCONSTRAINEDSIZE && aComputedMax >= 0) {
+    maxPx = (float)aComputedMax * aPxPerTwips;
+  } else if (eStyleUnit_Coord == aMaxCoord.GetUnit()) {
+    maxPx = (float)aMaxCoord.GetCoordValue() * aPxPerTwips;
+  } else if (eStyleUnit_Percent == aMaxCoord.GetUnit() && !aCBIndefinite) {
+    maxPx = (float)aCBSizeTwips * aPxPerTwips * aMaxCoord.GetPercentValue();
+  }
+  if (maxPx >= 0.0f && aVal > maxPx) {
+    aVal = maxPx;
+  }
+
+  float minPx = -1.0f;
+  if (aComputedMin > 0) {
+    minPx = (float)aComputedMin * aPxPerTwips;
+  } else if (eStyleUnit_Coord == aMinCoord.GetUnit()) {
+    minPx = (float)aMinCoord.GetCoordValue() * aPxPerTwips;
+  } else if (eStyleUnit_Percent == aMinCoord.GetUnit() && !aCBIndefinite) {
+    minPx = (float)aCBSizeTwips * aPxPerTwips * aMinCoord.GetPercentValue();
+  }
+  if (minPx > 0.0f && aVal < minPx) {
+    aVal = minPx;
+  }
+  return aVal;
 }
 
 NS_IMETHODIMP
@@ -663,39 +696,91 @@ nsSVGOuterSVGFrame::Reflow(nsPresContext*          aPresContext,
   }
   PRBool hasIntrinsicRatio = (vbWidth > 0.0f && vbHeight > 0.0f);
 
+  PRBool cbWidthIndefinite =
+    (aReflowState.mComputedWidth == NS_INTRINSICSIZE &&
+     aReflowState.availableWidth == NS_UNCONSTRAINEDSIZE);
+  PRBool cbHeightIndefinite =
+    (aReflowState.mComputedHeight == NS_INTRINSICSIZE &&
+     aReflowState.availableHeight == NS_UNCONSTRAINEDSIZE);
+
   float width = RZResolveSVGAxis(isDocumentRoot, widthSpecified,
                                  aReflowState.mComputedWidth, preferredRect.width,
+                                 cbWidthIndefinite,
                                  pos->mWidth,
                                  mContent->HasAttr(kNameSpaceID_None, nsSVGAtoms::width),
                                  SVGElement.get(), PR_TRUE,
                                  pxPerTwips);
   float height = RZResolveSVGAxis(isDocumentRoot, heightSpecified,
                                   aReflowState.mComputedHeight, preferredRect.height,
+                                  cbHeightIndefinite,
                                   pos->mHeight,
                                   mContent->HasAttr(kNameSpaceID_None, nsSVGAtoms::height),
                                   SVGElement.get(), PR_FALSE,
                                   pxPerTwips);
 
-  PRBool usedDefaultSize = PR_FALSE;
+  PRBool updateCoordCtx = PR_FALSE;
+  if (!isDocumentRoot) {
+    if (width >= 0.0f) {
+      float clampedW = RZClampSVGAxis(width, aReflowState.mComputedMinWidth,
+                                      aReflowState.mComputedMaxWidth,
+                                      pos->mMinWidth, pos->mMaxWidth,
+                                      preferredRect.width, cbWidthIndefinite,
+                                      pxPerTwips);
+      if (clampedW != width) {
+        width = clampedW;
+        updateCoordCtx = PR_TRUE;
+      }
+    }
+    if (height >= 0.0f) {
+      float clampedH = RZClampSVGAxis(height, aReflowState.mComputedMinHeight,
+                                      aReflowState.mComputedMaxHeight,
+                                      pos->mMinHeight, pos->mMaxHeight,
+                                      preferredRect.height, cbHeightIndefinite,
+                                      pxPerTwips);
+      if (clampedH != height) {
+        height = clampedH;
+        updateCoordCtx = PR_TRUE;
+      }
+    }
+  }
+
   if (width < 0.0f && height < 0.0f) {
     width  = kDefaultSVGWidth;
     height = kDefaultSVGHeight;
-    usedDefaultSize = PR_TRUE;
+    updateCoordCtx = PR_TRUE;
   } else if (width < 0.0f) {
     width = hasIntrinsicRatio ? height * (vbWidth / vbHeight)
                               : kDefaultSVGWidth;
-    usedDefaultSize = PR_TRUE;
+    updateCoordCtx = PR_TRUE;
   } else if (height < 0.0f) {
     height = hasIntrinsicRatio ? width * (vbHeight / vbWidth)
                                : kDefaultSVGHeight;
-    usedDefaultSize = PR_TRUE;
+    updateCoordCtx = PR_TRUE;
+  }
+
+  if (!isDocumentRoot) {
+    float finalW = RZClampSVGAxis(width, aReflowState.mComputedMinWidth,
+                                  aReflowState.mComputedMaxWidth,
+                                  pos->mMinWidth, pos->mMaxWidth,
+                                  preferredRect.width, cbWidthIndefinite,
+                                  pxPerTwips);
+    float finalH = RZClampSVGAxis(height, aReflowState.mComputedMinHeight,
+                                  aReflowState.mComputedMaxHeight,
+                                  pos->mMinHeight, pos->mMaxHeight,
+                                  preferredRect.height, cbHeightIndefinite,
+                                  pxPerTwips);
+    if (finalW != width || finalH != height) {
+      width = finalW;
+      height = finalH;
+      updateCoordCtx = PR_TRUE;
+    }
   }
 
   aDesiredSize.width = (int)(width*twipsPerPx);
   aDesiredSize.height = (int)(height*twipsPerPx);
 
-  if (usedDefaultSize) {
-    /* Make the SVG viewport (coord context) match the resolved default
+  if (updateCoordCtx) {
+    /* Make the SVG viewport (coord context) match the resolved/clamped
        box instead of the whole visible area, so percentage-sized child
        elements and the viewBox->viewport transform use the real size. */
     nsCOMPtr<nsIDOMSVGRect> finalR;
