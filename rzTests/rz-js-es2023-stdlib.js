@@ -40,7 +40,9 @@ function throwsType(fn, expectedName) {
     var withPos = src.with(2, 99);
     var withNeg = src.with(-1, 77);
 
-    var sparse = [1, , 3];
+    var sparse = new Array(3);
+    sparse[0] = 1;
+    sparse[2] = 3;
     var sparseRev = sparse.toReversed();
     var sparseWith = sparse.with(0, 10);
 
