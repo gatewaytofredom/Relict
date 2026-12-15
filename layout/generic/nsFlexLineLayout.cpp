@@ -387,10 +387,13 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
                          nscoord& aTotalLineCross)
 {
   nsStyleContext* sc = aContainer->GetStyleContext();
-  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
-      sc->GetParent()) {
+  PRBool isScrolledContent = (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent);
+  if (isScrolledContent && sc->GetParent()) {
     sc = sc->GetParent();
   }
+  const nsHTMLReflowState& constraintRS =
+    (isScrolledContent && aReflowState.parentReflowState)
+      ? *aReflowState.parentReflowState : aReflowState;
   const nsStylePosition* pos = sc->GetStylePosition();
   PRBool isRTL = (aContainer->GetStyleVisibility()->mDirection == NS_STYLE_DIRECTION_RTL);
   PRBool mainReverse = (aIsRow && isRTL) ? !aIsReverse : aIsReverse;
@@ -417,10 +420,10 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
       }
     }
   }
-  nscoord containerMinCross = aIsRow ? aReflowState.mComputedMinHeight
-                                     : aReflowState.mComputedMinWidth;
-  nscoord containerMaxCross = aIsRow ? aReflowState.mComputedMaxHeight
-                                     : aReflowState.mComputedMaxWidth;
+  nscoord containerMinCross = aIsRow ? constraintRS.mComputedMinHeight
+                                     : constraintRS.mComputedMinWidth;
+  nscoord containerMaxCross = aIsRow ? constraintRS.mComputedMaxHeight
+                                     : constraintRS.mComputedMaxWidth;
   if (containerMinCross < 0) containerMinCross = 0;
   aTotalLineCross = aCrossGap * (nLines > 0 ? nLines - 1 : 0);
   for (lIdx = 0; lIdx < nLines; ++lIdx) {
@@ -498,10 +501,10 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
     crossCursor += ln->crossSize + aCrossGap + crossExtraGap;
   }
 
-  nscoord containerMinMain = aIsRow ? aReflowState.mComputedMinWidth
-                                    : aReflowState.mComputedMinHeight;
-  nscoord containerMaxMain = aIsRow ? aReflowState.mComputedMaxWidth
-                                    : aReflowState.mComputedMaxHeight;
+  nscoord containerMinMain = aIsRow ? constraintRS.mComputedMinWidth
+                                    : constraintRS.mComputedMinHeight;
+  nscoord containerMaxMain = aIsRow ? constraintRS.mComputedMaxWidth
+                                    : constraintRS.mComputedMaxHeight;
   if (containerMinMain < 0) containerMinMain = 0;
 
   aMaxLineMain = 0;

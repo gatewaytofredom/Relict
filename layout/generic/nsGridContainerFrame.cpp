@@ -1533,8 +1533,8 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
 
   nsStyleContext* sc = GetStyleContext();
-  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
-      sc->GetParent()) {
+  PRBool isScrolledContent = (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent);
+  if (isScrolledContent && sc->GetParent()) {
     sc = sc->GetParent();
   }
   const nsStylePosition* pos = sc->GetStylePosition();
@@ -1550,6 +1550,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
   nscoord availH = aReflowState.mComputedHeight;
   PRBool heightDefinite = (availH != NS_UNCONSTRAINEDSIZE);
+  if (!heightDefinite && isScrolledContent && aReflowState.parentReflowState &&
+      aReflowState.parentReflowState->mComputedHeight != NS_UNCONSTRAINEDSIZE) {
+    availH = aReflowState.parentReflowState->mComputedHeight;
+    heightDefinite = PR_TRUE;
+  }
 
   /* RetroZilla (card 032): row-gap / column-gap / grid-gap / gap */
   nscoord colGap = RZResolveGap(aPresContext, sc, posFG->mColumnGap, availW, widthDefinite);

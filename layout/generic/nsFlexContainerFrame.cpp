@@ -121,10 +121,13 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
 
   nsStyleContext* sc = GetStyleContext();
-  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
-      sc->GetParent()) {
+  PRBool isScrolledContent = (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent);
+  if (isScrolledContent && sc->GetParent()) {
     sc = sc->GetParent();
   }
+  const nsHTMLReflowState& constraintRS =
+    (isScrolledContent && aReflowState.parentReflowState)
+      ? *aReflowState.parentReflowState : aReflowState;
   const nsStylePosition* pos = sc->GetStylePosition();
   const nsRZFlexGridData* posFG = pos->FlexGrid();
   PRUint8 dir = posFG->mFlexDirection;
@@ -149,6 +152,11 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
   nscoord availH = aReflowState.mComputedHeight;
   PRBool heightDefinite = (availH != NS_UNCONSTRAINEDSIZE);
+  if (!heightDefinite && isScrolledContent &&
+      constraintRS.mComputedHeight != NS_UNCONSTRAINEDSIZE) {
+    availH = constraintRS.mComputedHeight;
+    heightDefinite = PR_TRUE;
+  }
 
   nscoord mainAvail = isRow ? availW : availH;
   PRBool mainDefinite = isRow ? widthDefinite : heightDefinite;
@@ -468,21 +476,21 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
   nscoord contentH = isRow ? (heightDefinite ? availH : totalLineCross)
                            : (heightDefinite ? availH : maxLineMain);
   if (!widthDefinite) {
-    if (aReflowState.mComputedMinWidth > 0 && contentW < aReflowState.mComputedMinWidth) {
-      contentW = aReflowState.mComputedMinWidth;
+    if (constraintRS.mComputedMinWidth > 0 && contentW < constraintRS.mComputedMinWidth) {
+      contentW = constraintRS.mComputedMinWidth;
     }
-    if (aReflowState.mComputedMaxWidth != NS_UNCONSTRAINEDSIZE &&
-        contentW > aReflowState.mComputedMaxWidth) {
-      contentW = aReflowState.mComputedMaxWidth;
+    if (constraintRS.mComputedMaxWidth != NS_UNCONSTRAINEDSIZE &&
+        contentW > constraintRS.mComputedMaxWidth) {
+      contentW = constraintRS.mComputedMaxWidth;
     }
   }
   if (!heightDefinite) {
-    if (aReflowState.mComputedMinHeight > 0 && contentH < aReflowState.mComputedMinHeight) {
-      contentH = aReflowState.mComputedMinHeight;
+    if (constraintRS.mComputedMinHeight > 0 && contentH < constraintRS.mComputedMinHeight) {
+      contentH = constraintRS.mComputedMinHeight;
     }
-    if (aReflowState.mComputedMaxHeight != NS_UNCONSTRAINEDSIZE &&
-        contentH > aReflowState.mComputedMaxHeight) {
-      contentH = aReflowState.mComputedMaxHeight;
+    if (constraintRS.mComputedMaxHeight != NS_UNCONSTRAINEDSIZE &&
+        contentH > constraintRS.mComputedMaxHeight) {
+      contentH = constraintRS.mComputedMaxHeight;
     }
   }
   aDesiredSize.width = contentW + aReflowState.mComputedBorderPadding.LeftRight();

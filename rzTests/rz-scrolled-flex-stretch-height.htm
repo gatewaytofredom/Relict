@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Scrolled flex container propagates definite and min-height to children</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-size: 16px; }
+  .outer {
+    box-sizing: content-box;
+    display: flex;
+    min-height: 38px;
+    border: 1px solid #888;
+    width: 120px;
+  }
+  .outer::after {
+    content: "";
+    display: block;
+    min-height: inherit;
+  }
+  .inner-scroll {
+    display: flex;
+    overflow: hidden;
+  }
+  .buttons {
+    display: flex;
+  }
+  .buttons::before {
+    content: "";
+    display: inline-block;
+    align-self: center;
+    height: 20px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+  .btn::-moz-focus-inner {
+    border: 0;
+    padding: 0;
+  }
+  .glyph {
+    display: inline-block;
+    font: 20px/1 sans-serif;
+  }
+  .scroll-centered {
+    display: flex;
+    overflow: hidden;
+    height: 60px;
+    width: 100px;
+    align-items: center;
+  }
+  .centered-kid {
+    width: 20px;
+    height: 20px;
+  }
+  .scroll-minh {
+    display: flex;
+    overflow: hidden;
+    min-height: 60px;
+    width: 100px;
+  }
+  .stretch-kid {
+    width: 20px;
+  }
+</style>
+</head>
+<body>
+<div class="outer" id="outer">
+  <div class="inner-scroll" id="innerScroll">
+    <div class="buttons" id="buttons">
+      <button class="btn" id="btn" type="button"><span class="glyph" id="glyph">Q</span></button>
+    </div>
+  </div>
+</div>
+
+<div class="scroll-centered" id="scrollCentered">
+  <div class="centered-kid" id="centeredKid"></div>
+</div>
+
+<div class="scroll-minh" id="scrollMinh">
+  <div class="stretch-kid" id="stretchKid"></div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var lines = [];
+  function check(id, cond, msg) {
+    lines.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var innerR = document.getElementById("innerScroll").getBoundingClientRect();
+  var btnsR = document.getElementById("buttons").getBoundingClientRect();
+  var btnR = document.getElementById("btn").getBoundingClientRect();
+  var glyphR = document.getElementById("glyph").getBoundingClientRect();
+  var scR = document.getElementById("scrollCentered").getBoundingClientRect();
+  var ckR = document.getElementById("centeredKid").getBoundingClientRect();
+  var skR = document.getElementById("stretchKid").getBoundingClientRect();
+
+  check("scrolled-flex-inner-height",
+    Math.abs(innerR.height - 38) <= 2,
+    "innerScroll h=" + innerR.height.toFixed(1) + " (expected ~38)");
+  check("scrolled-flex-buttons-stretched",
+    Math.abs(btnsR.height - 38) <= 2,
+    "buttons h=" + btnsR.height.toFixed(1) + " (expected ~38)");
+  check("scrolled-flex-button-stretched",
+    Math.abs(btnR.height - 38) <= 2,
+    "btn h=" + btnR.height.toFixed(1) + " (expected ~38)");
+  var btnCenter = btnR.top + btnR.height / 2;
+  var glyphCenter = glyphR.top + glyphR.height / 2;
+  check("scrolled-flex-button-glyph-centered",
+    Math.abs(glyphCenter - btnCenter) <= 3,
+    "glyphCenter=" + glyphR.top.toFixed(1) + ".." + glyphR.bottom.toFixed(1) + " c=" + glyphCenter.toFixed(1) + " btnCenter=" + btnCenter.toFixed(1));
+  check("scrolled-flex-align-center",
+    Math.abs((ckR.top - scR.top) - 20) <= 2,
+    "centeredKid offset=" + (ckR.top - scR.top).toFixed(1) + " (expected ~20)");
+  check("scrolled-flex-min-height-stretch",
+    Math.abs(skR.height - 60) <= 2,
+    "stretchKid h=" + skR.height.toFixed(1) + " (expected ~60)");
+
+  document.getElementById("out").textContent = lines.join("\n");
+})();
+</script>
+</body>
+</html>
