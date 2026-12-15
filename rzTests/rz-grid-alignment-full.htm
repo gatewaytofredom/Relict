@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<meta charset="utf-8">
+	<title>RetroZilla CSS Grid Full Alignment Test</title>
+	<style type="text/css">
+		body { margin: 0; font: 14px/1.2 sans-serif; }
+		.grid-longhands {
+			display: grid;
+			width: 300px;
+			height: 200px;
+			grid-template-columns: 100px 100px;
+			grid-template-rows: 50px;
+			align-content: center;
+			justify-content: end;
+			align-items: end;
+			justify-items: center;
+			background: #eee;
+		}
+		.grid-place {
+			display: grid;
+			width: 300px;
+			height: 200px;
+			grid-template-columns: 100px 100px;
+			grid-template-rows: 50px;
+			place-content: center end;
+			place-items: end center;
+			background: #eee;
+		}
+		.item-40x20 {
+			width: 40px;
+			height: 20px;
+			background: #333;
+		}
+		.grid-space-between {
+			display: grid;
+			width: 300px;
+			height: 200px;
+			grid-template-columns: 80px 80px;
+			grid-template-rows: 40px 40px;
+			justify-content: space-between;
+			align-content: space-between;
+		}
+		.grid-space-around {
+			display: grid;
+			width: 300px;
+			height: 200px;
+			grid-template-columns: 100px 100px;
+			grid-template-rows: 50px 50px;
+			justify-content: space-around;
+			align-content: space-around;
+		}
+		.grid-space-evenly {
+			display: grid;
+			width: 300px;
+			height: 200px;
+			grid-template-columns: 90px 90px;
+			grid-template-rows: 40px 40px;
+			justify-content: space-evenly;
+			align-content: space-evenly;
+		}
+		.grid-align-items {
+			display: grid;
+			width: 300px;
+			height: 100px;
+			grid-template-columns: 100px 100px 100px;
+			grid-template-rows: 80px;
+			align-items: center;
+		}
+		.auto-item { width: 50px; }
+		.self-start { width: 50px; height: 20px; align-self: start; }
+		.self-end { width: 50px; height: 20px; align-self: end; }
+		.self-stretch { width: 50px; align-self: stretch; }
+		.result-pass { color: green; font-weight: bold; }
+		.result-fail { color: red; font-weight: bold; }
+	</style>
+</head>
+<body>
+	<h1>RetroZilla CSS Grid Full Alignment</h1>
+
+	<div class="grid-longhands" id="gLonghands">
+		<div class="item-40x20" id="glItem">L</div>
+	</div>
+
+	<div class="grid-place" id="gPlace">
+		<div class="item-40x20" id="gpItem">P</div>
+	</div>
+
+	<div class="grid-space-between" id="gSB">
+		<div id="sb1">1</div>
+		<div id="sb2">2</div>
+		<div id="sb3">3</div>
+		<div id="sb4">4</div>
+	</div>
+
+	<div class="grid-space-around" id="gSA">
+		<div id="sa1">1</div>
+		<div id="sa2">2</div>
+		<div id="sa3">3</div>
+		<div id="sa4">4</div>
+	</div>
+
+	<div class="grid-space-evenly" id="gSE">
+		<div id="se1">1</div>
+		<div id="se2">2</div>
+		<div id="se3">3</div>
+		<div id="se4">4</div>
+	</div>
+
+	<div class="grid-align-items" id="gAI">
+		<div class="self-start" id="ai1">S</div>
+		<div class="auto-item" id="ai2"><span style="display:inline-block;width:20px;height:20px;"></span></div>
+		<div class="self-stretch" id="ai3">ST</div>
+	</div>
+
+	<div id="results"></div>
+	<script type="text/javascript">
+		var failures = 0;
+		function check(id, name, cond) {
+			var div = document.getElementById('results');
+			var line = document.createElement('div');
+			line.className = cond ? 'result-pass' : 'result-fail';
+			var tag = id ? (' [' + id + ']') : '';
+			line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + tag + ': ' + name));
+			div.appendChild(line);
+			if (!cond) failures++;
+		}
+		function relRect(id) {
+			var el = document.getElementById(id);
+			var r = el.getBoundingClientRect();
+			var p = el.parentNode.getBoundingClientRect();
+			return {
+				x: Math.round(r.left - p.left),
+				y: Math.round(r.top - p.top),
+				w: Math.round(r.width),
+				h: Math.round(r.height)
+			};
+		}
+
+		// 1. Longhands: align-content: center; justify-content: end; align-items: end; justify-items: center;
+		// Grid 300x200, tracks 200x50 -> track top=75, track left=100.
+		// Cell (100..200, 75..125) with 40x20 item -> x=130, y=105.
+		var gl = relRect('glItem');
+		check('grid-align-longhands',
+			'longhands place 40x20 item at (130, 105) in 300x200 grid (got ' + gl.x + ', ' + gl.y + ', ' + gl.w + 'x' + gl.h + ')',
+			gl.x === 130 && gl.y === 105 && gl.w === 40 && gl.h === 20);
+
+		// 2. Shorthands: place-content: center end; place-items: end center;
+		var gp = relRect('gpItem');
+		check('grid-place-shorthands',
+			'place-content/place-items match longhands at (130, 105) (got ' + gp.x + ', ' + gp.y + ', ' + gp.w + 'x' + gp.h + ')',
+			gp.x === gl.x && gp.y === gl.y && gp.w === gl.w && gp.h === gl.h && gp.x === 130 && gp.y === 105);
+
+		// 3. space-between: cols 80,80 in 300 -> x=0 and x=220; rows 40,40 in 200 -> y=0 and y=160
+		var sb1 = relRect('sb1'), sb4 = relRect('sb4');
+		check('grid-space-between',
+			'space-between puts first at (0,0) and last at (220,160)',
+			sb1.x === 0 && sb1.y === 0 && sb4.x === 220 && sb4.y === 160);
+
+		// 4. space-around: cols 100,100 in 300 -> free=100, gap=50, start=25 -> x=25 and x=175;
+		//    rows 50,50 in 200 -> free=100, gap=50, start=25 -> y=25 and y=125
+		var sa1 = relRect('sa1'), sa4 = relRect('sa4');
+		check('grid-space-around',
+			'space-around puts first at (25,25) and last at (175,125)',
+			sa1.x === 25 && sa1.y === 25 && sa4.x === 175 && sa4.y === 125);
+
+		// 5. space-evenly: cols 90,90 in 300 -> free=120, gap=40, start=40 -> x=40 and x=170;
+		//    rows 40,40 in 200 -> free=120, gap=40, start=40 -> y=40 and y=120
+		var se1 = relRect('se1'), se4 = relRect('se4');
+		check('grid-space-evenly',
+			'space-evenly puts first at (40,40) and last at (170,120)',
+			se1.x === 40 && se1.y === 40 && se4.x === 170 && se4.y === 120);
+
+		// 6. align-items: center + align-self: start / stretch
+		var ai1 = relRect('ai1'), ai2 = relRect('ai2'), ai3 = relRect('ai3');
+		check('grid-align-items',
+			'align-self:start at y=0, align-items:center centers auto-height item, align-self:stretch fills 80px',
+			ai1.y === 0 && ai1.h === 20 && ai2.y > 0 && ai2.h < 80 && ai3.y === 0 && ai3.h === 80);
+	</script>
+</body>
+</html>

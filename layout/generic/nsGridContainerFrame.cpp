@@ -327,6 +327,128 @@ RZMapJustifyItemsToSelf(PRUint8 aJustifyItems)
   }
 }
 
+static PRUint8
+RZMapAlignItemsToSelf(PRUint8 aAlignItems)
+{
+  switch (aAlignItems) {
+    case NS_STYLE_ALIGN_ITEMS_STRETCH:    return NS_STYLE_ALIGN_SELF_STRETCH;
+    case NS_STYLE_ALIGN_ITEMS_FLEX_START: return NS_STYLE_ALIGN_SELF_FLEX_START;
+    case NS_STYLE_ALIGN_ITEMS_FLEX_END:   return NS_STYLE_ALIGN_SELF_FLEX_END;
+    case NS_STYLE_ALIGN_ITEMS_CENTER:     return NS_STYLE_ALIGN_SELF_CENTER;
+    case NS_STYLE_ALIGN_ITEMS_BASELINE:   return NS_STYLE_ALIGN_SELF_BASELINE;
+    case NS_STYLE_ALIGN_ITEMS_START:      return NS_STYLE_ALIGN_SELF_START;
+    case NS_STYLE_ALIGN_ITEMS_END:        return NS_STYLE_ALIGN_SELF_END;
+    default:                              return NS_STYLE_ALIGN_SELF_STRETCH;
+  }
+}
+
+enum RZContentAlignKind {
+  eRZContentAlign_Start = 0,
+  eRZContentAlign_End,
+  eRZContentAlign_Center,
+  eRZContentAlign_SpaceBetween,
+  eRZContentAlign_SpaceAround,
+  eRZContentAlign_SpaceEvenly
+};
+
+static RZContentAlignKind
+RZNormalizeContentAlign(PRUint8 aVal, PRBool aIsAlignContent)
+{
+  if (aIsAlignContent) {
+    switch (aVal) {
+      case NS_STYLE_ALIGN_CONTENT_FLEX_END:      return eRZContentAlign_End;
+      case NS_STYLE_ALIGN_CONTENT_CENTER:        return eRZContentAlign_Center;
+      case NS_STYLE_ALIGN_CONTENT_SPACE_BETWEEN: return eRZContentAlign_SpaceBetween;
+      case NS_STYLE_ALIGN_CONTENT_SPACE_AROUND:  return eRZContentAlign_SpaceAround;
+      case NS_STYLE_ALIGN_CONTENT_SPACE_EVENLY:  return eRZContentAlign_SpaceEvenly;
+      default:                                   return eRZContentAlign_Start;
+    }
+  }
+  switch (aVal) {
+    case NS_STYLE_JUSTIFY_CONTENT_FLEX_END:
+    case NS_STYLE_JUSTIFY_CONTENT_END:           return eRZContentAlign_End;
+    case NS_STYLE_JUSTIFY_CONTENT_CENTER:        return eRZContentAlign_Center;
+    case NS_STYLE_JUSTIFY_CONTENT_SPACE_BETWEEN: return eRZContentAlign_SpaceBetween;
+    case NS_STYLE_JUSTIFY_CONTENT_SPACE_AROUND:  return eRZContentAlign_SpaceAround;
+    case NS_STYLE_JUSTIFY_CONTENT_SPACE_EVENLY:  return eRZContentAlign_SpaceEvenly;
+    default:                                     return eRZContentAlign_Start;
+  }
+}
+
+static void
+RZComputeContentAlignment(PRBool aIsDefinite, nscoord aAvail,
+                          PRInt32 aCount, const nscoord* aSizes,
+                          nscoord aGap, PRUint8 aAlignVal,
+                          PRBool aIsAlignContent,
+                          nscoord& aStartOffset, nscoord& aExtraGap)
+{
+  aStartOffset = 0;
+  aExtraGap = 0;
+  if (!aIsDefinite || aCount <= 0 || !aSizes) {
+    return;
+  }
+  nscoord total = aGap * (aCount - 1);
+  PRInt32 idx;
+  for (idx = 0; idx < aCount; idx++) {
+    total += aSizes[idx];
+  }
+  nscoord freeSpace = aAvail - total;
+  RZContentAlignKind kind = RZNormalizeContentAlign(aAlignVal, aIsAlignContent);
+  switch (kind) {
+    case eRZContentAlign_End:
+      aStartOffset = freeSpace;
+      break;
+    case eRZContentAlign_Center:
+      aStartOffset = freeSpace / 2;
+      break;
+    case eRZContentAlign_SpaceBetween:
+      if (freeSpace > 0 && aCount > 1) {
+        aExtraGap = freeSpace / (aCount - 1);
+      }
+      break;
+    case eRZContentAlign_SpaceAround:
+      if (freeSpace > 0) {
+        aExtraGap = freeSpace / aCount;
+        aStartOffset = aExtraGap / 2;
+      }
+      break;
+    case eRZContentAlign_SpaceEvenly:
+      if (freeSpace > 0) {
+        aExtraGap = freeSpace / (aCount + 1);
+        aStartOffset = aExtraGap;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static nscoord
+RZComputeItemAlignOffset(nscoord aCellSize, nscoord aItemSize,
+                         PRUint8 aAlign, PRBool aIsRow)
+{
+  nscoord freeSpace = aCellSize - aItemSize;
+  if (aIsRow) {
+    if (aAlign == NS_STYLE_ALIGN_SELF_CENTER) {
+      return freeSpace / 2;
+    }
+    if (aAlign == NS_STYLE_ALIGN_SELF_END ||
+        aAlign == NS_STYLE_ALIGN_SELF_FLEX_END) {
+      return freeSpace;
+    }
+    return 0;
+  }
+  if (aAlign == NS_STYLE_JUSTIFY_SELF_CENTER) {
+    return freeSpace / 2;
+  }
+  if (aAlign == NS_STYLE_JUSTIFY_SELF_END ||
+      aAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END ||
+      aAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
+    return freeSpace;
+  }
+  return 0;
+}
+
 /* Resolve a CSS length value (px, rem, em, fixed length, viewport, or 0)
    into app units.  Returns PR_TRUE if resolved, PR_FALSE otherwise. */
 static PRBool
@@ -2028,6 +2150,17 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     }
   }
 
+  nscoord colStartOffset = 0, colExtraGap = 0;
+  nscoord rowStartOffset = 0, rowExtraGap = 0;
+  if (gridModernEnabled) {
+    RZComputeContentAlignment(widthDefinite, availW, colCount, colW, colGap,
+                              posFG->mJustifyContent, PR_FALSE,
+                              colStartOffset, colExtraGap);
+    RZComputeContentAlignment(heightDefinite, availH, rowCount, rowH, rowGap,
+                              posFG->mAlignContent, PR_TRUE,
+                              rowStartOffset, rowExtraGap);
+  }
+
   /* Pass 2: position every child at its final grid cell. */
   PRInt32 i, nItems = items.Count();
   for (i = 0; i < nItems; i++) {
@@ -2046,12 +2179,13 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       if (rowAuto[r]) hAuto = PR_TRUE; else h += rowH[r];
     }
     if (it->colSpan > 1 && !wAuto) {
-      w += (it->colSpan - 1) * colGap;
+      w += (it->colSpan - 1) * (colGap + colExtraGap);
     }
     if (it->rowSpan > 1 && !hAuto) {
-      h += (it->rowSpan - 1) * rowGap;
+      h += (it->rowSpan - 1) * (rowGap + rowExtraGap);
     }
-    nscoord x = bpLeft + it->colStart * colGap, y = bpTop + it->rowStart * rowGap;
+    nscoord x = bpLeft + colStartOffset + it->colStart * (colGap + colExtraGap);
+    nscoord y = bpTop + rowStartOffset + it->rowStart * (rowGap + rowExtraGap);
     for (k = 0; k < it->colStart; k++) x += colW[k];
     for (k = 0; k < it->rowStart; k++) y += rowH[k];
 
@@ -2061,14 +2195,22 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     PRUint8 jAlign = (jSelf == NS_STYLE_JUSTIFY_SELF_AUTO)
                      ? RZMapJustifyItemsToSelf(posFG->mJustifyItems)
                      : jSelf;
+    PRUint8 aSelf = cposFG->mAlignSelf;
+    PRUint8 aAlign = (aSelf == NS_STYLE_ALIGN_SELF_AUTO)
+                     ? RZMapAlignItemsToSelf(posFG->mAlignItems)
+                     : aSelf;
     PRBool isWidthAuto = (eStyleUnit_Auto == cpos->mWidth.GetUnit());
+    PRBool isHeightAuto = (eStyleUnit_Auto == cpos->mHeight.GetUnit());
     PRBool willStretch = !wAuto &&
       (!gridModernEnabled ||
        (isWidthAuto && (jAlign == NS_STYLE_JUSTIFY_SELF_STRETCH ||
                         jAlign == NS_STYLE_JUSTIFY_SELF_NORMAL)));
+    PRBool willStretchH = !hAuto &&
+      (!gridModernEnabled ||
+       (isHeightAuto && aAlign == NS_STYLE_ALIGN_SELF_STRETCH));
 
     nsSize curSize = it->frame->GetSize();
-    if (isIncremental && !it->wasDirty && willStretch &&
+    if (isIncremental && !it->wasDirty && willStretch && willStretchH &&
         curSize.width == w && (hAuto || curSize.height == h)) {
       /* Incremental reflow fast path (card 244): clean sibling grid items whose
          track sizes did not change only need repositioning if moved. */
@@ -2099,7 +2241,7 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
           rsFinal.availableWidth = fitW;
         }
       }
-      if (!hAuto) {
+      if (!hAuto && willStretchH) {
         nscoord ch = h - rsFinal.mComputedBorderPadding.TopBottom();
         if (ch < 0) ch = 0;
         rsFinal.mComputedHeight = ch;
@@ -2117,18 +2259,15 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
           curSize.height == it->metrics->height) {
         nscoord alignedX = x;
         if (!wAuto && !willStretch) {
-          nscoord freeW = w - it->metrics->width;
-          if (jAlign == NS_STYLE_JUSTIFY_SELF_CENTER) {
-            alignedX += freeW / 2;
-          } else if (jAlign == NS_STYLE_JUSTIFY_SELF_END ||
-                     jAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END ||
-                     jAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
-            alignedX += freeW;
-          }
+          alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE);
+        }
+        nscoord alignedY = y;
+        if (!hAuto && !willStretchH) {
+          alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE);
         }
         nsPoint curPos = it->frame->GetPosition();
-        if (curPos.x != alignedX || curPos.y != y) {
-          it->frame->SetPosition(nsPoint(alignedX, y));
+        if (curPos.x != alignedX || curPos.y != alignedY) {
+          it->frame->SetPosition(nsPoint(alignedX, alignedY));
           nsContainerFrame::PositionFrameView(it->frame);
           nsContainerFrame::PositionChildViews(it->frame);
         }
@@ -2142,17 +2281,14 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
                       0, childStatus);
           nscoord alignedX = x;
           if (!wAuto && !willStretch) {
-            nscoord freeW = w - it->metrics->width;
-            if (jAlign == NS_STYLE_JUSTIFY_SELF_CENTER) {
-              alignedX += freeW / 2;
-            } else if (jAlign == NS_STYLE_JUSTIFY_SELF_END ||
-                       jAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END ||
-                       jAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
-              alignedX += freeW;
-            }
+            alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE);
+          }
+          nscoord alignedY = y;
+          if (!hAuto && !willStretchH) {
+            alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE);
           }
           FinishReflowChild(it->frame, aPresContext, &rsFinal, *it->metrics,
-                            alignedX, y, 0);
+                            alignedX, alignedY, 0);
         }
       }
     }
@@ -2216,25 +2352,39 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
             pass2RowH[rIdx] = rowMax[rIdx];
           }
           if (pass2RowH[rIdx] != rowH[rIdx]) {
-            rowH[rIdx] = pass2RowH[rIdx];
             rowsChanged = PR_TRUE;
           }
         }
       }
       if (rowsChanged) {
+        nscoord newRowStartOffset = 0;
+        nscoord newRowExtraGap = 0;
+        if (gridModernEnabled) {
+          RZComputeContentAlignment(heightDefinite, availH, rowCount, pass2RowH,
+                                    rowGap, posFG->mAlignContent, PR_TRUE,
+                                    newRowStartOffset, newRowExtraGap);
+        }
         for (i = 0; i < nItems; i++) {
           RZGridItem* it = NS_STATIC_CAST(RZGridItem*, items.ElementAt(i));
-          nscoord newY = bpTop + it->rowStart * rowGap;
+          nscoord newCellY = bpTop + newRowStartOffset +
+                             it->rowStart * (rowGap + newRowExtraGap);
+          nscoord oldCellY = bpTop + rowStartOffset +
+                             it->rowStart * (rowGap + rowExtraGap);
           for (rIdx = 0; rIdx < it->rowStart && rIdx < rowCount; rIdx++) {
-            newY += rowH[rIdx];
+            newCellY += pass2RowH[rIdx];
+            oldCellY += rowH[rIdx];
           }
           nsPoint pos = it->frame->GetPosition();
-          if (pos.y != newY) {
-            pos.y = newY;
+          nscoord finalY = newCellY + (pos.y - oldCellY);
+          if (pos.y != finalY) {
+            pos.y = finalY;
             it->frame->SetPosition(pos);
             nsContainerFrame::PositionFrameView(it->frame);
             nsContainerFrame::PositionChildViews(it->frame);
           }
+        }
+        for (rIdx = 0; rIdx < rowCount; rIdx++) {
+          rowH[rIdx] = pass2RowH[rIdx];
         }
       }
       delete[] pass2RowH;
