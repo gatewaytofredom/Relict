@@ -514,6 +514,13 @@ typedef struct JSONWriter {
     jsuint buflen;
     jsuint bufpos;
     JSBool error;
+    jsval replacer_fn;
+    JSBool has_prop_list;
+    jsval *prop_list;
+    jsuint prop_count;
+    char gap[11];
+    jsuint gap_len;
+    jsuint indent_depth;
 } JSONWriter;
 
 static JSBool
@@ -555,6 +562,27 @@ json_writer_puts(JSONWriter *w, const char *s)
 }
 
 static void
+json_writer_put_n(JSONWriter *w, const char *s, jsuint len)
+{
+    if (len == 0)
+        return;
+    if (!json_writer_ensure(w, len))
+        return;
+    memcpy(w->buf + w->bufpos, s, len);
+    w->bufpos += len;
+}
+
+static void
+json_writer_indent(JSONWriter *w, jsuint depth)
+{
+    jsuint i;
+    if (w->gap_len == 0)
+        return;
+    for (i = 0; i < depth; i++)
+        json_writer_put_n(w, w->gap, w->gap_len);
+}
+
+static void
 json_writer_put_jsstr(JSONWriter *w, JSString *s)
 {
     jsuint len = JS_GetStringLength(s);
@@ -591,8 +619,11 @@ json_writer_put_jsstr(JSONWriter *w, JSString *s)
     w->buf[w->bufpos++] = '"';
 }
 
-/* Forward declaration */
+/* Forward declarations */
 static JSBool json_stringify_value(JSONWriter *w, jsval v, jsval *stack, jsuint depth);
+static JSBool json_stringify_prop(JSONWriter *w, JSString *key, JSObject *holder,
+                                  jsval val, jsval *stack, jsuint depth,
+                                  JSBool *wrote_out);
 
 static JSBool
 json_throw_type_error(JSContext *cx, const char *message)
@@ -659,6 +690,33 @@ json_is_unserializable(JSContext *cx, jsval v)
 }
 
 static JSBool
+json_stringify_object_prop(JSONWriter *w, JSObject *obj, JSString *key,
+                           jsval val, jsval *stack, jsuint depth,
+                           JSBool *first)
+{
+    jsuint prop_start;
+    JSBool wrote;
+
+    prop_start = w->bufpos;
+    if (!*first)
+        json_writer_putc(w, ',');
+    if (w->gap_len > 0) {
+        json_writer_putc(w, '\n');
+        json_writer_indent(w, w->indent_depth);
+    }
+    json_writer_put_jsstr(w, key);
+    json_writer_puts(w, w->gap_len > 0 ? ": " : ":");
+    if (!json_stringify_prop(w, key, obj, val, stack, depth + 1, &wrote))
+        return JS_FALSE;
+    if (!wrote) {
+        w->bufpos = prop_start;
+    } else {
+        *first = JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+static JSBool
 json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
 {
     JSContext *cx;
@@ -670,67 +728,75 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
     }
     stack[depth] = OBJECT_TO_JSVAL(obj);
 
-    /* Check for toJSON method */
-    {
-        jsval tojson;
-        if (JS_GetProperty(cx, obj, "toJSON", &tojson) &&
-            !JSVAL_IS_PRIMITIVE(tojson) &&
-            JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(tojson))) {
-            jsval result;
-            if (!JS_CallFunctionValue(cx, obj, tojson, 0, NULL, &result))
-                return JS_FALSE;
-            return json_stringify_value(w, result, stack, depth + 1);
-        }
-    }
+    json_writer_putc(w, '{');
+    first = JS_TRUE;
+    w->indent_depth++;
 
-    {
+    if (w->has_prop_list) {
+        jsuint pi;
+        for (pi = 0; pi < w->prop_count; pi++) {
+            JSString *key;
+            jsval val;
+
+            key = JSVAL_TO_STRING(w->prop_list[pi]);
+            if (!JS_GetUCProperty(cx, obj, JS_GetStringChars(key),
+                                  JS_GetStringLength(key), &val)) {
+                w->indent_depth--;
+                return JS_FALSE;
+            }
+            if (!json_stringify_object_prop(w, obj, key, val, stack, depth, &first)) {
+                w->indent_depth--;
+                return JS_FALSE;
+            }
+        }
+    } else {
         JSIdArray *ida;
         jsint i, len;
         ida = JS_Enumerate(cx, obj);
-        if (!ida)
+        if (!ida) {
+            w->indent_depth--;
             return JS_FALSE;
+        }
         len = ida->length;
-        json_writer_putc(w, '{');
-        first = JS_TRUE;
         for (i = 0; i < len; i++) {
             jsval keyval, val;
             JSString *key;
-            char namebuf[256];
 
             if (!JS_IdToValue(cx, ida->vector[i], &keyval))
                 continue;
-            if (!JSVAL_IS_STRING(keyval))
+            if (JSVAL_IS_STRING(keyval)) {
+                key = JSVAL_TO_STRING(keyval);
+            } else if (JSVAL_IS_INT(keyval)) {
+                key = JS_ValueToString(cx, keyval);
+                if (!key) {
+                    JS_DestroyIdArray(cx, ida);
+                    w->indent_depth--;
+                    return JS_FALSE;
+                }
+            } else {
                 continue;
-            key = JSVAL_TO_STRING(keyval);
-            {
-                const jschar *chars;
-                jsuint k, nl;
-                nl = JS_GetStringLength(key);
-                if (nl > 255) nl = 255;
-                chars = JS_GetStringChars(key);
-                for (k = 0; k < nl; k++)
-                    namebuf[k] = (char) chars[k];
-                namebuf[nl] = 0;
             }
-            if (!JS_GetProperty(cx, obj, namebuf, &val))
-                continue;
-            /* Skip undefined, function, and Symbol values;
-               json_is_unserializable guards null before dereferencing. */
-            if (json_is_unserializable(cx, val))
-                continue;
-            if (!first)
-                json_writer_putc(w, ',');
-            first = JS_FALSE;
-            json_writer_put_jsstr(w, key);
-            json_writer_putc(w, ':');
-            if (!json_stringify_value(w, val, stack, depth + 1)) {
+            if (!JS_GetUCProperty(cx, obj, JS_GetStringChars(key),
+                                  JS_GetStringLength(key), &val)) {
                 JS_DestroyIdArray(cx, ida);
+                w->indent_depth--;
+                return JS_FALSE;
+            }
+            if (!json_stringify_object_prop(w, obj, key, val, stack, depth, &first)) {
+                JS_DestroyIdArray(cx, ida);
+                w->indent_depth--;
                 return JS_FALSE;
             }
         }
         JS_DestroyIdArray(cx, ida);
-        json_writer_putc(w, '}');
     }
+
+    w->indent_depth--;
+    if (!first && w->gap_len > 0) {
+        json_writer_putc(w, '\n');
+        json_writer_indent(w, w->indent_depth);
+    }
+    json_writer_putc(w, '}');
     return JS_TRUE;
 }
 
@@ -739,7 +805,6 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
 {
     JSContext *cx;
     jsuint length, i;
-    JSBool first;
 
     cx = w->cx;
     if (json_check_circular(stack, depth, OBJECT_TO_JSVAL(obj))) {
@@ -751,27 +816,141 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
         return JS_FALSE;
 
     json_writer_putc(w, '[');
-    first = JS_TRUE;
-    for (i = 0; i < length; i++) {
-        jsval val;
-        jsuint before;
-        if (!JS_GetElement(cx, obj, i, &val))
-            return JS_FALSE;
-        if (!first)
-            json_writer_putc(w, ',');
-        first = JS_FALSE;
-        if (json_is_unserializable(cx, val)) {
-            json_writer_puts(w, "null");
-        } else {
-            before = w->bufpos;
-            if (!json_stringify_value(w, val, stack, depth + 1))
+    if (length > 0) {
+        w->indent_depth++;
+        for (i = 0; i < length; i++) {
+            char idxbuf[16];
+            JSString *keystr;
+            jsval val;
+            JSBool wrote;
+
+            if (i > 0)
+                json_writer_putc(w, ',');
+            if (w->gap_len > 0) {
+                json_writer_putc(w, '\n');
+                json_writer_indent(w, w->indent_depth);
+            }
+            JS_snprintf(idxbuf, sizeof(idxbuf), "%u", (unsigned int) i);
+            keystr = JS_NewStringCopyZ(cx, idxbuf);
+            if (!keystr) {
+                w->indent_depth--;
                 return JS_FALSE;
-            if (w->bufpos == before)
+            }
+            if (!JS_GetElement(cx, obj, i, &val)) {
+                w->indent_depth--;
+                return JS_FALSE;
+            }
+            if (!json_stringify_prop(w, keystr, obj, val, stack, depth + 1, &wrote)) {
+                w->indent_depth--;
+                return JS_FALSE;
+            }
+            if (!wrote)
                 json_writer_puts(w, "null");
+        }
+        w->indent_depth--;
+        if (w->gap_len > 0) {
+            json_writer_putc(w, '\n');
+            json_writer_indent(w, w->indent_depth);
         }
     }
     json_writer_putc(w, ']');
     return JS_TRUE;
+}
+
+static JSBool
+json_stringify_prop(JSONWriter *w, JSString *key, JSObject *holder,
+                    jsval val, jsval *stack, jsuint depth, JSBool *wrote_out)
+{
+    JSContext *cx;
+    jsval keyval, holderval;
+    JSBool ok;
+
+    cx = w->cx;
+    *wrote_out = JS_FALSE;
+    keyval = STRING_TO_JSVAL(key);
+    holderval = OBJECT_TO_JSVAL(holder);
+
+    if (!JS_AddRoot(cx, &val))
+        return JS_FALSE;
+    if (!JS_AddRoot(cx, &keyval)) {
+        JS_RemoveRoot(cx, &val);
+        return JS_FALSE;
+    }
+    if (!JS_AddRoot(cx, &holderval)) {
+        JS_RemoveRoot(cx, &keyval);
+        JS_RemoveRoot(cx, &val);
+        return JS_FALSE;
+    }
+
+    ok = JS_TRUE;
+
+    /* Step 2: toJSON(key) if val is an object */
+    if (!JSVAL_IS_PRIMITIVE(val)) {
+        JSObject *vobj;
+        jsval tojson;
+        vobj = JSVAL_TO_OBJECT(val);
+        if (!JS_GetProperty(cx, vobj, "toJSON", &tojson)) {
+            ok = JS_FALSE;
+        } else if (!JSVAL_IS_PRIMITIVE(tojson) &&
+                   JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(tojson))) {
+            jsval res;
+            res = JSVAL_VOID;
+            if (!JS_CallFunctionValue(cx, vobj, tojson, 1, &keyval, &res))
+                ok = JS_FALSE;
+            else
+                val = res;
+        }
+    }
+
+    /* Step 3: replacer function(key, val) with this = holder */
+    if (ok && !JSVAL_IS_VOID(w->replacer_fn)) {
+        jsval args[2];
+        jsval res;
+        args[0] = keyval;
+        args[1] = val;
+        res = JSVAL_VOID;
+        if (!JS_CallFunctionValue(cx, holder, w->replacer_fn, 2, args, &res))
+            ok = JS_FALSE;
+        else
+            val = res;
+    }
+
+    /* Step 4: unbox Number, String, Boolean wrapper objects */
+    if (ok && !JSVAL_IS_PRIMITIVE(val)) {
+        JSObject *vobj;
+        JSClass *clasp;
+        vobj = JSVAL_TO_OBJECT(val);
+        clasp = OBJ_GET_CLASS(cx, vobj);
+        if (clasp == &js_NumberClass) {
+            jsdouble d;
+            if (!JS_ValueToNumber(cx, val, &d) ||
+                !JS_NewNumberValue(cx, d, &val)) {
+                ok = JS_FALSE;
+            }
+        } else if (clasp == &js_StringClass) {
+            JSString *s;
+            s = JS_ValueToString(cx, val);
+            if (!s)
+                ok = JS_FALSE;
+            else
+                val = STRING_TO_JSVAL(s);
+        } else if (clasp == &js_BooleanClass) {
+            jsval bval;
+            bval = OBJ_GET_SLOT(cx, vobj, JSSLOT_PRIVATE);
+            if (JSVAL_IS_BOOLEAN(bval))
+                val = bval;
+        }
+    }
+
+    if (ok && !json_is_unserializable(cx, val)) {
+        *wrote_out = JS_TRUE;
+        ok = json_stringify_value(w, val, stack, depth);
+    }
+
+    JS_RemoveRoot(cx, &holderval);
+    JS_RemoveRoot(cx, &keyval);
+    JS_RemoveRoot(cx, &val);
+    return ok;
 }
 
 static JSBool
@@ -839,18 +1018,194 @@ json_stringify_value(JSONWriter *w, jsval v, jsval *stack, jsuint depth)
 }
 
 static JSBool
+json_parse_space(JSContext *cx, jsval space_val, char *gap, jsuint *gap_len_out)
+{
+    JSBool is_num, is_str;
+    jsdouble space_num;
+    JSString *s;
+
+    *gap_len_out = 0;
+    gap[0] = '\0';
+
+    if (JSVAL_IS_VOID(space_val) || JSVAL_IS_NULL(space_val))
+        return JS_TRUE;
+
+    is_num = JS_FALSE;
+    is_str = JS_FALSE;
+    s = NULL;
+    space_num = 0;
+
+    if (JSVAL_IS_INT(space_val) || JSVAL_IS_DOUBLE(space_val)) {
+        is_num = JS_TRUE;
+        if (!JS_ValueToNumber(cx, space_val, &space_num))
+            return JS_FALSE;
+    } else if (JSVAL_IS_STRING(space_val)) {
+        is_str = JS_TRUE;
+        s = JSVAL_TO_STRING(space_val);
+    } else if (JSVAL_IS_OBJECT(space_val)) {
+        JSObject *sobj;
+        JSClass *clasp;
+        sobj = JSVAL_TO_OBJECT(space_val);
+        clasp = OBJ_GET_CLASS(cx, sobj);
+        if (clasp == &js_NumberClass) {
+            is_num = JS_TRUE;
+            if (!JS_ValueToNumber(cx, space_val, &space_num))
+                return JS_FALSE;
+        } else if (clasp == &js_StringClass) {
+            is_str = JS_TRUE;
+            s = JS_ValueToString(cx, space_val);
+            if (!s)
+                return JS_FALSE;
+        }
+    }
+
+    if (is_num) {
+        jsuint count;
+        if (JSDOUBLE_IS_NaN(space_num) || space_num < 1.0)
+            count = 0;
+        else if (space_num >= 10.0)
+            count = 10;
+        else
+            count = (jsuint) (jsint) space_num;
+        if (count > 0) {
+            memset(gap, ' ', count);
+            gap[count] = '\0';
+            *gap_len_out = count;
+        }
+    } else if (is_str && s) {
+        jsuint len, i;
+        const jschar *chars;
+        len = JS_GetStringLength(s);
+        if (len > 10)
+            len = 10;
+        chars = JS_GetStringChars(s);
+        for (i = 0; i < len; i++)
+            gap[i] = (char) chars[i];
+        gap[len] = '\0';
+        *gap_len_out = len;
+    }
+
+    return JS_TRUE;
+}
+
+static void
+json_free_prop_list(JSContext *cx, jsval *list, jsuint count)
+{
+    jsuint i;
+    if (!list)
+        return;
+    for (i = 0; i < count; i++)
+        JS_RemoveRoot(cx, &list[i]);
+    JS_free(cx, list);
+}
+
+static JSBool
+json_build_prop_list(JSContext *cx, JSObject *arr, jsval **list_out, jsuint *count_out)
+{
+    jsuint len, i, j, count, cap;
+    jsval *list;
+
+    *list_out = NULL;
+    *count_out = 0;
+
+    if (!JS_HasArrayLength(cx, arr, &len))
+        return JS_FALSE;
+    if (len == 0)
+        return JS_TRUE;
+
+    cap = len > 64 ? 64 : len;
+    list = (jsval *) JS_malloc(cx, cap * sizeof(jsval));
+    if (!list)
+        return JS_FALSE;
+    count = 0;
+
+    for (i = 0; i < len; i++) {
+        jsval elem;
+        JSString *item;
+        JSBool dup;
+
+        if (!JS_GetElement(cx, arr, i, &elem)) {
+            json_free_prop_list(cx, list, count);
+            return JS_FALSE;
+        }
+
+        item = NULL;
+        if (JSVAL_IS_STRING(elem)) {
+            item = JSVAL_TO_STRING(elem);
+        } else if (JSVAL_IS_INT(elem) || JSVAL_IS_DOUBLE(elem)) {
+            item = JS_ValueToString(cx, elem);
+            if (!item) {
+                json_free_prop_list(cx, list, count);
+                return JS_FALSE;
+            }
+        } else if (!JSVAL_IS_PRIMITIVE(elem)) {
+            JSClass *clasp;
+            clasp = OBJ_GET_CLASS(cx, JSVAL_TO_OBJECT(elem));
+            if (clasp == &js_StringClass || clasp == &js_NumberClass) {
+                item = JS_ValueToString(cx, elem);
+                if (!item) {
+                    json_free_prop_list(cx, list, count);
+                    return JS_FALSE;
+                }
+            }
+        }
+
+        if (!item)
+            continue;
+
+        dup = JS_FALSE;
+        for (j = 0; j < count; j++) {
+            if (JS_CompareStrings(JSVAL_TO_STRING(list[j]), item) == 0) {
+                dup = JS_TRUE;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+
+        if (count >= cap) {
+            jsuint newcap;
+            jsval *newlist;
+            jsuint k;
+            newcap = cap * 2;
+            newlist = (jsval *) JS_malloc(cx, newcap * sizeof(jsval));
+            if (!newlist) {
+                json_free_prop_list(cx, list, count);
+                return JS_FALSE;
+            }
+            for (k = 0; k < count; k++) {
+                JS_RemoveRoot(cx, &list[k]);
+                newlist[k] = list[k];
+                JS_AddRoot(cx, &newlist[k]);
+            }
+            JS_free(cx, list);
+            list = newlist;
+            cap = newcap;
+        }
+
+        list[count] = STRING_TO_JSVAL(item);
+        if (!JS_AddRoot(cx, &list[count])) {
+            json_free_prop_list(cx, list, count);
+            return JS_FALSE;
+        }
+        count++;
+    }
+
+    *list_out = list;
+    *count_out = count;
+    return JS_TRUE;
+}
+
+static JSBool
 json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSONWriter w;
     jsval v;
     jsval stack[101];
-    JSString *result;
+    JSString *result, *emptyKey;
+    JSObject *wrapper;
     jsuint si;
-    jsval space_val;
-    jsdouble space_num;
-    char space_char;
-    jsuint space_count;
-    jsuint i;
+    JSBool ok, wrote;
 
     if (argc < 1) {
         *rval = JSVAL_VOID;
@@ -858,43 +1213,23 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rva
     }
     v = argv[0];
 
-    /* Determine gap/space string */
-    space_char = 0;
-    space_count = 0;
-    if (argc >= 3 && !JSVAL_IS_VOID(argv[2])) {
-        if (JSVAL_IS_STRING(argv[2])) {
-            JSString *s;
-            jsuint len;
-            s = JSVAL_TO_STRING(argv[2]);
-            len = JS_GetStringLength(s);
-            if (len > 10)
-                len = 10;
-            if (len > 0) {
-                const jschar *chars;
-                chars = JS_GetStringChars(s);
-                space_char = (char) chars[0];
-                space_count = len;
-            }
-        } else if (JSVAL_IS_NUMBER(v) || JSVAL_IS_INT(v)) {
-            if (JS_ValueToNumber(cx, argv[2], &space_num)) {
-                if (space_num < 1)
-                    space_count = 0;
-                else if (space_num > 10)
-                    space_count = 10;
-                else
-                    space_count = (jsuint) space_num;
-                space_char = ' ';
-            }
-        }
-    }
-    (void) space_char;
-
     for (si = 0; si < 101; si++)
         stack[si] = JSVAL_VOID;
     w.cx = cx;
     w.buflen = 256;
     w.bufpos = 0;
     w.error = JS_FALSE;
+    w.replacer_fn = JSVAL_VOID;
+    w.has_prop_list = JS_FALSE;
+    w.prop_list = NULL;
+    w.prop_count = 0;
+    w.gap[0] = '\0';
+    w.gap_len = 0;
+    w.indent_depth = 0;
+
+    if (argc >= 3 && !json_parse_space(cx, argv[2], w.gap, &w.gap_len))
+        return JS_FALSE;
+
     w.buf = (char *) JS_malloc(cx, w.buflen);
     if (!w.buf)
         return JS_FALSE;
@@ -905,24 +1240,52 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rva
         return JS_FALSE;
     }
 
-    if (!json_stringify_value(&w, v, stack, 0)) {
+    ok = JS_TRUE;
+    if (argc >= 2 && !JSVAL_IS_PRIMITIVE(argv[1])) {
+        JSObject *repObj;
+        repObj = JSVAL_TO_OBJECT(argv[1]);
+        if (JS_ObjectIsFunction(cx, repObj)) {
+            w.replacer_fn = argv[1];
+            if (!JS_AddRoot(cx, &w.replacer_fn)) {
+                w.replacer_fn = JSVAL_VOID;
+                ok = JS_FALSE;
+            }
+        } else if (JS_IsArrayObject(cx, repObj)) {
+            w.has_prop_list = JS_TRUE;
+            if (!json_build_prop_list(cx, repObj, &w.prop_list, &w.prop_count))
+                ok = JS_FALSE;
+        }
+    }
+
+    wrote = JS_FALSE;
+    if (ok) {
+        wrapper = JS_NewObject(cx, &js_ObjectClass, NULL, NULL);
+        emptyKey = JS_NewStringCopyZ(cx, "");
+        if (!wrapper || !emptyKey ||
+            !JS_DefineProperty(cx, wrapper, "", v, NULL, NULL, JSPROP_ENUMERATE)) {
+            ok = JS_FALSE;
+        } else {
+            ok = json_stringify_prop(&w, emptyKey, wrapper, v, stack, 0, &wrote);
+        }
+    }
+
+    if (!JSVAL_IS_VOID(w.replacer_fn))
+        JS_RemoveRoot(cx, &w.replacer_fn);
+    if (w.prop_list)
+        json_free_prop_list(cx, w.prop_list, w.prop_count);
+
+    if (!ok || w.error) {
         JS_free(cx, w.buf);
         JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
     }
 
-    if (w.bufpos == 0) {
-        /* undefined or function at root */
+    if (!wrote || w.bufpos == 0) {
+        /* undefined, function, or Symbol at root */
         JS_free(cx, w.buf);
         JS_LeaveLocalRootScope(cx);
         *rval = JSVAL_VOID;
         return JS_TRUE;
-    }
-
-    /* Add space indentation if requested (simplified: just append raw for now) */
-    if (space_count > 0) {
-        /* For simplicity, we skip pretty-printing indentation in this
-           implementation. The output is valid JSON without whitespace. */
     }
 
     w.buf[w.bufpos] = 0;
@@ -933,8 +1296,7 @@ json_stringify(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rva
         return JS_FALSE;
     }
     *rval = STRING_TO_JSVAL(result);
-    JS_LeaveLocalRootScope(cx);
-    (void) i;
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
     return JS_TRUE;
 }
 
