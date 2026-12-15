@@ -1,0 +1,39 @@
+{
+  "_comment": "Planted bugs for scripts/static_audit.py --canary. Line numbers come from RELICT-CANARY:<id> markers in the sources. Each bug needs a gating finding within +/-1 line; require_rules additionally pins specific rules.",
+  "templates": {
+    "c": "js/src",
+    "cxx": "netwerk/protocol/http/src"
+  },
+  "bugs": [
+    {"id": "strcpy-unbounded", "file": "relict_canary_memory.c", "class": "stack buffer overflow (unbounded strcpy of network input)"},
+    {"id": "stack-overflow-const", "file": "relict_canary_memory.c", "class": "stack buffer overflow (definite out-of-bounds write)"},
+    {"id": "heap-oob-write", "file": "relict_canary_memory.c", "class": "heap out-of-bounds write"},
+    {"id": "alloc-int-overflow", "file": "relict_canary_memory.c", "class": "integer overflow in malloc size"},
+    {"id": "nspr-alloc-int-overflow", "file": "relict_canary_memory.c", "class": "integer overflow in PR_Malloc size"},
+    {"id": "use-after-free", "file": "relict_canary_memory.c", "class": "use after free"},
+    {"id": "double-free", "file": "relict_canary_memory.c", "class": "double free"},
+    {"id": "double-free-nspr", "file": "relict_canary_memory.c", "class": "double free (NSPR allocator)"},
+    {"id": "format-nonliteral", "file": "relict_canary_memory.c", "class": "format string (non-literal printf format)"},
+    {"id": "format-nonliteral-nspr", "file": "relict_canary_memory.c", "class": "format string (non-literal PR_snprintf format)"},
+    {"id": "scanf-unbounded", "file": "relict_canary_memory.c", "class": "unbounded %s scanf"},
+    {"id": "memcpy-signed-length", "file": "relict_canary_memory.c", "class": "signed length to memcpy"},
+    {"id": "alloca-variable", "file": "relict_canary_memory.c", "class": "variable-size alloca"},
+    {"id": "unchecked-alloc", "file": "relict_canary_memory.c", "class": "unchecked allocation result"},
+    {"id": "uninit-length", "file": "relict_canary_memory.c", "class": "uninitialized memory read"},
+    {"id": "cpp-use-after-delete", "file": "relict_canary_xpcom.cpp", "class": "use after delete"},
+    {"id": "cpp-double-delete", "file": "relict_canary_xpcom.cpp", "class": "double delete[]"},
+    {"id": "mismatched-new-delete", "file": "relict_canary_xpcom.cpp", "class": "new[] released with delete"},
+    {"id": "xpcom-release-then-use", "file": "relict_canary_xpcom.cpp", "class": "XPCOM use after Release"},
+    {"id": "new-array-overflow", "file": "relict_canary_xpcom.cpp", "class": "integer overflow in new[] count"},
+    {"id": "nsmemory-alloc-overflow", "file": "relict_canary_xpcom.cpp", "class": "integer overflow in nsMemory::Alloc size"},
+    {"id": "dangling-temporary-get", "file": "relict_canary_xpcom.cpp", "class": "dangling pointer from a temporary string"},
+    {"id": "nolint-blanket", "file": "relict_canary_xpcom.cpp", "class": "blanket suppression must not hide a bug",
+     "require_rules": ["relict-suppression-blanket", "relict-unbounded-copy"]},
+    {"id": "js-unrooted", "file": "relict_canary_js.c", "class": "SpiderMonkey GC rooting hazard"},
+    {"id": "js-root-leak", "file": "relict_canary_js.c", "class": "temp root left linked after return",
+     "require_rules": ["relict-js-root-leak"]}
+  ],
+  "mandatory_classes": ["strcpy-unbounded", "stack-overflow-const", "heap-oob-write", "alloc-int-overflow",
+                        "use-after-free", "double-free", "format-nonliteral"],
+  "clean_files": ["relict_canary_clean.c", "relict_canary_clean.cpp"]
+}
