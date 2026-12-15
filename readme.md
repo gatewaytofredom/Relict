@@ -49,6 +49,6 @@ python3 scripts/gate.py
 
 ## Branches & Contributing
 
-- **Branches:** `release/2.4` (2.4.x releases), `nightly` (default dev branch; target PRs here), `master` (upstream mirror).
+- **Branches:** `nightly` (default dev branch; target PRs here), `master` (upstream mirror).
 - **Guides:** [docs/building.md](docs/building.md), [docs/RELEASING.md](docs/RELEASING.md), [AGENTS.md](AGENTS.md), and [contributing.md](contributing.md).
 - **Credits:** Built on Mozilla / SeaMonkey / Gecko 1.8.1 and upstream RetroZilla by [rn10950](https://github.com/rn10950/RetroZilla).
