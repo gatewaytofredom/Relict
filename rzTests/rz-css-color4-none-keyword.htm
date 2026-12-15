@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Color 4: none keyword in modern rgb()/hsl()/hwb() vs legacy comma syntax</title>
+<style>
+  div.c { width: 10px; height: 10px; background-color: rgb(1, 2, 3); }
+  #modern-r { background-color: rgb(none 128 255); }
+  #modern-alpha { background-color: rgb(255 0 0 / none); }
+  #modern-g { background-color: rgb(255 none 64); }
+  #modern-b { background-color: rgb(10 20 none); }
+  #modern-all { background-color: rgb(none none none); }
+  #modern-mixed { background-color: rgb(50% none 100%); }
+  #modern-rgba { background-color: rgba(none 128 255 / none); }
+  #modern-upper { background-color: rgb(NONE 64 32 / NONE); }
+  #modern-hsl-alpha { background-color: hsl(120 100% 50% / none); }
+  #modern-hwb-alpha { background-color: hwb(0 0% 0% / none); }
+  #legacy-r { background-color: rgb(none, 0, 0); }
+  #legacy-g { background-color: rgb(0, none, 0); }
+  #legacy-b { background-color: rgb(0, 0, none); }
+  #legacy-rgba-alpha { background-color: rgba(0, 0, 0, none); }
+  #legacy-rgb-alpha { background-color: rgb(0, 0, 0, none); }
+  #legacy-hsla-alpha { background-color: hsla(120, 100%, 50%, none); }
+  #legacy-hsl-alpha { background-color: hsl(120, 100%, 50%, none); }
+  #modern-trailing { background-color: rgb(255 0 0 / none 1); }
+</style>
+</head>
+<body>
+<div class="c" id="modern-r"></div>
+<div class="c" id="modern-alpha"></div>
+<div class="c" id="modern-g"></div>
+<div class="c" id="modern-b"></div>
+<div class="c" id="modern-all"></div>
+<div class="c" id="modern-mixed"></div>
+<div class="c" id="modern-rgba"></div>
+<div class="c" id="modern-upper"></div>
+<div class="c" id="modern-hsl-alpha"></div>
+<div class="c" id="modern-hwb-alpha"></div>
+<div class="c" id="legacy-r"></div>
+<div class="c" id="legacy-g"></div>
+<div class="c" id="legacy-b"></div>
+<div class="c" id="legacy-rgba-alpha"></div>
+<div class="c" id="legacy-rgb-alpha"></div>
+<div class="c" id="legacy-hsla-alpha"></div>
+<div class="c" id="legacy-hsl-alpha"></div>
+<div class="c" id="modern-trailing"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  var fallback = "rgb(1, 2, 3)";
+  function bg(id) {
+    return getComputedStyle(document.getElementById(id), null)
+           .getPropertyValue("background-color");
+  }
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var mr = bg("modern-r");
+    var ma = bg("modern-alpha");
+    assert("rgb-modern-none",
+           mr === "rgb(0, 128, 255)" && ma === "rgba(255, 0, 0, 0)",
+           "modern rgb(none 128 255)=" + mr + ", rgb(255 0 0 / none)=" + ma);
+
+    var mg = bg("modern-g");
+    var mb = bg("modern-b");
+    var mall = bg("modern-all");
+    var mmix = bg("modern-mixed");
+    var mrgba = bg("modern-rgba");
+    var mup = bg("modern-upper");
+    assert("rgb-modern-none-channels",
+           mg === "rgb(255, 0, 64)" &&
+           mb === "rgb(10, 20, 0)" &&
+           mall === "rgb(0, 0, 0)" &&
+           mmix === "rgb(128, 0, 255)" &&
+           mrgba === "rgba(0, 128, 255, 0)" &&
+           mup === "rgba(0, 64, 32, 0)",
+           "g=" + mg + " b=" + mb + " all=" + mall +
+           " mixed=" + mmix + " rgba=" + mrgba + " upper=" + mup);
+
+    var mhsl = bg("modern-hsl-alpha");
+    var mhwb = bg("modern-hwb-alpha");
+    assert("hsl-hwb-modern-none-alpha",
+           mhsl === "rgba(0, 255, 0, 0)" && mhwb === "rgba(255, 0, 0, 0)",
+           "hsl=" + mhsl + " hwb=" + mhwb);
+
+    var lr = bg("legacy-r");
+    assert("rgb-legacy-none-rejected",
+           lr === fallback,
+           "legacy rgb(none, 0, 0) got " + lr);
+
+    var lg = bg("legacy-g");
+    var lb = bg("legacy-b");
+    assert("rgb-legacy-none-g-b-rejected",
+           lg === fallback && lb === fallback,
+           "g=" + lg + " b=" + lb);
+
+    var lrgba = bg("legacy-rgba-alpha");
+    var lrgb = bg("legacy-rgb-alpha");
+    assert("rgba-legacy-none-alpha-rejected",
+           lrgba === fallback && lrgb === fallback,
+           "rgba=" + lrgba + " rgb=" + lrgb);
+
+    var lhsla = bg("legacy-hsla-alpha");
+    var lhsl = bg("legacy-hsl-alpha");
+    assert("hsla-legacy-none-alpha-rejected",
+           lhsla === fallback && lhsl === fallback,
+           "hsla=" + lhsla + " hsl=" + lhsl);
+
+    var mtrail = bg("modern-trailing");
+    assert("rgb-modern-none-trailing-rejected",
+           mtrail === fallback,
+           "trailing token after / none got " + mtrail);
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

@@ -52,6 +52,7 @@
 #define COLOR_TYPE_UNKNOWN 0
 #define COLOR_TYPE_INTEGERS 1
 #define COLOR_TYPE_PERCENTAGES 2
+#define COLOR_TYPE_NONE 3
 
 /* RetroZilla (card 166): CSS Color 4 4-digit (#RGBA) and 8-digit
    (#RRGGBBAA) hex colors. The 4-digit form replicates each digit, matching
@@ -211,6 +212,10 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
           return PR_FALSE;
         }
         if (ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
+          // Legacy comma-separated syntax does not allow CSS Color 4 'none'.
+          if (type == COLOR_TYPE_NONE) {
+            return PR_FALSE;
+          }
           // Comma-separated: rgb(r, g, b) or rgba(r, g, b, a). CSS Color 4
           // makes rgb() and rgba() aliases, so either takes an optional alpha.
           if (!ParseColorComponent(aErrorCode, g, type, ',') ||
@@ -230,7 +235,7 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
           return PR_FALSE;
         }
         // Space-separated CSS Color 4: rgb(r g b) or rgb(r g b / a). This
-        // syntax may mix numbers and percentages, so reset the type.
+        // syntax may mix numbers, percentages, and 'none', so reset the type.
         type = COLOR_TYPE_UNKNOWN;
         if (!ParseColorComponent(aErrorCode, g, type, 0)) {
           return PR_FALSE;
@@ -243,10 +248,23 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
           aValue.SetColorValue(NS_RGB(r, g, b));
           return PR_TRUE;
         }
-        if (ExpectSymbol(aErrorCode, '/', PR_TRUE) &&
-            ParseColorOpacity(aErrorCode, a)) {
-          aValue.SetColorValue(NS_RGBA(r, g, b, a));
-          return PR_TRUE;
+        if (ExpectSymbol(aErrorCode, '/', PR_TRUE)) {
+          if (GetToken(aErrorCode, PR_TRUE)) {
+            if (eCSSToken_Ident == mToken.mType &&
+                mToken.mIdent.LowerCaseEqualsLiteral("none")) {
+              if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+                REPORT_UNEXPECTED_TOKEN(PEExpectedCloseParen);
+                return PR_FALSE;
+              }
+              aValue.SetColorValue(NS_RGBA(r, g, b, 0));
+              return PR_TRUE;
+            }
+            UngetToken();
+          }
+          if (ParseColorOpacity(aErrorCode, a)) {
+            aValue.SetColorValue(NS_RGBA(r, g, b, a));
+            return PR_TRUE;
+          }
         }
         return PR_FALSE;
       }
@@ -641,6 +659,16 @@ PRBool CSSParserImpl::ParseColorComponent(nsresult& aErrorCode,
     }
     value = tk->mNumber * 255.0f;
     break;
+  case eCSSToken_Ident:
+    if (aType == COLOR_TYPE_UNKNOWN &&
+        tk->mIdent.LowerCaseEqualsLiteral("none")) {
+      aType = COLOR_TYPE_NONE;
+      value = 0.0f;
+      break;
+    }
+    REPORT_UNEXPECTED_TOKEN(PEColorBadRGBContents);
+    UngetToken();
+    return PR_FALSE;
   default:
     REPORT_UNEXPECTED_TOKEN(PEColorBadRGBContents);
     UngetToken();
@@ -990,7 +1018,21 @@ PRBool CSSParserImpl::ParseHWBColor(nsresult& aErrorCode, nscolor& aColor)
 
   PRUint8 alpha = 255;
   if (ExpectSymbol(aErrorCode, '/', PR_TRUE)) {
-    if (!ParseColorOpacity(aErrorCode, alpha)) {
+    PRBool gotNone = PR_FALSE;
+    if (GetToken(aErrorCode, PR_TRUE)) {
+      if (eCSSToken_Ident == mToken.mType &&
+          mToken.mIdent.LowerCaseEqualsLiteral("none")) {
+        if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+          REPORT_UNEXPECTED_TOKEN(PEExpectedCloseParen);
+          return PR_FALSE;
+        }
+        alpha = 0;
+        gotNone = PR_TRUE;
+      } else {
+        UngetToken();
+      }
+    }
+    if (!gotNone && !ParseColorOpacity(aErrorCode, alpha)) {
       return PR_FALSE;
     }
   } else if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
@@ -1005,6 +1047,7 @@ PRBool CSSParserImpl::ParseHWBColor(nsresult& aErrorCode, nscolor& aColor)
 PRBool CSSParserImpl::ParseHSLColor(nsresult& aErrorCode, nscolor& aColor,
                                     char aStop)
 {
+  PRBool isHsla = !mToken.mIdent.LowerCaseEqualsLiteral("hsl");
   float h, s, l;
   if (!ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
     NS_ERROR("How did this get to be a function token?");
@@ -1083,7 +1126,8 @@ PRBool CSSParserImpl::ParseHSLColor(nsresult& aErrorCode, nscolor& aColor,
       aColor = NS_HSL2RGB(h, s, l);
       return PR_TRUE;
     }
-    if (ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
+    if ((isHsla || mHandleAlphaColors) &&
+        ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
       PRUint8 a = 255;
       if (ParseColorOpacity(aErrorCode, a)) {
         nscolor rgb = NS_HSL2RGB(h, s, l);
@@ -1099,6 +1143,19 @@ PRBool CSSParserImpl::ParseHSLColor(nsresult& aErrorCode, nscolor& aColor,
     }
     if (ExpectSymbol(aErrorCode, '/', PR_TRUE)) {
       PRUint8 a = 255;
+      if (GetToken(aErrorCode, PR_TRUE)) {
+        if (eCSSToken_Ident == mToken.mType &&
+            mToken.mIdent.LowerCaseEqualsLiteral("none")) {
+          if (!ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+            REPORT_UNEXPECTED_TOKEN(PEExpectedCloseParen);
+            return PR_FALSE;
+          }
+          nscolor rgb = NS_HSL2RGB(h, s, l);
+          aColor = NS_RGBA(NS_GET_R(rgb), NS_GET_G(rgb), NS_GET_B(rgb), 0);
+          return PR_TRUE;
+        }
+        UngetToken();
+      }
       if (ParseColorOpacity(aErrorCode, a)) {
         nscolor rgb = NS_HSL2RGB(h, s, l);
         aColor = NS_RGBA(NS_GET_R(rgb), NS_GET_G(rgb), NS_GET_B(rgb), a);
