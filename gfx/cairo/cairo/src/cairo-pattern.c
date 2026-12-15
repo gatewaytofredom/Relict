@@ -806,10 +806,10 @@ _cairo_pattern_shader_linear (unsigned char *color0,
 			      cairo_fixed_t factor,
 			      uint32_t	    *pixel)
 {
-    *pixel = ((INTERPOLATE_COLOR_LINEAR (color0[3], color1[3], factor) << 24) |
-	      (INTERPOLATE_COLOR_LINEAR (color0[0], color1[0], factor) << 16) |
-	      (INTERPOLATE_COLOR_LINEAR (color0[1], color1[1], factor) << 8) |
-	      (INTERPOLATE_COLOR_LINEAR (color0[2], color1[2], factor) << 0));
+    *pixel = (((uint32_t) INTERPOLATE_COLOR_LINEAR (color0[3], color1[3], factor) << 24) |
+	      ((uint32_t) INTERPOLATE_COLOR_LINEAR (color0[0], color1[0], factor) << 16) |
+	      ((uint32_t) INTERPOLATE_COLOR_LINEAR (color0[1], color1[1], factor) << 8) |
+	      ((uint32_t) INTERPOLATE_COLOR_LINEAR (color0[2], color1[2], factor) << 0));
 }
 
 #undef INTERPOLATE_COLOR_LINEAR

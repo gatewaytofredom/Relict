@@ -1169,7 +1169,7 @@ _cairo_glyph_cache_hash (void *cache, void *key)
 	^ ((unsigned long) in->scale.yx) 
 	^ ((unsigned long) in->scale.xy) 
 	^ ((unsigned long) in->scale.yy)
-        ^ (in->flags * 1451) /* 1451 is just an abitrary prime */
+        ^ ((unsigned long) in->flags * 1451UL) /* 1451 is just an abitrary prime */
 	^ in->index;
 }
 

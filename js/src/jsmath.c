@@ -368,7 +368,7 @@ random_next(JSRuntime *rt, int bits)
     int64 nextseed, tmp;
     uint32 retval;
 
-    JSLL_MUL(nextseed, rt->rngSeed, rt->rngMultiplier);
+    nextseed = (int64)((uint64)rt->rngSeed * (uint64)rt->rngMultiplier);
     JSLL_ADD(nextseed, nextseed, rt->rngAddend);
     JSLL_AND(nextseed, nextseed, rt->rngMask);
     rt->rngSeed = nextseed;
