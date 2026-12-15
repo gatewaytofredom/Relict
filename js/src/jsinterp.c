@@ -58,6 +58,7 @@
 #include "jsdbgapi.h"
 #include "jsfun.h"
 #include "jsgc.h"
+#include "jsexn.h"
 #include "jsinterp.h"
 #include "jslazy.h"
 #include "jsiter.h"
@@ -92,6 +93,71 @@ extern JSBool js_ES6OpRestArgs(JSContext *cx, JSStackFrame *fp,
 #if JS_HAS_GENERATORS
 extern JSClass js_YieldStarClass;
 #endif
+
+static JSBool
+rz_ThrowError(JSContext *cx, JSProtoKey key, const char *message)
+{
+    JSObject *global, *ctor, *errObj;
+    jsval pv;
+    JSString *str;
+
+    global = JS_GetGlobalObject(cx);
+    if (!global || !JS_GetClassObject(cx, global, key, &ctor) || !ctor) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    if (!JS_GetProperty(cx, ctor, "prototype", &pv) || !JSVAL_IS_OBJECT(pv)) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    errObj = js_NewObject(cx, &js_ErrorClass, JSVAL_TO_OBJECT(pv), NULL);
+    if (!errObj)
+        return JS_FALSE;
+    str = JS_NewStringCopyZ(cx, message);
+    if (!str)
+        return JS_FALSE;
+    if (!JS_DefineProperty(cx, errObj, "message", STRING_TO_JSVAL(str),
+                           NULL, NULL, JSPROP_ENUMERATE))
+        return JS_FALSE;
+    JS_SetPendingException(cx, OBJECT_TO_JSVAL(errObj));
+    return JS_FALSE;
+}
+
+static JSBool
+rz_CheckConstOrTDZSet(JSContext *cx, JSStackFrame *fp, JSObject *obj, jsid id)
+{
+    JSClass *clasp;
+    JSScopeProperty *sprop;
+    jsval cur;
+
+    if (!OBJ_IS_NATIVE(obj))
+        return JS_TRUE;
+    clasp = OBJ_GET_CLASS(cx, obj);
+    sprop = SCOPE_GET_PROPERTY(OBJ_SCOPE(obj), id);
+    if (!sprop)
+        return JS_TRUE;
+    if (clasp == &js_BlockClass || clasp == &js_CallClass) {
+        if (!OBJ_GET_PROPERTY(cx, obj, id, &cur))
+            return JS_FALSE;
+        if (cur == JSVAL_HOLE) {
+            return rz_ThrowError(cx, JSProto_ReferenceError,
+                                 "Cannot access lexical declaration before initialization");
+        }
+        if (sprop->attrs & JSPROP_READONLY) {
+            return rz_ThrowError(cx, JSProto_TypeError,
+                                 "Assignment to constant variable.");
+        }
+    } else if (obj == fp->varobj &&
+               sprop->getter == NULL &&
+               sprop->setter == NULL &&
+               (sprop->attrs & (JSPROP_READONLY | JSPROP_ENUMERATE |
+                                JSPROP_PERMANENT)) ==
+               (JSPROP_READONLY | JSPROP_ENUMERATE | JSPROP_PERMANENT)) {
+        return rz_ThrowError(cx, JSProto_TypeError,
+                             "Assignment to constant variable.");
+    }
+    return JS_TRUE;
+}
 
 #ifdef DEBUG
 #define ASSERT_CACHE_IS_EMPTY(cache)                                          \
@@ -3019,6 +3085,9 @@ interrupt:
             JS_ASSERT(!JSVAL_IS_PRIMITIVE(lval));
             obj  = JSVAL_TO_OBJECT(lval);
             SAVE_SP_AND_PC(fp);
+            ok = rz_CheckConstOrTDZSet(cx, fp, obj, id);
+            if (!ok)
+                goto out;
             CACHED_SET(OBJ_SET_PROPERTY(cx, obj, id, &rval));
             if (!ok)
                 goto out;
@@ -3571,6 +3640,16 @@ interrupt:
             CACHED_GET(OBJ_GET_PROPERTY(cx, obj, id, &rval));
             if (!ok)
                 goto finish_incop;
+            if (rval == JSVAL_HOLE) {
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto finish_incop;
+            }
+            if ((cs->format & JOF_NAME) &&
+                !rz_CheckConstOrTDZSet(cx, fp, obj, id)) {
+                ok = JS_FALSE;
+                goto finish_incop;
+            }
 
             /* The expression result goes in rtmp, the updated value in rval. */
             if (JSVAL_IS_INT(rval) &&
@@ -3682,6 +3761,12 @@ interrupt:
           {
             const JSCodeSpec *cs = &js_CodeSpec[op];
 
+            if (rval == JSVAL_HOLE) {
+                SAVE_SP_AND_PC(fp);
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
+            }
             NONINT_INCREMENT_OP_MIDDLE(goto out);
             *vp = rval;
             PUSH_OPND(rtmp);
@@ -3729,6 +3814,12 @@ interrupt:
           {
             const JSCodeSpec *cs = &js_CodeSpec[op];
 
+            if (rval == JSVAL_HOLE) {
+                SAVE_SP_AND_PC(fp);
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
+            }
             vp = sp++;
             SAVE_SP(fp);
             NONINT_INCREMENT_OP_MIDDLE(goto out);
@@ -4105,6 +4196,11 @@ interrupt:
                 sprop = (JSScopeProperty *)prop;
                 NATIVE_GET(cx, obj, obj2, sprop, &rval);
                 OBJ_DROP_PROPERTY(cx, obj2, prop);
+            }
+            if (rval == JSVAL_HOLE) {
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
             }
             PUSH_OPND(rval);
           END_CASE(JSOP_NAME)
@@ -4689,7 +4785,14 @@ interrupt:
           BEGIN_CASE(JSOP_GETVAR)
             slot = GET_VARNO(pc);
             JS_ASSERT(slot < fp->fun->u.i.nvars);
-            PUSH_OPND(fp->vars[slot]);
+            rval = fp->vars[slot];
+            if (rval == JSVAL_HOLE) {
+                SAVE_SP_AND_PC(fp);
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
+            }
+            PUSH_OPND(rval);
             obj = NULL;
           END_CASE(JSOP_GETVAR)
 
@@ -4713,6 +4816,12 @@ interrupt:
             slot = JSVAL_TO_INT(lval);
             obj = fp->varobj;
             rval = OBJ_GET_SLOT(cx, obj, slot);
+            if (rval == JSVAL_HOLE) {
+                SAVE_SP_AND_PC(fp);
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
+            }
             PUSH_OPND(rval);
           END_CASE(JSOP_GETGVAR)
 
@@ -4751,6 +4860,26 @@ interrupt:
           do_JSOP_DEFVAR:
             atom = js_GetAtom(cx, &script->atomMap, atomIndex);
             obj = fp->varobj;
+            id = ATOM_TO_JSID(atom);
+            if (op == JSOP_DEFCONST && fp->fun) {
+                obj = fp->fun->object;
+                SAVE_SP_AND_PC(fp);
+                ok = js_LookupHiddenProperty(cx, obj, id, &obj2, &prop);
+                if (!ok)
+                    goto out;
+                if (prop) {
+                    if (obj2 == obj && OBJ_IS_NATIVE(obj)) {
+                        sprop = (JSScopeProperty *) prop;
+                        if (sprop->flags & SPROP_HAS_SHORTID) {
+                            slot = (uint16) sprop->shortid;
+                            if (slot < fp->fun->u.i.nvars)
+                                fp->vars[slot] = JSVAL_HOLE;
+                        }
+                    }
+                    OBJ_DROP_PROPERTY(cx, obj2, prop);
+                }
+                goto end_defvar;
+            }
             attrs = JSPROP_ENUMERATE;
             if (!(fp->flags & JSFRAME_EVAL))
                 attrs |= JSPROP_PERMANENT;
@@ -4758,7 +4887,6 @@ interrupt:
                 attrs |= JSPROP_READONLY;
 
             /* Lookup id in order to check for redeclaration problems. */
-            id = ATOM_TO_JSID(atom);
             SAVE_SP_AND_PC(fp);
             ok = js_CheckRedeclaration(cx, obj, id, attrs, &obj2, &prop);
             if (!ok)
@@ -4766,8 +4894,11 @@ interrupt:
 
             /* Bind a variable only if it's not yet defined. */
             if (!prop) {
-                ok = OBJ_DEFINE_PROPERTY(cx, obj, id, JSVAL_VOID, NULL, NULL,
-                                         attrs, &prop);
+                ok = OBJ_DEFINE_PROPERTY(cx, obj, id,
+                                         (op == JSOP_DEFCONST)
+                                         ? JSVAL_HOLE
+                                         : JSVAL_VOID,
+                                         NULL, NULL, attrs, &prop);
                 if (!ok)
                     goto out;
                 JS_ASSERT(prop);
@@ -4780,7 +4911,8 @@ interrupt:
              * and has stub getter and setter, into a "fast global" accessed
              * by the JSOP_*GVAR opcodes.
              */
-            if (atomIndex < script->numGlobalVars &&
+            if (op == JSOP_DEFVAR &&
+                atomIndex < script->numGlobalVars &&
                 obj2 == obj &&
                 OBJ_IS_NATIVE(obj)) {
                 sprop = (JSScopeProperty *) prop;
@@ -4799,6 +4931,7 @@ interrupt:
             }
 
             OBJ_DROP_PROPERTY(cx, obj2, prop);
+          end_defvar:;
           END_CASE(JSOP_DEFVAR)
 
           BEGIN_LITOPX_CASE(JSOP_DEFFUN, 0)
@@ -5882,7 +6015,7 @@ interrupt:
             vp = sp + OBJ_BLOCK_COUNT(cx, obj);
             JS_ASSERT(vp <= fp->spbase + depth);
             while (sp < vp) {
-                STORE_OPND(0, JSVAL_VOID);
+                STORE_OPND(0, JSVAL_HOLE);
                 sp++;
             }
 
@@ -5968,7 +6101,14 @@ interrupt:
           BEGIN_CASE(JSOP_GETLOCAL)
             slot = GET_UINT16(pc);
             JS_ASSERT(slot < (uintN)depth);
-            PUSH_OPND(fp->spbase[slot]);
+            rval = fp->spbase[slot];
+            if (rval == JSVAL_HOLE) {
+                SAVE_SP_AND_PC(fp);
+                ok = rz_ThrowError(cx, JSProto_ReferenceError,
+                                   "Cannot access lexical declaration before initialization");
+                goto out;
+            }
+            PUSH_OPND(rval);
             obj = NULL;
           END_CASE(JSOP_GETLOCAL)
 

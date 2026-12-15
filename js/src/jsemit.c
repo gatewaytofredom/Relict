@@ -72,6 +72,10 @@ extern JSBool js_EmitES6Nullish(JSContext *cx, JSCodeGenerator *cg,
                                 JSParseNode *pn);
 extern JSBool js_EmitES6OptChain(JSContext *cx, JSCodeGenerator *cg,
                                  JSParseNode *pn);
+#ifndef RZ_PNX_TOPLET
+#define RZ_PNX_TOPLET 0x100
+#endif
+
 extern JSBool MaybeEmitVarDecl(JSContext *cx, JSCodeGenerator *cg,
                                JSOp prologOp, JSParseNode *pn,
                                jsatomid *result);
@@ -1904,6 +1908,8 @@ BindNameToSlot(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
     JSScopeProperty *sprop;
 
     JS_ASSERT(pn->pn_type == TOK_NAME);
+    if (pn->pn_op == JSOP_NOP)
+        return JS_TRUE;
     if (pn->pn_slot >= 0 || pn->pn_op == JSOP_ARGUMENTS)
         return JS_TRUE;
 
@@ -1925,6 +1931,10 @@ BindNameToSlot(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
 
         JS_ASSERT(stmt->flags & SIF_SCOPE);
         JS_ASSERT(slot >= 0);
+        sprop = SCOPE_GET_PROPERTY(OBJ_SCOPE(ATOM_TO_OBJECT(stmt->atom)),
+                                   ATOM_TO_JSID(atom));
+        pn->pn_attrs = (pn->pn_attrs & JSPROP_EXPORTED) |
+                       (sprop ? sprop->attrs : 0);
         op = pn->pn_op;
         switch (op) {
           case JSOP_NAME:     op = JSOP_GETLOCAL; break;
@@ -2097,7 +2107,7 @@ BindNameToSlot(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
             pn->pn_op = op;
             pn->pn_slot = slot;
         }
-        pn->pn_attrs = attrs;
+        pn->pn_attrs = (pn->pn_attrs & JSPROP_EXPORTED) | attrs;
     }
 
     if (pn->pn_slot < 0) {
@@ -2209,12 +2219,7 @@ CheckSideEffects(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
             } else {
                 if (!BindNameToSlot(cx, tc, pn2, JS_FALSE))
                     return JS_FALSE;
-                if (!CheckSideEffects(cx, tc, pn->pn_right, answer))
-                    return JS_FALSE;
-                if (!*answer &&
-                    (pn2->pn_slot < 0 || !(pn2->pn_attrs & JSPROP_READONLY))) {
-                    *answer = JS_TRUE;
-                }
+                *answer = JS_TRUE;
             }
         } else {
             if (pn->pn_type == TOK_LB) {
@@ -2279,13 +2284,17 @@ CheckSideEffects(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
         if (pn->pn_type == TOK_NAME && pn->pn_op != JSOP_NOP) {
             if (!BindNameToSlot(cx, tc, pn, JS_FALSE))
                 return JS_FALSE;
-            if (pn->pn_slot < 0 && pn->pn_op != JSOP_ARGUMENTS) {
+            if ((pn->pn_slot < 0 && pn->pn_op != JSOP_ARGUMENTS) ||
+                pn->pn_op == JSOP_GETLOCAL ||
+                pn->pn_op == JSOP_GETVAR) {
                 /*
-                 * Not an argument or local variable use, so this expression
-                 * could invoke a getter that has side effects.
+                 * Not an argument or non-TDZ local variable use, so this
+                 * expression could invoke a getter or throw a TDZ ReferenceError.
                  */
                 *answer = JS_TRUE;
             }
+        } else if (pn->pn_type == TOK_NAME && pn->pn_op == JSOP_NOP) {
+            *answer = JS_TRUE;
         }
         pn2 = pn->pn_expr;
         if (pn->pn_type == TOK_DOT) {
@@ -3218,6 +3227,41 @@ js_EmitFunctionBody(JSContext *cx, JSCodeGenerator *cg, JSParseNode *body,
     JS_END_MACRO
 
 /* A function, so that we avoid macro-bloating all the other callsites. */
+static JSBool
+EmitThrowError(JSContext *cx, JSCodeGenerator *cg, const char *ctorName,
+               const char *msg)
+{
+    JSAtom *ctorAtom, *msgAtom;
+    JSAtomListElement *ale;
+    jsatomid index;
+
+    ctorAtom = js_Atomize(cx, ctorName, strlen(ctorName), 0);
+    msgAtom = js_Atomize(cx, msg, strlen(msg), 0);
+    if (!ctorAtom || !msgAtom)
+        return JS_FALSE;
+
+    ale = js_IndexAtom(cx, ctorAtom, &cg->atomList);
+    if (!ale)
+        return JS_FALSE;
+    index = ALE_INDEX(ale);
+    if (!EmitAtomIndexOp(cx, JSOP_NAME, index, cg))
+        return JS_FALSE;
+    if (js_Emit1(cx, cg, JSOP_PUSH) < 0)
+        return JS_FALSE;
+
+    ale = js_IndexAtom(cx, msgAtom, &cg->atomList);
+    if (!ale)
+        return JS_FALSE;
+    index = ALE_INDEX(ale);
+    if (!EmitAtomIndexOp(cx, JSOP_STRING, index, cg))
+        return JS_FALSE;
+
+    EMIT_UINT16_IMM_OP(JSOP_NEW, 1);
+    if (js_Emit1(cx, cg, JSOP_THROW) < 0)
+        return JS_FALSE;
+    return js_Emit1(cx, cg, JSOP_PUSH) >= 0;
+}
+
 JSBool
 UpdateLineNumberNotes(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 {
@@ -3230,7 +3274,7 @@ EmitVariables(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
               JSBool inLetHead, ptrdiff_t *headNoteIndex)
 {
     JSTreeContext *tc;
-    JSBool let, forInVar;
+    JSBool let, forInVar, isTopLet, isLexical;
 #if JS_HAS_BLOCK_SCOPE
     JSBool forInLet, popScope;
     JSStmtInfo *stmt, *scopeStmt;
@@ -3258,6 +3302,8 @@ EmitVariables(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
      */
     tc = &cg->treeContext;
     let = (pn->pn_op == JSOP_NOP);
+    isTopLet = ((pn->pn_extra & RZ_PNX_TOPLET) != 0);
+    isLexical = (let || isTopLet || pn->pn_op == JSOP_DEFCONST);
     forInVar = (pn->pn_extra & PNX_FORINVAR) != 0;
 #if JS_HAS_BLOCK_SCOPE
     forInLet = let && forInVar;
@@ -3389,6 +3435,21 @@ EmitVariables(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
             if (!MaybeEmitVarDecl(cx, cg, pn->pn_op, pn2, &atomIndex))
                 return JS_FALSE;
 
+            if ((isTopLet || pn->pn_op == JSOP_DEFCONST) &&
+                (cg->treeContext.flags & TCF_IN_FUNCTION) &&
+                pn2->pn_slot >= 0) {
+                JSAtomListElement *nameAle;
+
+                nameAle = js_IndexAtom(cx, pn2->pn_atom, &cg->atomList);
+                if (!nameAle)
+                    return JS_FALSE;
+                CG_SWITCH_TO_PROLOG(cg);
+                if (!UpdateLineNumberNotes(cx, cg, pn2))
+                    return JS_FALSE;
+                EMIT_ATOM_INDEX_OP(JSOP_DEFCONST, ALE_INDEX(nameAle));
+                CG_SWITCH_TO_MAIN(cg);
+            }
+
             pn3 = pn2->pn_expr;
             if (pn3) {
 #if JS_HAS_BLOCK_SCOPE
@@ -3486,6 +3547,20 @@ EmitVariables(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
         if (op == JSOP_ARGUMENTS) {
             if (js_Emit1(cx, cg, op) < 0)
                 return JS_FALSE;
+        } else if (isLexical && !pn3 && !forInVar) {
+            if (op == JSOP_GETLOCAL || op == JSOP_GETVAR) {
+                if (js_Emit1(cx, cg, JSOP_PUSH) < 0)
+                    return JS_FALSE;
+                EMIT_UINT16_IMM_OP((op == JSOP_GETLOCAL)
+                                   ? JSOP_SETLOCAL
+                                   : JSOP_SETVAR,
+                                   atomIndex);
+            } else {
+                EMIT_ATOM_INDEX_OP(JSOP_BINDNAME, atomIndex);
+                if (js_Emit1(cx, cg, JSOP_PUSH) < 0)
+                    return JS_FALSE;
+                EMIT_ATOM_INDEX_OP(JSOP_SETNAME, atomIndex);
+            }
         } else if (pn2->pn_slot >= 0) {
             EMIT_UINT16_IMM_OP(op, atomIndex);
         } else {
@@ -5244,8 +5319,38 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         switch (pn2->pn_type) {
           case TOK_NAME:
             if (pn2->pn_slot >= 0) {
-                if (!(pn2->pn_attrs & JSPROP_READONLY))
+                if (pn2->pn_attrs & JSPROP_READONLY) {
+                    if (js_Emit1(cx, cg, JSOP_POP) < 0)
+                        return JS_FALSE;
+                    if (pn2->pn_op == JSOP_SETLOCAL ||
+                        pn2->pn_op == JSOP_SETVAR ||
+                        pn2->pn_op == JSOP_SETGVAR) {
+                        EMIT_UINT16_IMM_OP((pn2->pn_op == JSOP_SETLOCAL)
+                                           ? JSOP_GETLOCAL
+                                           : (pn2->pn_op == JSOP_SETVAR)
+                                           ? JSOP_GETVAR
+                                           : JSOP_GETGVAR,
+                                           atomIndex);
+                        if (js_Emit1(cx, cg, JSOP_POP) < 0)
+                            return JS_FALSE;
+                    }
+                    if (!EmitThrowError(cx, cg, "TypeError",
+                                        "Assignment to constant variable.")) {
+                        return JS_FALSE;
+                    }
+                } else {
+                    if (!(pn2->pn_attrs & JSPROP_EXPORTED) &&
+                        (pn2->pn_op == JSOP_SETLOCAL ||
+                         pn2->pn_op == JSOP_SETVAR)) {
+                        EMIT_UINT16_IMM_OP((pn2->pn_op == JSOP_SETLOCAL)
+                                           ? JSOP_GETLOCAL
+                                           : JSOP_GETVAR,
+                                           atomIndex);
+                        if (js_Emit1(cx, cg, JSOP_POP) < 0)
+                            return JS_FALSE;
+                    }
                     EMIT_UINT16_IMM_OP(pn2->pn_op, atomIndex);
+                }
                 break;
             }
             /* FALL THROUGH */
@@ -5502,13 +5607,25 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             op = pn2->pn_op;
             if (pn2->pn_slot >= 0) {
                 if (pn2->pn_attrs & JSPROP_READONLY) {
-                    /* Incrementing a declared const: just get its value. */
                     op = ((js_CodeSpec[op].format & JOF_TYPEMASK) == JOF_CONST)
                          ? JSOP_GETGVAR
+                         : (pn2->pn_op == JSOP_INCLOCAL ||
+                            pn2->pn_op == JSOP_LOCALINC ||
+                            pn2->pn_op == JSOP_DECLOCAL ||
+                            pn2->pn_op == JSOP_LOCALDEC)
+                         ? JSOP_GETLOCAL
                          : JSOP_GETVAR;
+                    EMIT_UINT16_IMM_OP(op, (jsatomid) pn2->pn_slot);
+                    if (js_Emit1(cx, cg, JSOP_POP) < 0)
+                        return JS_FALSE;
+                    if (!EmitThrowError(cx, cg, "TypeError",
+                                        "Assignment to constant variable.")) {
+                        return JS_FALSE;
+                    }
+                } else {
+                    atomIndex = (jsatomid) pn2->pn_slot;
+                    EMIT_UINT16_IMM_OP(op, atomIndex);
                 }
-                atomIndex = (jsatomid) pn2->pn_slot;
-                EMIT_UINT16_IMM_OP(op, atomIndex);
             } else {
                 if (!EmitAtomOp(cx, pn2, op, cg))
                     return JS_FALSE;
@@ -6100,6 +6217,13 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
       }
 
       case TOK_NAME:
+        if (pn->pn_op == JSOP_NOP) {
+            if (!EmitThrowError(cx, cg, "ReferenceError",
+                                "Cannot access parameter before initialization")) {
+                return JS_FALSE;
+            }
+            break;
+        }
         if (!BindNameToSlot(cx, &cg->treeContext, pn, JS_FALSE))
             return JS_FALSE;
         op = pn->pn_op;

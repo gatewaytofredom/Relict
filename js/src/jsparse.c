@@ -85,6 +85,9 @@
 #ifndef RZ_TCF_IN_FOR_LET
 #define RZ_TCF_IN_FOR_LET 0x8000
 #endif
+#ifndef RZ_PNX_TOPLET
+#define RZ_PNX_TOPLET 0x100
+#endif
 
 extern JSParseNode *js_BuildNewTargetExpr(JSContext *cx, JSTokenStream *ts,
                                           JSTreeContext *tc);
@@ -1075,6 +1078,158 @@ MakeAsyncBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     return body;
 }
 
+static void
+MarkDefaultParamTDZ(JSContext *cx, JSObject *funobj, JSParseNode *pn,
+                    jsint minSlot)
+{
+    JSParseNode *p;
+    JSObject *pobj;
+    JSProperty *prop;
+    JSScopeProperty *sprop;
+
+    if (!pn)
+        return;
+    switch (pn->pn_arity) {
+      case PN_NAME:
+        if (pn->pn_type == TOK_NAME && pn->pn_atom) {
+            if (js_LookupHiddenProperty(cx, funobj, ATOM_TO_JSID(pn->pn_atom),
+                                        &pobj, &prop) && prop) {
+                sprop = (JSScopeProperty *)prop;
+                if (pobj == funobj &&
+                    sprop->getter == js_GetArgument &&
+                    (sprop->flags & SPROP_HAS_SHORTID) &&
+                    (jsint)sprop->shortid >= minSlot) {
+                    pn->pn_op = JSOP_NOP;
+                }
+                OBJ_DROP_PROPERTY(cx, pobj, prop);
+            }
+        }
+        if (pn->pn_expr)
+            MarkDefaultParamTDZ(cx, funobj, pn->pn_expr, minSlot);
+        break;
+      case PN_LIST:
+        for (p = pn->pn_head; p; p = p->pn_next)
+            MarkDefaultParamTDZ(cx, funobj, p, minSlot);
+        break;
+      case PN_TERNARY:
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_kid1, minSlot);
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_kid2, minSlot);
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_kid3, minSlot);
+        break;
+      case PN_BINARY:
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_left, minSlot);
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_right, minSlot);
+        break;
+      case PN_UNARY:
+        MarkDefaultParamTDZ(cx, funobj, pn->pn_kid, minSlot);
+        break;
+      case PN_FUNC:
+      case PN_NULLARY:
+        break;
+    }
+}
+
+static JSBool
+CheckBlockVarLexicalConflict(JSContext *cx, JSTokenStream *ts,
+                             JSObject *blockObj, JSParseNode *pn)
+{
+    JSParseNode *stmt, *decl;
+    JSScopeProperty *sprop;
+
+    if (pn && pn->pn_type == TOK_LEXICALSCOPE)
+        pn = pn->pn_expr;
+    if (!pn || pn->pn_arity != PN_LIST)
+        return JS_TRUE;
+    for (stmt = pn->pn_head; stmt; stmt = stmt->pn_next) {
+        if (stmt->pn_type == TOK_VAR && stmt->pn_op == JSOP_DEFVAR &&
+            !(stmt->pn_extra & RZ_PNX_TOPLET)) {
+            for (decl = stmt->pn_head; decl; decl = decl->pn_next) {
+                if (decl->pn_type == TOK_NAME && decl->pn_atom) {
+                    sprop = SCOPE_GET_PROPERTY(OBJ_SCOPE(blockObj),
+                                               ATOM_TO_JSID(decl->pn_atom));
+                    if (sprop) {
+                        js_ReportCompileErrorNumber(cx, ts,
+                                                    JSREPORT_TS | JSREPORT_ERROR,
+                                                    JSMSG_SYNTAX_ERROR);
+                        return JS_FALSE;
+                    }
+                }
+            }
+        }
+    }
+    return JS_TRUE;
+}
+
+static void
+MarkForOfIfPn(JSParseNode *pn)
+{
+    JSParseNode *p;
+
+    if (!pn)
+        return;
+    switch (pn->pn_arity) {
+      case PN_NAME:
+        if (pn->pn_type == TOK_NAME && pn->pn_op == JSOP_SETNAME)
+            pn->pn_attrs |= JSPROP_EXPORTED;
+        if (pn->pn_expr)
+            MarkForOfIfPn(pn->pn_expr);
+        break;
+      case PN_LIST:
+        for (p = pn->pn_head; p; p = p->pn_next)
+            MarkForOfIfPn(p);
+        break;
+      case PN_TERNARY:
+        MarkForOfIfPn(pn->pn_kid1);
+        MarkForOfIfPn(pn->pn_kid2);
+        MarkForOfIfPn(pn->pn_kid3);
+        break;
+      case PN_BINARY:
+        MarkForOfIfPn(pn->pn_left);
+        MarkForOfIfPn(pn->pn_right);
+        break;
+      case PN_UNARY:
+        MarkForOfIfPn(pn->pn_kid);
+        break;
+      default:
+        break;
+    }
+}
+
+static void
+MarkForOfInitAssign(JSParseNode *pn)
+{
+    JSParseNode *p;
+
+    if (!pn)
+        return;
+    if (pn->pn_type == TOK_WHILE && pn->pn_right &&
+        pn->pn_right->pn_arity == PN_LIST &&
+        pn->pn_right->pn_count >= 1) {
+        MarkForOfIfPn(pn->pn_right->pn_head);
+        return;
+    }
+    switch (pn->pn_arity) {
+      case PN_LIST:
+        for (p = pn->pn_head; p; p = p->pn_next)
+            MarkForOfInitAssign(p);
+        break;
+      case PN_TERNARY:
+        MarkForOfInitAssign(pn->pn_kid1);
+        MarkForOfInitAssign(pn->pn_kid2);
+        MarkForOfInitAssign(pn->pn_kid3);
+        break;
+      case PN_BINARY:
+        MarkForOfInitAssign(pn->pn_left);
+        MarkForOfInitAssign(pn->pn_right);
+        break;
+      case PN_UNARY:
+        MarkForOfInitAssign(pn->pn_kid);
+        break;
+      default:
+        break;
+    }
+}
+
 static JSParseNode *
 FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSBool lambda, JSBool isAsync, JSBool genMethod)
@@ -1144,21 +1299,22 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         ATOM_LIST_SEARCH(ale, &tc->decls, funAtom);
         if (ale) {
             prevop = ALE_JSOP(ale);
-            if (JS_HAS_STRICT_OPTION(cx) || prevop == JSOP_DEFCONST) {
+            if (prevop == JSOP_DEFCONST || prevop == JSOP_NOP) {
+                js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
+            if (JS_HAS_STRICT_OPTION(cx)) {
                 const char *name = js_AtomToPrintableString(cx, funAtom);
                 if (!name ||
                     !js_ReportCompileErrorNumber(cx, ts,
-                                                 (prevop != JSOP_DEFCONST)
-                                                 ? JSREPORT_TS |
-                                                   JSREPORT_WARNING |
-                                                   JSREPORT_STRICT
-                                                 : JSREPORT_TS | JSREPORT_ERROR,
+                                                 JSREPORT_TS |
+                                                 JSREPORT_WARNING |
+                                                 JSREPORT_STRICT,
                                                  JSMSG_REDECLARED_VAR,
                                                  (prevop == JSOP_DEFFUN ||
                                                   prevop == JSOP_CLOSURE)
                                                  ? js_function_str
-                                                 : (prevop == JSOP_DEFCONST)
-                                                 ? js_const_str
                                                  : js_var_str,
                                                  name)) {
                     return NULL;
@@ -1536,6 +1692,22 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         } while (js_MatchToken(cx, ts, TOK_COMMA));
 
         MUST_MATCH_TOKEN(TOK_RP, JSMSG_PAREN_AFTER_FORMAL);
+    }
+
+    if (list) {
+        JSParseNode *item;
+
+        for (item = list->pn_head; item; item = item->pn_next) {
+            if (item->pn_type == TOK_ASSIGN &&
+                item->pn_left &&
+                item->pn_left->pn_type == TOK_NAME &&
+                item->pn_left->pn_op == JSOP_SETARG &&
+                item->pn_right &&
+                item->pn_right->pn_type == TOK_HOOK) {
+                MarkDefaultParamTDZ(cx, fun->object, item->pn_right->pn_kid2,
+                                    item->pn_left->pn_slot);
+            }
+        }
     }
 
     MUST_MATCH_TOKEN(TOK_LC, JSMSG_CURLY_BEFORE_BODY);
@@ -1996,6 +2168,7 @@ BindLet(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc)
 {
     JSObject *blockObj;
     JSScopeProperty *sprop;
+    uintN attrs;
 
     blockObj = data->obj;
     sprop = SCOPE_GET_PROPERTY(OBJ_SCOPE(blockObj), ATOM_TO_JSID(atom));
@@ -2008,20 +2181,13 @@ BindLet(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc)
      * caught via sprop above.
      */
     if (sprop) {
-        const char *name;
-
         JS_ASSERT(sprop->flags & SPROP_HAS_SHORTID);
         JS_ASSERT((uint16)sprop->shortid < data->u.let.index);
 
-        name = js_AtomToPrintableString(cx, atom);
-        if (name) {
-            js_ReportCompileErrorNumber(cx,
-                                        BIND_DATA_REPORT_ARGS(data,
-                                                              JSREPORT_ERROR),
-                                        JSMSG_REDECLARED_VAR,
-                                        "variable",
-                                        name);
-        }
+        js_ReportCompileErrorNumber(cx,
+                                    BIND_DATA_REPORT_ARGS(data,
+                                                          JSREPORT_ERROR),
+                                    JSMSG_SYNTAX_ERROR);
         return JS_FALSE;
     }
 
@@ -2032,10 +2198,14 @@ BindLet(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc)
         return JS_FALSE;
     }
 
+    attrs = (data->op == JSOP_DEFCONST && !(tc->flags & RZ_TCF_IN_FOR_LET))
+            ? (JSPROP_ENUMERATE | JSPROP_PERMANENT | JSPROP_READONLY)
+            : (JSPROP_ENUMERATE | JSPROP_PERMANENT);
+
     /* Use JSPROP_ENUMERATE to aid the disassembler. */
     return js_DefineNativeProperty(cx, blockObj, ATOM_TO_JSID(atom),
                                    JSVAL_VOID, NULL, NULL,
-                                   JSPROP_ENUMERATE | JSPROP_PERMANENT,
+                                   attrs,
                                    SPROP_HAS_SHORTID,
                                    (intN)data->u.let.index++,
                                    NULL);
@@ -2058,26 +2228,34 @@ BindVarOrConst(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc)
     stmt = js_LexicalLookup(tc, atom, NULL, JS_FALSE);
     ATOM_LIST_SEARCH(ale, &tc->decls, atom);
     op = data->op;
-    if ((stmt && stmt->type != STMT_WITH) || ale) {
-        prevop = ale ? ALE_JSOP(ale) : JSOP_DEFVAR;
-        if (JS_HAS_STRICT_OPTION(cx)
-            ? op != JSOP_DEFVAR || prevop != JSOP_DEFVAR
-            : op == JSOP_DEFCONST || prevop == JSOP_DEFCONST) {
+    if (stmt && stmt->type != STMT_WITH && stmt->type != STMT_CATCH) {
+        js_ReportCompileErrorNumber(cx,
+                                    BIND_DATA_REPORT_ARGS(data, JSREPORT_ERROR),
+                                    JSMSG_SYNTAX_ERROR);
+        return JS_FALSE;
+    }
+    if (ale) {
+        prevop = ALE_JSOP(ale);
+        if (op == JSOP_DEFCONST || prevop == JSOP_DEFCONST ||
+            op == JSOP_NOP || prevop == JSOP_NOP) {
+            js_ReportCompileErrorNumber(cx,
+                                        BIND_DATA_REPORT_ARGS(data,
+                                                              JSREPORT_ERROR),
+                                        JSMSG_SYNTAX_ERROR);
+            return JS_FALSE;
+        }
+        if (JS_HAS_STRICT_OPTION(cx) &&
+            (op != JSOP_DEFVAR || prevop != JSOP_DEFVAR)) {
             name = js_AtomToPrintableString(cx, atom);
             if (!name ||
                 !js_ReportCompileErrorNumber(cx,
                                              BIND_DATA_REPORT_ARGS(data,
-                                                 (op != JSOP_DEFCONST &&
-                                                  prevop != JSOP_DEFCONST)
-                                                 ? JSREPORT_WARNING |
-                                                   JSREPORT_STRICT
-                                                 : JSREPORT_ERROR),
+                                                 JSREPORT_WARNING |
+                                                 JSREPORT_STRICT),
                                              JSMSG_REDECLARED_VAR,
                                              (prevop == JSOP_DEFFUN ||
                                               prevop == JSOP_CLOSURE)
                                              ? js_function_str
-                                             : (prevop == JSOP_DEFCONST)
-                                             ? js_const_str
                                              : js_var_str,
                                              name)) {
                 return JS_FALSE;
@@ -2116,12 +2294,11 @@ BindVarOrConst(JSContext *cx, BindData *data, JSAtom *atom, JSTreeContext *tc)
             name  = js_AtomToPrintableString(cx, atom);
             if (!name) {
                 ok = JS_FALSE;
-            } else if (op == JSOP_DEFCONST) {
+            } else if (op == JSOP_DEFCONST || op == JSOP_NOP) {
                 js_ReportCompileErrorNumber(cx,
                                             BIND_DATA_REPORT_ARGS(data,
                                                 JSREPORT_ERROR),
-                                            JSMSG_REDECLARED_PARAM,
-                                            name);
+                                            JSMSG_SYNTAX_ERROR);
                 ok = JS_FALSE;
             } else {
                 getter = js_GetArgument;
@@ -3796,7 +3973,6 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                  */
                 if (CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST) {
                     CURRENT_TOKEN(ts).type = TOK_LET;
-                    CURRENT_TOKEN(ts).t_op = JSOP_NOP;
                     tt = TOK_LET;
                     pnlet = PushLexicalScope(cx, ts, tc, &blockInfo);
                     if (!pnlet)
@@ -3841,6 +4017,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 pn2 = ParseForOfEx(cx, ts, tc, &stmtInfo, pn1, tt, isForAwait);
                 if (!pn2)
                     return NULL;
+                MarkForOfInitAssign(pn2);
 #if JS_HAS_BLOCK_SCOPE
                 if (pnlet) {
                     /* Balance the PushLexicalScope for 'for (let ... of ...)':
@@ -4421,7 +4598,6 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
          */
         if (CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST && !AT_TOP_LEVEL(tc)) {
             CURRENT_TOKEN(ts).type = TOK_LET;
-            CURRENT_TOKEN(ts).t_op = JSOP_NOP;
             /* FALL THROUGH into the let declaration path below. */
         } else
 #endif
@@ -4487,7 +4663,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                  * and pretend this is a var declaration.
                  */
                 CURRENT_TOKEN(ts).type = TOK_VAR;
-                CURRENT_TOKEN(ts).t_op = JSOP_DEFVAR;
+                CURRENT_TOKEN(ts).t_op = JSOP_NOP;
 
                 pn = Variables(cx, ts, tc);
                 if (!pn)
@@ -4575,6 +4751,11 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
             return NULL;
 
         MUST_MATCH_TOKEN(TOK_RC, JSMSG_CURLY_IN_COMPOUND);
+        if ((stmtInfo.flags & SIF_SCOPE) &&
+            !CheckBlockVarLexicalConflict(cx, ts,
+                                          ATOM_TO_OBJECT(stmtInfo.atom), pn)) {
+            return NULL;
+        }
         js_PopStatement(tc);
 
         /*
@@ -4716,7 +4897,7 @@ static JSParseNode *
 Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 {
     JSTokenType tt;
-    JSBool let;
+    JSBool let, isConst, isTopLet;
     JSStmtInfo *scopeStmt;
     BindData data;
     JSParseNode *pn, *pn2;
@@ -4745,13 +4926,19 @@ Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 
     data.pn = NULL;
     data.ts = ts;
-    data.op = let ? JSOP_NOP : CURRENT_TOKEN(ts).t_op;
+    isConst = (CURRENT_TOKEN(ts).t_op == JSOP_DEFCONST);
+    isTopLet = (!let && CURRENT_TOKEN(ts).t_op == JSOP_NOP);
+    data.op = (let && (tc->flags & RZ_TCF_IN_FOR_LET))
+              ? JSOP_NOP
+              : CURRENT_TOKEN(ts).t_op;
     data.binder = let ? BindLet : BindVarOrConst;
     pn = NewParseNode(cx, ts, PN_LIST, tc);
     if (!pn)
         return NULL;
-    pn->pn_op = data.op;
+    pn->pn_op = let ? JSOP_NOP : (isTopLet ? JSOP_DEFVAR : data.op);
     PN_INIT_LIST(pn);
+    if (isTopLet)
+        pn->pn_extra |= RZ_PNX_TOPLET;
 
     /*
      * The tricky part of this code is to create special parsenode opcodes for
@@ -4858,7 +5045,9 @@ Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         pn2->pn_atom = atom;
         pn2->pn_expr = NULL;
         pn2->pn_slot = -1;
-        pn2->pn_attrs = let ? 0 : data.u.var.attrs;
+        pn2->pn_attrs = (isConst && !(tc->flags & RZ_TCF_IN_FOR_LET))
+                        ? (JSPROP_PERMANENT | JSPROP_READONLY)
+                        : (let ? 0 : data.u.var.attrs);
         PN_APPEND(pn, pn2);
 
         if (js_MatchToken(cx, ts, TOK_ASSIGN)) {
@@ -4873,6 +5062,27 @@ Variables(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                          : JSOP_SETNAME;
             if (!let && atom == cx->runtime->atomState.argumentsAtom)
                 tc->flags |= TCF_FUN_HEAVYWEIGHT;
+        } else if (isConst) {
+            JSTokenType ptt;
+            JSBool isForInOrOf = JS_FALSE;
+
+            if ((tc->flags & TCF_IN_FOR_INIT) && pn->pn_count == 1) {
+                ptt = js_PeekToken(cx, ts);
+                if (ptt == TOK_IN) {
+                    isForInOrOf = JS_TRUE;
+                } else if (ptt == TOK_NAME) {
+                    (void) js_GetToken(cx, ts);
+                    if (CURRENT_TOKEN(ts).t_atom == js_Atomize(cx, "of", 2, 0))
+                        isForInOrOf = JS_TRUE;
+                    js_UngetToken(ts);
+                }
+            }
+            if (!isForInOrOf) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return NULL;
+            }
         }
     } while (js_MatchToken(cx, ts, TOK_COMMA));
 
