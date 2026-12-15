@@ -86,6 +86,13 @@
 #define RZ_TCF_IN_FOR_LET 0x8000
 #endif
 
+extern JSParseNode *js_BuildNewTargetExpr(JSContext *cx, JSTokenStream *ts,
+                                          JSTreeContext *tc);
+extern JSParseNode *js_WrapArrowBindings(JSContext *cx, JSTokenStream *ts,
+                                         JSTreeContext *tc, JSObject *varobj,
+                                         JSParseNode *pn, JSParseNode *body,
+                                         JSBool usesThis);
+
 #if JS_HAS_XML_SUPPORT
 #include "jsxml.h"
 #endif
@@ -5277,74 +5284,8 @@ ArrowFunctionEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         tc->flags |= TCF_FUN_HEAVYWEIGHT;
     }
 
-    if (funtc.flags & TCF_ARROW_USES_THIS) {
-        JSAtom *atAtom;
-        JSFunction *wrapFun;
-        JSAtom *wrapObjAtom;
-        JSTreeContext wraptc;
-        JSParseNode *wrapFn, *wrapBody, *wrapRet, *callWrap, *thisArg;
-
-        atAtom = js_Atomize(cx, "__arrow_this", 12, 0);
-        if (!atAtom) return NULL;
-        wrapFun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
-        if (!wrapFun) return NULL;
-        wrapFun->flags |= JSFUN_INTERPRETED;
-        wrapObjAtom = js_AtomizeObject(cx, wrapFun->object, 0);
-        if (!wrapObjAtom) return NULL;
-        TREE_CONTEXT_INIT(&wraptc);
-        wraptc.flags |= TCF_IN_FUNCTION;
-        if (!js_AddHiddenProperty(cx, wrapFun->object, ATOM_TO_JSID(atAtom),
-                                  js_GetArgument, js_SetArgument,
-                                  SPROP_INVALID_SLOT,
-                                  JSPROP_ENUMERATE | JSPROP_PERMANENT | JSPROP_SHARED,
-                                  SPROP_HAS_SHORTID, 0)) {
-            return NULL;
-        }
-        wrapFun->nargs = 1;
-        wrapRet = NewParseNode(cx, ts, PN_UNARY, &wraptc);
-        wrapBody = NewParseNode(cx, ts, PN_LIST, &wraptc);
-        wrapFn = NewParseNode(cx, ts, PN_FUNC, tc);
-        if (!wrapRet || !wrapBody || !wrapFn) return NULL;
-        wrapRet->pn_type = TOK_RETURN;
-        wrapRet->pn_op = JSOP_RETURN;
-        wrapRet->pn_kid = pn;
-        wrapBody->pn_type = TOK_LC;
-        PN_INIT_LIST_1(wrapBody, wrapRet);
-        wrapFn->pn_type = TOK_FUNCTION;
-        wrapFn->pn_op = JSOP_ANONFUNOBJ;
-        wrapFn->pn_funAtom = wrapObjAtom;
-        wrapFn->pn_body = wrapBody;
-        wrapFn->pn_flags = (wraptc.flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS)) | TCF_FUN_HEAVYWEIGHT;
-        wrapFn->pn_tryCount = wraptc.tryCount;
-        wrapFun->flags |= JSFUN_HEAVYWEIGHT;
-        TREE_CONTEXT_FINISH(&wraptc);
-
-        if (tc->flags & TCF_IN_ARROW) {
-            thisArg = NewParseNode(cx, ts, PN_NAME, tc);
-            if (!thisArg) return NULL;
-            thisArg->pn_type = TOK_NAME;
-            thisArg->pn_op = JSOP_NAME;
-            thisArg->pn_atom = atAtom;
-            thisArg->pn_slot = -1;
-            thisArg->pn_expr = NULL;
-            tc->flags |= TCF_ARROW_USES_THIS;
-        } else {
-            thisArg = NewParseNode(cx, ts, PN_NULLARY, tc);
-            if (!thisArg) return NULL;
-            thisArg->pn_type = TOK_PRIMARY;
-            thisArg->pn_op = JSOP_THIS;
-        }
-
-        callWrap = NewParseNode(cx, ts, PN_LIST, tc);
-        if (!callWrap) return NULL;
-        callWrap->pn_type = TOK_LP;
-        callWrap->pn_op = JSOP_CALL;
-        PN_INIT_LIST_1(callWrap, wrapFn);
-        PN_APPEND(callWrap, thisArg);
-        return callWrap;
-    }
-
-    return pn;
+    return js_WrapArrowBindings(cx, ts, tc, varobj, pn, body,
+                                (funtc.flags & TCF_ARROW_USES_THIS) != 0);
 }
 
 static JSParseNode *
@@ -6067,8 +6008,7 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         tt = js_GetToken(cx, ts);
         ts->flags &= ~TSF_OPERAND;
         if (tt == TOK_DOT) {
-            JSAtom *targetAtom, *ntAtom;
-            JSParseNode *name, *call;
+            JSAtom *targetAtom;
 
             ts->flags |= TSF_KEYWORD_IS_NAME;
             tt = js_GetToken(cx, ts);
@@ -6081,21 +6021,28 @@ MemberExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                                             JSMSG_NAME_AFTER_DOT);
                 return NULL;
             }
-            /* Compile to a call of the hidden native __rzNewTarget(). */
-            ntAtom = js_Atomize(cx, "__rzNewTarget", 13, 0);
-            name = ntAtom ? NewParseNode(cx, ts, PN_NAME, tc) : NULL;
-            call = NewParseNode(cx, ts, PN_LIST, tc);
-            if (!ntAtom || !name || !call)
+            if (!(tc->flags & TCF_IN_FUNCTION)) {
+                js_ReportCompileErrorNumber(cx, ts,
+                                            JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
                 return NULL;
-            name->pn_type = TOK_NAME;
-            name->pn_op = JSOP_NAME;
-            name->pn_atom = ntAtom;
-            name->pn_slot = -1;
-            name->pn_expr = NULL;
-            call->pn_type = TOK_LP;
-            call->pn_op = JSOP_CALL;
-            PN_INIT_LIST_1(call, name);
-            pn = call;
+            }
+            if (tc->flags & TCF_IN_ARROW) {
+                JSAtom *ntArrowAtom = js_Atomize(cx, "__arrow_new_target", 18, 0);
+                pn = ntArrowAtom ? NewParseNode(cx, ts, PN_NAME, tc) : NULL;
+                if (!pn)
+                    return NULL;
+                pn->pn_type = TOK_NAME;
+                pn->pn_op = JSOP_NAME;
+                pn->pn_atom = ntArrowAtom;
+                pn->pn_slot = -1;
+                pn->pn_expr = NULL;
+                pn->pn_attrs = 0;
+                goto member_suffix;
+            }
+            pn = js_BuildNewTargetExpr(cx, ts, tc);
+            if (!pn)
+                return NULL;
             goto member_suffix;
         }
         js_UngetToken(ts);
@@ -7978,6 +7925,13 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             pn->pn_expr = NULL;
             pn->pn_slot = -1;
             pn->pn_attrs = 0;
+            if ((tc->flags & TCF_IN_ARROW) && !afterDot) {
+                JSAtom *superAtom = js_Atomize(cx, "super", 5, 0);
+                if (!superAtom)
+                    return NULL;
+                if (pn->pn_atom == superAtom)
+                    tc->flags |= TCF_ARROW_USES_THIS;
+            }
 
 #if JS_HAS_XML_SUPPORT
             if (js_MatchToken(cx, ts, TOK_DBLCOLON)) {

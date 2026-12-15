@@ -569,6 +569,86 @@ RewriteCtorThisAndReturn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     return JS_TRUE;
 }
 
+/* Return JS_TRUE if pn (a TOK_FUNCTION node) is an ES6 arrow function or an
+   arrow wrapper function `(function(__arrow_this...) { return <arrow>; })`. */
+static JSBool
+IsArrowOrWrapperFn(JSContext *cx, JSParseNode *pn, JSBool *isArrowp)
+{
+    JSObject *funObj;
+    JSFunction *fun;
+    JSParseNode *body, *ret;
+    JSBool dummy;
+
+    *isArrowp = JS_FALSE;
+    if (!pn || pn->pn_type != TOK_FUNCTION || !pn->pn_funAtom)
+        return JS_FALSE;
+    funObj = ATOM_TO_OBJECT(pn->pn_funAtom);
+    fun = funObj ? (JSFunction *)JS_GetPrivate(cx, funObj) : NULL;
+    if (fun && (fun->flags & JSFUN_ARROW)) {
+        *isArrowp = JS_TRUE;
+        return JS_TRUE;
+    }
+    body = pn->pn_body;
+    if (body && body->pn_type == TOK_LC && body->pn_arity == PN_LIST &&
+        body->pn_count == 1 && body->pn_head) {
+        ret = body->pn_head;
+        if (ret->pn_type == TOK_RETURN && ret->pn_kid &&
+            ret->pn_kid->pn_type == TOK_FUNCTION) {
+            return IsArrowOrWrapperFn(cx, ret->pn_kid, &dummy);
+        }
+    }
+    return JS_FALSE;
+}
+
+/* Report a parse-time SyntaxError if pn contains any super(...) call. */
+static JSBool
+HasInvalidSuperCall(JSContext *cx, JSTokenStream *ts, JSParseNode *pn,
+                    JSAtom *superAtom, JSAtom *applyAtom)
+{
+    JSParseNode *k, *callee;
+
+    if (!pn)
+        return JS_TRUE;
+    if (pn->pn_type == TOK_LP && pn->pn_op == JSOP_CALL && pn->pn_head) {
+        callee = pn->pn_head;
+        if ((callee->pn_type == TOK_NAME && callee->pn_arity == PN_NAME &&
+             callee->pn_atom == superAtom) ||
+            (callee->pn_type == TOK_DOT && callee->pn_expr &&
+             callee->pn_expr->pn_type == TOK_NAME &&
+             callee->pn_expr->pn_arity == PN_NAME &&
+             callee->pn_expr->pn_atom == superAtom &&
+             callee->pn_atom == applyAtom)) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            return JS_FALSE;
+        }
+    }
+    switch (pn->pn_arity) {
+      case PN_LIST:
+        for (k = pn->pn_head; k; k = k->pn_next) {
+            if (!HasInvalidSuperCall(cx, ts, k, superAtom, applyAtom))
+                return JS_FALSE;
+        }
+        break;
+      case PN_UNARY:
+        return HasInvalidSuperCall(cx, ts, pn->pn_kid, superAtom, applyAtom);
+      case PN_BINARY:
+        return HasInvalidSuperCall(cx, ts, pn->pn_left, superAtom, applyAtom) &&
+               HasInvalidSuperCall(cx, ts, pn->pn_right, superAtom, applyAtom);
+      case PN_TERNARY:
+        return HasInvalidSuperCall(cx, ts, pn->pn_kid1, superAtom, applyAtom) &&
+               HasInvalidSuperCall(cx, ts, pn->pn_kid2, superAtom, applyAtom) &&
+               HasInvalidSuperCall(cx, ts, pn->pn_kid3, superAtom, applyAtom);
+      case PN_NAME:
+        return HasInvalidSuperCall(cx, ts, pn->pn_expr, superAtom, applyAtom);
+      case PN_FUNC:
+        return HasInvalidSuperCall(cx, ts, pn->pn_body, superAtom, applyAtom);
+      default:
+        break;
+    }
+    return JS_TRUE;
+}
+
 /* Rewrite super references in a method body:
      super(args)      ->  typeof Super.call === "function" ? Super.call(this, args) : this
      super(...args)   ->  typeof Super.apply === "function" ? Super.apply(this, [args]) : this
@@ -579,15 +659,28 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                  JSParseNode *pn, JSParseNode *superExpr,
                  JSAtom *superAtom, JSAtom *prototypeAtom, JSAtom *callAtom,
                  JSAtom *applyAtom, JSAtom *protoAtom,
-                 jsint thisSlot, jsint supSlot)
+                 jsint thisSlot, jsint supSlot,
+                 JSBool isCtor, JSBool inArrow, JSBool *arrowUsedp)
 {
     JSParseNode *k, *dot, *thisN, *callee, *args;
 
     if (!pn)
         return JS_TRUE;
-    /* Nested functions have their own super binding; do not descend. */
-    if (pn->pn_type == TOK_FUNCTION)
-        return JS_TRUE;
+    /* Nested non-arrow functions have their own super binding; do not rewrite,
+       but still reject invalid super(...) calls inside them.  Arrow functions
+       inherit the enclosing super binding lexically. */
+    if (pn->pn_type == TOK_FUNCTION) {
+        JSBool isArrow = JS_FALSE;
+
+        if (IsArrowOrWrapperFn(cx, pn, &isArrow)) {
+            return RewriteSuperTree(cx, ts, tc, pn->pn_body, superExpr,
+                                    superAtom, prototypeAtom, callAtom,
+                                    applyAtom, protoAtom, thisSlot, supSlot,
+                                    isCtor, isArrow ? JS_TRUE : inArrow,
+                                    arrowUsedp);
+        }
+        return HasInvalidSuperCall(cx, ts, pn->pn_body, superAtom, applyAtom);
+    }
 
     if (pn->pn_type == TOK_LP && pn->pn_op == JSOP_CALL && pn->pn_head) {
         callee = pn->pn_head;
@@ -595,11 +688,19 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             callee->pn_atom == superAtom) {
             /* super(args) ->
                typeof Super.call === "function" ? Super.call(this, args) : this */
+            if (!isCtor) {
+                js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return JS_FALSE;
+            }
+            if (inArrow && arrowUsedp)
+                *arrowUsedp = JS_TRUE;
             args = callee->pn_next;
             for (k = args; k; k = k->pn_next) {
                 if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
                                       prototypeAtom, callAtom, applyAtom,
-                                      protoAtom, thisSlot, supSlot))
+                                      protoAtom, thisSlot, supSlot,
+                                      isCtor, inArrow, arrowUsedp))
                     return JS_FALSE;
             }
             return RewriteSuperCallInPlace(cx, ts, tc, pn, superExpr, callAtom,
@@ -613,13 +714,21 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             /* super(...args) was desugared to super.apply(null, [args]);
                rewrite to typeof Super.apply === "function"
                           ? Super.apply(this, [args]) : this */
+            if (!isCtor) {
+                js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_SYNTAX_ERROR);
+                return JS_FALSE;
+            }
+            if (inArrow && arrowUsedp)
+                *arrowUsedp = JS_TRUE;
             args = callee->pn_next;
             if (args)
                 args = args->pn_next;   /* skip the null thisArg */
             for (k = args; k; k = k->pn_next) {
                 if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
                                       prototypeAtom, callAtom, applyAtom,
-                                      protoAtom, thisSlot, supSlot))
+                                      protoAtom, thisSlot, supSlot,
+                                      isCtor, inArrow, arrowUsedp))
                     return JS_FALSE;
             }
             return RewriteSuperCallInPlace(cx, ts, tc, pn, superExpr, applyAtom,
@@ -631,15 +740,31 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             callee->pn_expr->pn_atom == superAtom) {
             /* super.m(args) -> Super.prototype.m.call(this, args) */
             args = callee->pn_next;
+            for (k = args; k; k = k->pn_next) {
+                if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
+                                      prototypeAtom, callAtom, applyAtom,
+                                      protoAtom, thisSlot, supSlot,
+                                      isCtor, inArrow, arrowUsedp))
+                    return JS_FALSE;
+            }
             superExpr = CloneExprNode(cx, ts, tc, superExpr);
             dot = ClassDotNode(cx, ts, tc, superExpr, prototypeAtom);
             if (!dot || !superExpr)
                 return JS_FALSE;
             callee->pn_expr = dot;
             dot = ClassDotNode(cx, ts, tc, callee, callAtom);
-            thisN = (thisSlot >= 0)
-                    ? ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot)
-                    : ClassThisNode(cx, ts, tc);
+            if (thisSlot >= 0) {
+                if (inArrow && arrowUsedp)
+                    *arrowUsedp = JS_TRUE;
+                thisN = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot);
+            } else if (inArrow) {
+                JSAtom *arrowThisAtom = js_Atomize(cx, "__arrow_this", 12, 0);
+                if (!arrowThisAtom)
+                    return JS_FALSE;
+                thisN = ClassNameNode(cx, ts, tc, arrowThisAtom, JSOP_NAME);
+            } else {
+                thisN = ClassThisNode(cx, ts, tc);
+            }
             if (!dot || !thisN)
                 return JS_FALSE;
             pn->pn_head = dot;
@@ -666,41 +791,49 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         for (k = pn->pn_head; k; k = k->pn_next) {
             if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
                                   prototypeAtom, callAtom, applyAtom,
-                                  protoAtom, thisSlot, supSlot))
+                                  protoAtom, thisSlot, supSlot,
+                                  isCtor, inArrow, arrowUsedp))
                 return JS_FALSE;
         }
         break;
       case PN_UNARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_kid, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot))
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp))
             return JS_FALSE;
         break;
       case PN_BINARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_left, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot) ||
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_right, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot))
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp))
             return JS_FALSE;
         break;
       case PN_TERNARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_kid1, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot) ||
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_kid2, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot) ||
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_kid3, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot))
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp))
             return JS_FALSE;
         break;
       case PN_NAME:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_expr, superExpr, superAtom,
                               prototypeAtom, callAtom, applyAtom,
-                              protoAtom, thisSlot, supSlot))
+                              protoAtom, thisSlot, supSlot,
+                              isCtor, inArrow, arrowUsedp))
             return JS_FALSE;
         break;
       default:
@@ -1441,6 +1574,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             return NULL;
         if (superExpr) {
             jsint rwThisSlot = -1, rwSupSlot = -1;
+            JSBool arrowUsed = JS_FALSE;
 
             if (isCtor) {
                 if (!AllocCtorLocalSlots(cx, methodFn, &ctorThisSlot,
@@ -1451,7 +1585,20 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             }
             if (!RewriteSuperTree(cx, ts, tc, innerBody, superExpr,
                                   superAtom, prototypeAtom, callAtom, applyAtom,
-                                  protoAtom, rwThisSlot, rwSupSlot))
+                                  protoAtom, rwThisSlot, rwSupSlot,
+                                  isCtor, JS_FALSE, &arrowUsed))
+                return NULL;
+            if (isCtor && arrowUsed) {
+                JSFunction *ctorFun;
+
+                ctorFun = (JSFunction *)JS_GetPrivate(cx,
+                              ATOM_TO_OBJECT(methodFn->pn_funAtom));
+                if (ctorFun)
+                    ctorFun->flags |= JSFUN_HEAVYWEIGHT;
+                methodFn->pn_flags |= TCF_FUN_HEAVYWEIGHT;
+            }
+        } else {
+            if (!HasInvalidSuperCall(cx, ts, innerBody, superAtom, applyAtom))
                 return NULL;
         }
         if (isCtor) {
@@ -1870,6 +2017,291 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         PN_INIT_LIST_1(iife, anon);
         return iife;
     }
+}
+
+/* Return JS_TRUE if pn contains a TOK_NAME node with the given atom
+   (without descending into nested TOK_FUNCTION bodies). */
+static JSBool
+TreeHasNameAtom(JSParseNode *pn, JSAtom *atom)
+{
+    JSParseNode *k;
+
+    if (!pn)
+        return JS_FALSE;
+    if (pn->pn_type == TOK_NAME && pn->pn_arity == PN_NAME &&
+        pn->pn_atom == atom) {
+        return JS_TRUE;
+    }
+    switch (pn->pn_arity) {
+      case PN_LIST:
+        for (k = pn->pn_head; k; k = k->pn_next) {
+            if (TreeHasNameAtom(k, atom))
+                return JS_TRUE;
+        }
+        break;
+      case PN_UNARY:
+        return TreeHasNameAtom(pn->pn_kid, atom);
+      case PN_BINARY:
+        return TreeHasNameAtom(pn->pn_left, atom) ||
+               TreeHasNameAtom(pn->pn_right, atom);
+      case PN_TERNARY:
+        return TreeHasNameAtom(pn->pn_kid1, atom) ||
+               TreeHasNameAtom(pn->pn_kid2, atom) ||
+               TreeHasNameAtom(pn->pn_kid3, atom);
+      case PN_NAME:
+        return TreeHasNameAtom(pn->pn_expr, atom);
+      default:
+        break;
+    }
+    return JS_FALSE;
+}
+
+/* Wrap an arrow function node in an IIFE capturing lexical `this` and/or
+   `new.target` when referenced in the arrow body. */
+JSParseNode *
+js_WrapArrowBindings(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                     JSObject *varobj, JSParseNode *pn, JSParseNode *body,
+                     JSBool usesThis)
+{
+    JSAtom *ntArrowAtom, *atAtom, *wrapObjAtom;
+    JSBool usesNewTarget;
+    JSFunction *wrapFun;
+    JSTreeContext wraptc;
+    JSParseNode *wrapFn, *wrapBody, *wrapRet, *callWrap;
+    JSParseNode *thisArg, *ntArg;
+    jsint slot;
+
+    ntArrowAtom = js_Atomize(cx, "__arrow_new_target", 18, 0);
+    if (!ntArrowAtom)
+        return NULL;
+    usesNewTarget = TreeHasNameAtom(body, ntArrowAtom);
+    if (!usesThis && !usesNewTarget)
+        return pn;
+
+    atAtom = js_Atomize(cx, "__arrow_this", 12, 0);
+    if (!atAtom)
+        return NULL;
+    wrapFun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
+    if (!wrapFun)
+        return NULL;
+    wrapFun->flags |= JSFUN_INTERPRETED;
+    wrapObjAtom = js_AtomizeObject(cx, wrapFun->object, 0);
+    if (!wrapObjAtom)
+        return NULL;
+    TREE_CONTEXT_INIT(&wraptc);
+    wraptc.flags |= TCF_IN_FUNCTION;
+    slot = 0;
+    if (usesThis) {
+        if (!js_AddHiddenProperty(cx, wrapFun->object, ATOM_TO_JSID(atAtom),
+                                  js_GetArgument, js_SetArgument,
+                                  SPROP_INVALID_SLOT,
+                                  JSPROP_ENUMERATE | JSPROP_PERMANENT |
+                                  JSPROP_SHARED,
+                                  SPROP_HAS_SHORTID, slot++)) {
+            return NULL;
+        }
+    }
+    if (usesNewTarget) {
+        if (!js_AddHiddenProperty(cx, wrapFun->object,
+                                  ATOM_TO_JSID(ntArrowAtom),
+                                  js_GetArgument, js_SetArgument,
+                                  SPROP_INVALID_SLOT,
+                                  JSPROP_ENUMERATE | JSPROP_PERMANENT |
+                                  JSPROP_SHARED,
+                                  SPROP_HAS_SHORTID, slot++)) {
+            return NULL;
+        }
+    }
+    wrapFun->nargs = (uint16)slot;
+    wrapRet = NewParseNode(cx, ts, PN_UNARY, &wraptc);
+    wrapBody = NewParseNode(cx, ts, PN_LIST, &wraptc);
+    wrapFn = NewParseNode(cx, ts, PN_FUNC, tc);
+    if (!wrapRet || !wrapBody || !wrapFn)
+        return NULL;
+    wrapRet->pn_type = TOK_RETURN;
+    wrapRet->pn_op = JSOP_RETURN;
+    wrapRet->pn_kid = pn;
+    wrapBody->pn_type = TOK_LC;
+    PN_INIT_LIST_1(wrapBody, wrapRet);
+    wrapFn->pn_type = TOK_FUNCTION;
+    wrapFn->pn_op = JSOP_ANONFUNOBJ;
+    wrapFn->pn_funAtom = wrapObjAtom;
+    wrapFn->pn_body = wrapBody;
+    wrapFn->pn_flags = (wraptc.flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS)) |
+                       TCF_FUN_HEAVYWEIGHT;
+    wrapFn->pn_tryCount = wraptc.tryCount;
+    wrapFun->flags |= JSFUN_HEAVYWEIGHT;
+    TREE_CONTEXT_FINISH(&wraptc);
+
+    callWrap = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!callWrap)
+        return NULL;
+    callWrap->pn_type = TOK_LP;
+    callWrap->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(callWrap, wrapFn);
+
+    if (usesThis) {
+        if (tc->flags & TCF_IN_ARROW) {
+            thisArg = NewParseNode(cx, ts, PN_NAME, tc);
+            if (!thisArg)
+                return NULL;
+            thisArg->pn_type = TOK_NAME;
+            thisArg->pn_op = JSOP_NAME;
+            thisArg->pn_atom = atAtom;
+            thisArg->pn_slot = -1;
+            thisArg->pn_expr = NULL;
+            tc->flags |= TCF_ARROW_USES_THIS;
+        } else {
+            thisArg = NewParseNode(cx, ts, PN_NULLARY, tc);
+            if (!thisArg)
+                return NULL;
+            thisArg->pn_type = TOK_PRIMARY;
+            thisArg->pn_op = JSOP_THIS;
+        }
+        PN_APPEND(callWrap, thisArg);
+    }
+    if (usesNewTarget) {
+        if (tc->flags & TCF_IN_ARROW) {
+            ntArg = NewParseNode(cx, ts, PN_NAME, tc);
+            if (!ntArg)
+                return NULL;
+            ntArg->pn_type = TOK_NAME;
+            ntArg->pn_op = JSOP_NAME;
+            ntArg->pn_atom = ntArrowAtom;
+            ntArg->pn_slot = -1;
+            ntArg->pn_expr = NULL;
+        } else if (tc->flags & TCF_IN_FUNCTION) {
+            ntArg = js_BuildNewTargetExpr(cx, ts, tc);
+            if (!ntArg)
+                return NULL;
+        } else {
+            ntArg = js_BuildVoidZero(cx, ts, tc);
+            if (!ntArg)
+                return NULL;
+        }
+        PN_APPEND(callWrap, ntArg);
+    }
+    return callWrap;
+}
+
+/* Build `void 0` parse node. */
+JSParseNode *
+js_BuildVoidZero(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSParseNode *num, *voidN;
+
+    num = NewParseNode(cx, ts, PN_NULLARY, tc);
+    voidN = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!num || !voidN)
+        return NULL;
+    num->pn_type = TOK_NUMBER;
+    num->pn_op = JSOP_NUMBER;
+    num->pn_dval = 0;
+    voidN->pn_type = TOK_UNARYOP;
+    voidN->pn_op = JSOP_VOID;
+    voidN->pn_kid = num;
+    return voidN;
+}
+
+/* Build an ES2015 new.target expression for a non-arrow function without
+   relying on lazy global helpers:
+     (this && typeof arguments === "object" && arguments.callee &&
+      arguments.callee.prototype &&
+      (typeof arguments.callee.prototype === "object" ||
+       typeof arguments.callee.prototype === "function") &&
+      (this instanceof arguments.callee))
+     ? ((this.constructor && this.constructor != Object)
+        ? this.constructor : arguments.callee)
+     : (void 0) */
+JSParseNode *
+js_BuildNewTargetExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSAtom *argsAtom, *calleeAtom, *protoAtom, *ctorAtom, *objAtom;
+    JSParseNode *this1, *this2, *this3, *this4, *this5;
+    JSParseNode *args1, *args2, *args3, *args4, *args5;
+    JSParseNode *callee1, *callee2, *callee3, *callee4, *callee5;
+    JSParseNode *proto1, *proto2, *proto3;
+    JSParseNode *typeofArgs, *typeofProtoObj, *typeofProtoFn, *protoObjOrFn;
+    JSParseNode *instOf, *cond;
+    JSParseNode *ctor1, *ctor2, *ctor3, *objN, *ctorNeqObj, *ctorCond, *thenExpr;
+    JSParseNode *elseExpr, *tern;
+
+    argsAtom = cx->runtime->atomState.argumentsAtom;
+    calleeAtom = js_Atomize(cx, "callee", 6, 0);
+    protoAtom = js_Atomize(cx, "prototype", 9, 0);
+    ctorAtom = js_Atomize(cx, "constructor", 11, 0);
+    objAtom = js_Atomize(cx, "Object", 6, 0);
+    if (!argsAtom || !calleeAtom || !protoAtom || !ctorAtom || !objAtom)
+        return NULL;
+
+    this1 = ClassThisNode(cx, ts, tc);
+    this2 = ClassThisNode(cx, ts, tc);
+    this3 = ClassThisNode(cx, ts, tc);
+    this4 = ClassThisNode(cx, ts, tc);
+    this5 = ClassThisNode(cx, ts, tc);
+    args1 = ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    args2 = ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    args3 = ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    args4 = ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    args5 = ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    callee1 = ClassDotNode(cx, ts, tc, args2, calleeAtom);
+    callee2 = ClassDotNode(cx, ts, tc, args3, calleeAtom);
+    callee3 = ClassDotNode(cx, ts, tc, args4, calleeAtom);
+    callee4 = ClassDotNode(cx, ts, tc, args5, calleeAtom);
+    callee5 = ClassDotNode(cx, ts, tc,
+                           ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME),
+                           calleeAtom);
+    proto1 = ClassDotNode(cx, ts, tc, callee2, protoAtom);
+    proto2 = ClassDotNode(cx, ts, tc, callee3, protoAtom);
+    proto3 = ClassDotNode(cx, ts, tc, callee4, protoAtom);
+    typeofArgs = ClassTypeofEqCond(cx, ts, tc, args1, "object", 6);
+    typeofProtoObj = ClassTypeofEqCond(cx, ts, tc, proto2, "object", 6);
+    typeofProtoFn = ClassTypeofFnCond(cx, ts, tc, proto3);
+    protoObjOrFn = NewBinary(cx, TOK_OR, JSOP_OR, typeofProtoObj, typeofProtoFn, tc);
+    instOf = NewBinary(cx, TOK_INSTANCEOF, JSOP_INSTANCEOF, this2, callee5, tc);
+    if (!this1 || !this2 || !this3 || !this4 || !this5 ||
+        !args1 || !args2 || !args3 || !args4 || !args5 ||
+        !callee1 || !callee2 || !callee3 || !callee4 || !callee5 ||
+        !proto1 || !proto2 || !proto3 ||
+        !typeofArgs || !typeofProtoObj || !typeofProtoFn ||
+        !protoObjOrFn || !instOf) {
+        return NULL;
+    }
+
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, this1, typeofArgs, tc);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, cond, callee1, tc);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, cond, proto1, tc);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, cond, protoObjOrFn, tc);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, cond, instOf, tc);
+
+    ctor1 = ClassDotNode(cx, ts, tc, this3, ctorAtom);
+    ctor2 = ClassDotNode(cx, ts, tc, this4, ctorAtom);
+    ctor3 = ClassDotNode(cx, ts, tc, this5, ctorAtom);
+    objN = ClassNameNode(cx, ts, tc, objAtom, JSOP_NAME);
+    ctorNeqObj = NewBinary(cx, TOK_EQOP, JSOP_NEW_NE, ctor2, objN, tc);
+    ctorCond = NewBinary(cx, TOK_AND, JSOP_AND, ctor1, ctorNeqObj, tc);
+    thenExpr = NewParseNode(cx, ts, PN_TERNARY, tc);
+    elseExpr = js_BuildVoidZero(cx, ts, tc);
+    tern = NewParseNode(cx, ts, PN_TERNARY, tc);
+    if (!cond || !ctor1 || !ctor2 || !ctor3 || !objN || !ctorNeqObj ||
+        !ctorCond || !thenExpr || !elseExpr || !tern) {
+        return NULL;
+    }
+    thenExpr->pn_type = TOK_HOOK;
+    thenExpr->pn_op = JSOP_NOP;
+    thenExpr->pn_kid1 = ctorCond;
+    thenExpr->pn_kid2 = ctor3;
+    thenExpr->pn_kid3 = callee1 ? ClassDotNode(cx, ts, tc,
+                                  ClassNameNode(cx, ts, tc, argsAtom, JSOP_NAME),
+                                  calleeAtom) : NULL;
+    if (!thenExpr->pn_kid3)
+        return NULL;
+    tern->pn_type = TOK_HOOK;
+    tern->pn_op = JSOP_NOP;
+    tern->pn_kid1 = cond;
+    tern->pn_kid2 = thenExpr;
+    tern->pn_kid3 = elseExpr;
+    return tern;
 }
 
 /*
