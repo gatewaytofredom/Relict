@@ -1989,8 +1989,9 @@ nsHTMLReflowState::InitConstraints(nsPresContext* aPresContext,
                           aContainingBlockHeight);
     }
   }
-  /* RetroZilla (card 034): aspect-ratio — when one dimension is auto and the
-     other is definite, derive the auto dimension from the ratio. */
+  /* RetroZilla: aspect-ratio - when one dimension is auto and the other is
+     definite, derive the auto dimension from the ratio in the box-sizing
+     coordinate space (CSS Sizing 4 section 5.1). */
   if (eCSSUnit_Array == mStylePosition->mAspectRatio.GetUnit()) {
     nsCSSValue::Array* ar = mStylePosition->mAspectRatio.GetArrayValue();
     if (ar && ar->Count() >= 1 && eCSSUnit_Number == ar->Item(0).GetUnit()) {
@@ -1998,20 +1999,39 @@ nsHTMLReflowState::InitConstraints(nsPresContext* aPresContext,
       float den = 1.0f;
       if (ar->Count() >= 2 && eCSSUnit_Number == ar->Item(1).GetUnit())
         den = ar->Item(1).GetFloatValue();
-      if (den > 0.0f && num >= 0.0f) {
+      if (den > 0.0f && num > 0.0f) {
         float ratio = num / den;
         nsStyleUnit arWUnit = mStylePosition->mWidth.GetUnit();
         nsStyleUnit arHUnit = mStylePosition->mHeight.GetUnit();
+        nscoord hExtra = 0;
+        nscoord vExtra = 0;
+        if (NS_STYLE_BOX_SIZING_BORDER == mStylePosition->mBoxSizing) {
+          hExtra = mComputedBorderPadding.left + mComputedBorderPadding.right;
+          vExtra = mComputedBorderPadding.top + mComputedBorderPadding.bottom;
+        } else if (NS_STYLE_BOX_SIZING_PADDING == mStylePosition->mBoxSizing) {
+          hExtra = mComputedPadding.left + mComputedPadding.right;
+          vExtra = mComputedPadding.top + mComputedPadding.bottom;
+        }
         if (eStyleUnit_Auto == arHUnit &&
             mComputedWidth >= 0 &&
             mComputedWidth != NS_UNCONSTRAINEDSIZE &&
             mComputedWidth != NS_SHRINKWRAPWIDTH) {
-          mComputedHeight = NSToIntRound(mComputedWidth / ratio);
+          nscoord boxW = mComputedWidth + hExtra;
+          nscoord boxH = NSToIntRound(boxW / ratio);
+          mComputedHeight = boxH - vExtra;
+          if (mComputedHeight < 0) {
+            mComputedHeight = 0;
+          }
         } else if (eStyleUnit_Auto == arWUnit &&
                    mComputedHeight >= 0 &&
                    mComputedHeight != NS_AUTOHEIGHT &&
                    mComputedHeight != NS_UNCONSTRAINEDSIZE) {
-          mComputedWidth = NSToIntRound(mComputedHeight * ratio);
+          nscoord boxH = mComputedHeight + vExtra;
+          nscoord boxW = NSToIntRound(boxH * ratio);
+          mComputedWidth = boxW - hExtra;
+          if (mComputedWidth < 0) {
+            mComputedWidth = 0;
+          }
         }
       }
     }
