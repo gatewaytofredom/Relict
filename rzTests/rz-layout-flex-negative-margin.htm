@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Flexbox Negative Main-Axis Margins</title>
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 16px; }
+  .box { box-sizing: border-box; }
+</style>
+</head>
+<body>
+<!-- Case 1: Standalone row flex with negative margin-right -->
+<div id="row-standalone" style="display:flex;width:400px;position:relative">
+  <div id="rs-a" style="width:38px;height:20px;margin-right:-38px;background:#fcc"></div>
+  <div id="rs-b" style="width:80px;height:20px;background:#ccf">B</div>
+</div>
+
+<!-- Case 2: Nested row flex inside flex (tests intrinsic width agreement) -->
+<div id="nested-outer" style="display:flex;width:600px;position:relative">
+  <div style="flex:1 1 auto">logo</div>
+  <div id="nested-inner" style="display:flex;border:2px solid green;margin-left:auto;position:relative">
+    <div id="ni-a" style="width:38px;height:20px;margin-right:-38px;background:#fcc"></div>
+    <div id="ni-b" style="width:80px;height:20px;background:#ccf">SEARCH</div>
+  </div>
+</div>
+
+<!-- Case 3: Header search pattern with overflow:hidden (no clip) -->
+<div id="vogons-outer" style="display:flex;width:600px;position:relative">
+  <div style="flex:1 1 auto">logo</div>
+  <div id="vogons-inner" style="display:flex;overflow:hidden;border:2px solid blue;margin-left:auto">
+    <input id="vogons-inp" style="width:38px;margin-right:-38px;opacity:0"><button id="vogons-btn">SEARCH</button>
+  </div>
+</div>
+
+<!-- Case 4: Row flex inside overflow:hidden wrapper -->
+<div style="display:flex;width:600px;position:relative">
+  <div style="flex:1 1 auto">logo</div>
+  <div id="clip-wrap" style="overflow:hidden;border:2px solid purple;margin-left:auto">
+    <div id="clip-flex" style="display:flex;position:relative">
+      <div id="cf-a" style="width:38px;height:20px;margin-right:-38px;background:#fcc"></div>
+      <div id="cf-b" style="width:80px;height:20px;background:#cfc">OK</div>
+    </div>
+  </div>
+</div>
+
+<!-- Case 5: Negative margin-left (standalone and nested) -->
+<div id="ml-outer" style="display:flex;width:600px;position:relative">
+  <div style="flex:1 1 auto">logo</div>
+  <div id="ml-inner" style="display:flex;border:2px solid orange;margin-left:auto;position:relative">
+    <div id="ml-a" style="width:40px;height:20px;background:#fcc">A</div>
+    <div id="ml-b" style="width:80px;height:20px;margin-left:-20px;background:#ccf">B</div>
+  </div>
+</div>
+
+<!-- Case 6: Column flex with negative margin-bottom -->
+<div id="col-mb" style="display:flex;flex-direction:column;width:100px;position:relative">
+  <div id="cmb-a" style="width:50px;height:40px;margin-bottom:-40px;background:#fcc"></div>
+  <div id="cmb-b" style="width:50px;height:30px;background:#ccf">F</div>
+</div>
+
+<!-- Case 7: Column flex with negative margin-top -->
+<div id="col-mt" style="display:flex;flex-direction:column;width:100px;position:relative">
+  <div id="cmt-a" style="width:50px;height:40px;background:#fcc"></div>
+  <div id="cmt-b" style="width:50px;height:30px;margin-top:-15px;background:#ccf">G</div>
+</div>
+
+<!-- Case 8: Partial negative margin-right -->
+<div id="partial-row" style="display:flex;width:300px;position:relative">
+  <div id="pr-a" style="width:50px;height:20px;margin-right:-20px;background:#fcc"></div>
+  <div id="pr-b" style="width:60px;height:20px;background:#ccf">P</div>
+</div>
+
+<!-- Case 9: Negative margin larger than item width (clamped container width) -->
+<div style="display:flex;width:300px;position:relative">
+  <div id="clamp-inner" style="display:flex;border:2px solid gray">
+    <div id="cl-a" style="width:20px;height:20px;margin-right:-40px;background:#fcc"></div>
+  </div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assertId(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function assert(cond, msg) {
+    out.push((cond ? "PASS: " : "FAIL: ") + msg);
+  }
+
+  try {
+    var rsA = document.getElementById("rs-a");
+    var rsB = document.getElementById("rs-b");
+    var niInner = document.getElementById("nested-inner");
+    var niA = document.getElementById("ni-a");
+    var niB = document.getElementById("ni-b");
+
+    assertId("overlap-next-item",
+             rsB.offsetLeft === rsA.offsetLeft &&
+             rsB.offsetWidth === 80 &&
+             niB.offsetLeft === niA.offsetLeft &&
+             niB.offsetWidth === 80 &&
+             niInner.offsetWidth === 84,
+             "next item overlaps margin-right:-38px item (standalone b.left=" + rsB.offsetLeft +
+             " vs a.left=" + rsA.offsetLeft + ", nested inner.w=" + niInner.offsetWidth +
+             " b.left=" + niB.offsetLeft + " b.w=" + niB.offsetWidth + ")");
+
+    var vInner = document.getElementById("vogons-inner");
+    var vInp = document.getElementById("vogons-inp");
+    var vBtn = document.getElementById("vogons-btn");
+    var clipWrap = document.getElementById("clip-wrap");
+    var cfA = document.getElementById("cf-a");
+    var cfB = document.getElementById("cf-b");
+
+    var vInnerRight = vInner.offsetLeft + vInner.offsetWidth - 2;
+    var vBtnRight = vBtn.offsetLeft + vBtn.offsetWidth;
+    var sameRow = Math.abs(vBtn.offsetTop - vInp.offsetTop) <= 4;
+    var btnFits = (vInner.clientWidth >= vBtn.offsetWidth) && (vBtnRight <= vInnerRight + 1);
+    var wrapFits = (clipWrap.clientWidth >= 80) && (cfB.offsetLeft === cfA.offsetLeft) && (cfB.offsetWidth === 80);
+
+    assertId("no-clip",
+             sameRow && btnFits && wrapFits,
+             "overflow:hidden flex container does not clip button (inner.clientW=" + vInner.clientWidth +
+             " btn.w=" + vBtn.offsetWidth + " btnRight=" + vBtnRight + " innerRight=" + vInnerRight +
+             " sameRow=" + sameRow + " wrap.clientW=" + clipWrap.clientWidth + ")");
+
+    var mlInner = document.getElementById("ml-inner");
+    var mlA = document.getElementById("ml-a");
+    var mlB = document.getElementById("ml-b");
+    var colMb = document.getElementById("col-mb");
+    var cmbA = document.getElementById("cmb-a");
+    var cmbB = document.getElementById("cmb-b");
+    var colMt = document.getElementById("col-mt");
+    var cmtA = document.getElementById("cmt-a");
+    var cmtB = document.getElementById("cmt-b");
+
+    var mlOk = (mlB.offsetLeft === mlA.offsetLeft + 20) && (mlB.offsetWidth === 80) && (mlInner.offsetWidth === 104);
+    var cmbOk = (cmbB.offsetTop === cmbA.offsetTop) && (colMb.offsetHeight === 30);
+    var cmtOk = (cmtB.offsetTop === cmtA.offsetTop + 25) && (colMt.offsetHeight === 55);
+
+    assertId("left-and-column",
+             mlOk && cmbOk && cmtOk,
+             "negative margin-left (b.left=" + mlB.offsetLeft + " inner.w=" + mlInner.offsetWidth +
+             ") and column margin-bottom/top (cmbB.top=" + cmbB.offsetTop + " colMb.h=" + colMb.offsetHeight +
+             ", cmtB.top=" + cmtB.offsetTop + " colMt.h=" + colMt.offsetHeight + ")");
+
+    var prA = document.getElementById("pr-a");
+    var prB = document.getElementById("pr-b");
+    assert(prB.offsetLeft === prA.offsetLeft + 30 && prB.offsetWidth === 60,
+           "partial negative margin-right:-20px places next item at +30px (got " + (prB.offsetLeft - prA.offsetLeft) + ")");
+
+    var clampInner = document.getElementById("clamp-inner");
+    assert(clampInner.offsetWidth === 4,
+           "negative outer main sum clamps container content width to 0 (border-box=" + clampInner.offsetWidth + ")");
+  } catch (e) {
+    out.push("FAIL: exception " + e);
+  }
+
+  var text = out.join("\n");
+  document.getElementById("out").textContent = text;
+  if (typeof dump === "function") {
+    dump(text + "\n");
+  }
+})();
+</script>
+</body>
+</html>

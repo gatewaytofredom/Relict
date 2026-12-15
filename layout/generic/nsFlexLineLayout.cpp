@@ -504,7 +504,7 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
       if (it->marginMainEndAuto) ++autoMainCount;
     }
     if (lineMainUsed > aMaxLineMain) aMaxLineMain = lineMainUsed;
-    nscoord containerMain = aMainDefinite ? aMainAvail : lineMainUsed;
+    nscoord containerMain = aMainDefinite ? aMainAvail : (lineMainUsed > 0 ? lineMainUsed : 0);
     nscoord mainFree = containerMain - lineMainUsed;
     if (autoMainCount > 0 && mainFree > 0) {
       nscoord perAuto = mainFree / autoMainCount;

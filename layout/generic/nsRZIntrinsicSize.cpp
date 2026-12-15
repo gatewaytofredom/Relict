@@ -382,10 +382,10 @@ static nscoord
 RZFixedMarginLR(nsIFrame* aFrame)
 {
   const nsStyleMargin* marg = aFrame->GetStyleMargin();
-  nsStyleCoord mc;
+  nsStyleCoord mcL, mcR;
   nscoord sum = 0;
-  const nsStyleCoord& left = marg->mMargin.GetLeft(mc);
-  const nsStyleCoord& right = marg->mMargin.GetRight(mc);
+  const nsStyleCoord& left = marg->mMargin.GetLeft(mcL);
+  const nsStyleCoord& right = marg->mMargin.GetRight(mcR);
   if (left.GetUnit() == eStyleUnit_Coord) {
     sum += left.GetCoordValue();
   }
@@ -513,8 +513,12 @@ RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
 
   if (isRow) {
     nscoord totalGaps = (nChildren > 1) ? (nChildren - 1) * colGap : 0;
-    out.prefISize = sumPref + totalGaps + containerBP;
-    out.minISize = (isWrap ? maxMin : (sumMin + totalGaps)) + containerBP;
+    nscoord contentPref = sumPref + totalGaps;
+    nscoord contentMin = isWrap ? maxMin : (sumMin + totalGaps);
+    if (contentPref < 0) contentPref = 0;
+    if (contentMin < 0) contentMin = 0;
+    out.prefISize = contentPref + containerBP;
+    out.minISize = contentMin + containerBP;
   } else {
     out.prefISize = maxPref + containerBP;
     out.minISize = maxMin + containerBP;

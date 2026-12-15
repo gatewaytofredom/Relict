@@ -528,6 +528,7 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         if (itemMew > mew) mew = itemMew;
       }
     }
+    if (mew < 0) mew = 0;
     aDesiredSize.mMaxElementWidth = mew + aReflowState.mComputedBorderPadding.LeftRight();
   }
 
