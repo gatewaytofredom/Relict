@@ -482,16 +482,32 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
           eCSSUnit_Enumerated == array->Item(0).GetUnit()) {
         PRInt32 mathFn = array->Item(0).GetIntValue();
         if (mathFn == NS_CSS_MATH_CALC || mathFn == NS_CSS_MATH_MIN ||
-            mathFn == NS_CSS_MATH_MAX || mathFn == NS_CSS_MATH_CLAMP) {
+            mathFn == NS_CSS_MATH_MAX || mathFn == NS_CSS_MATH_CLAMP ||
+            mathFn == NS_CSS_MATH_ABS) {
           if (mathFn == NS_CSS_MATH_CALC)       aResult.AppendLiteral("calc(");
           else if (mathFn == NS_CSS_MATH_MIN)   aResult.AppendLiteral("min(");
           else if (mathFn == NS_CSS_MATH_MAX)   aResult.AppendLiteral("max(");
+          else if (mathFn == NS_CSS_MATH_ABS)   aResult.AppendLiteral("abs(");
           else                                  aResult.AppendLiteral("clamp(");
           PRUint16 mi;
           for (mi = 1; mi < array->Count(); ++mi) {
             if (mi > 1) aResult.AppendLiteral(", ");
             AppendCSSValueToString(aProperty, array->Item(mi), aResult);
           }
+          aResult.Append(PRUnichar(')'));
+          return PR_TRUE;
+        }
+        if (mathFn == NS_CSS_MATH_ROUND && array->Count() == 4 &&
+            eCSSUnit_Enumerated == array->Item(1).GetUnit()) {
+          PRInt32 strat = array->Item(1).GetIntValue();
+          aResult.AppendLiteral("round(");
+          if (strat == NS_CSS_ROUND_UP)           aResult.AppendLiteral("up, ");
+          else if (strat == NS_CSS_ROUND_DOWN)    aResult.AppendLiteral("down, ");
+          else if (strat == NS_CSS_ROUND_TO_ZERO) aResult.AppendLiteral("to-zero, ");
+          else                                    aResult.AppendLiteral("nearest, ");
+          AppendCSSValueToString(aProperty, array->Item(2), aResult);
+          aResult.AppendLiteral(", ");
+          AppendCSSValueToString(aProperty, array->Item(3), aResult);
           aResult.Append(PRUnichar(')'));
           return PR_TRUE;
         }

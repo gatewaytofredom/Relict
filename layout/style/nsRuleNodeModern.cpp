@@ -52,6 +52,7 @@
 #include "nsRuleNode.cpp"
 #include "nsContentUtils.h"
 #include "nsIRenderingContext.h"
+#include <math.h>
 
 nscoord CalcLength(const nsCSSValue& aValue,
                    const nsFont* aFont, 
@@ -355,6 +356,35 @@ RZReconcileLengthTypes(RZMathVal& aLeft, RZMathVal& aRight)
 }
 
 static PRBool
+RZComputeRoundedValue(PRInt32 aStrategy, double aVal, double aStep,
+                      double& aOut)
+{
+  double step = fabs(aStep);
+  if (step == 0.0 || aVal != aVal || step != step) {
+    return PR_FALSE;
+  }
+  double ratio = aVal / step;
+  double mult;
+  switch (aStrategy) {
+    case NS_CSS_ROUND_UP:
+      mult = ceil(ratio);
+      break;
+    case NS_CSS_ROUND_DOWN:
+      mult = floor(ratio);
+      break;
+    case NS_CSS_ROUND_TO_ZERO:
+      mult = (ratio >= 0.0) ? floor(ratio) : ceil(ratio);
+      break;
+    case NS_CSS_ROUND_NEAREST:
+    default:
+      mult = floor(ratio + 0.5);
+      break;
+  }
+  aOut = mult * step;
+  return PR_TRUE;
+}
+
+static PRBool
 RZEvalMathNode(const nsCSSValue& aNode, const nsFont* aFont,
                nsStyleContext* aStyleContext, nsPresContext* aPresContext,
                RZPercentBasis aPercentBasis, PRBool& aInherited,
@@ -519,6 +549,40 @@ RZEvalMathNode(const nsCSSValue& aNode, const nsFont* aFont,
       }
     }
     aOut = best;
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_ABS) {
+    if (count != 2) return PR_FALSE;
+    RZMathVal inner;
+    if (!RZEvalMathNode(arr->Item(1), aFont, aStyleContext, aPresContext,
+                        aPercentBasis, aInherited, aDepth + 1, inner)) {
+      return PR_FALSE;
+    }
+    aOut.mValue = fabs(inner.mValue);
+    aOut.mIsLength = inner.mIsLength;
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_ROUND) {
+    if (count != 4 || arr->Item(1).GetUnit() != eCSSUnit_Enumerated) {
+      return PR_FALSE;
+    }
+    PRInt32 strategy = arr->Item(1).GetIntValue();
+    RZMathVal valA, valB;
+    if (!RZEvalMathNode(arr->Item(2), aFont, aStyleContext, aPresContext,
+                        aPercentBasis, aInherited, aDepth + 1, valA) ||
+        !RZEvalMathNode(arr->Item(3), aFont, aStyleContext, aPresContext,
+                        aPercentBasis, aInherited, aDepth + 1, valB)) {
+      return PR_FALSE;
+    }
+    if (!RZReconcileLengthTypes(valA, valB)) {
+      return PR_FALSE;
+    }
+    double rounded;
+    if (!RZComputeRoundedValue(strategy, valA.mValue, valB.mValue, rounded)) {
+      return PR_FALSE;
+    }
+    aOut.mValue = rounded;
+    aOut.mIsLength = valA.mIsLength;
     return PR_TRUE;
   }
   return PR_FALSE;
@@ -713,6 +777,64 @@ RZEvalLinearCalcNode(const nsCSSValue& aNode,
       aOut.mScalar = lhs.mScalar / rhs.mScalar;
       aOut.mIsLength = PR_FALSE;
       aOut.mHasPercent = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_ABS) {
+    if (count != 2) return PR_FALSE;
+    RZLinearCalcVal inner;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, inner) ||
+        inner.mHasPercent) {
+      return PR_FALSE;
+    }
+    aOut = inner;
+    if (aOut.mIsLength) {
+      aOut.mLength = fabs(aOut.mLength);
+    } else {
+      aOut.mScalar = fabs(aOut.mScalar);
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_ROUND) {
+    if (count != 4 || arr->Item(1).GetUnit() != eCSSUnit_Enumerated) {
+      return PR_FALSE;
+    }
+    PRInt32 strategy = arr->Item(1).GetIntValue();
+    RZLinearCalcVal valA, valB;
+    if (!RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, valA) ||
+        !RZEvalLinearCalcNode(arr->Item(3), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, valB) ||
+        valA.mHasPercent || valB.mHasPercent) {
+      return PR_FALSE;
+    }
+    if (valA.mIsLength != valB.mIsLength) {
+      if (valA.mIsLength && valB.mScalar == 0.0) {
+        valB.mIsLength = PR_TRUE;
+        valB.mLength = 0.0;
+      } else if (valB.mIsLength && valA.mScalar == 0.0) {
+        valA.mIsLength = PR_TRUE;
+        valA.mLength = 0.0;
+      } else {
+        return PR_FALSE;
+      }
+    }
+    double rawA = valA.mIsLength ? valA.mLength : valA.mScalar;
+    double rawB = valB.mIsLength ? valB.mLength : valB.mScalar;
+    double rounded;
+    if (!RZComputeRoundedValue(strategy, rawA, rawB, rounded)) {
+      return PR_FALSE;
+    }
+    aOut.mIsLength = valA.mIsLength;
+    aOut.mHasPercent = PR_FALSE;
+    aOut.mPercent = 0.0;
+    if (valA.mIsLength) {
+      aOut.mLength = rounded;
+      aOut.mScalar = 0.0;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mScalar = rounded;
     }
     return PR_TRUE;
   }

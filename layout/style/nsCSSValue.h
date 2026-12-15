@@ -79,6 +79,13 @@ enum nsCSSUnit {
 #define NS_CSS_FUNC_FIT_CONTENT 0x7ffffff6
 #define NS_CSS_FUNC_LIGHT_DARK  0x7ffffff5
 #define NS_CSS_FUNC_COLOR_MIX   0x7ffffff4
+#define NS_CSS_MATH_ROUND       0x7ffffff3
+#define NS_CSS_MATH_ABS         0x7ffffff2
+
+#define NS_CSS_ROUND_NEAREST    0
+#define NS_CSS_ROUND_UP         1
+#define NS_CSS_ROUND_DOWN       2
+#define NS_CSS_ROUND_TO_ZERO    3
 
 #define NS_CSS_COLORSPACE_SRGB        0
 #define NS_CSS_COLORSPACE_SRGB_LINEAR 1

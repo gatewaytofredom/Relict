@@ -2316,7 +2316,9 @@ CSSParserImpl::ParseMathValue(nsresult& aErrorCode, nsCSSValue& aValue,
       (mToken.mIdent.LowerCaseEqualsLiteral("min") ||
        mToken.mIdent.LowerCaseEqualsLiteral("max") ||
        mToken.mIdent.LowerCaseEqualsLiteral("clamp") ||
-       mToken.mIdent.LowerCaseEqualsLiteral("calc"))) {
+       mToken.mIdent.LowerCaseEqualsLiteral("calc") ||
+       mToken.mIdent.LowerCaseEqualsLiteral("round") ||
+       mToken.mIdent.LowerCaseEqualsLiteral("abs"))) {
     return ParseMathFunction(aErrorCode, aValue, aDepth + 1);
   }
   UngetToken();
@@ -2409,11 +2411,65 @@ CSSParserImpl::ParseMathFunction(nsresult& aErrorCode, nsCSSValue& aValue,
     fn = NS_CSS_MATH_CLAMP;
   else if (mToken.mIdent.LowerCaseEqualsLiteral("calc"))
     fn = NS_CSS_MATH_CALC;
+  else if (mToken.mIdent.LowerCaseEqualsLiteral("round"))
+    fn = NS_CSS_MATH_ROUND;
+  else if (mToken.mIdent.LowerCaseEqualsLiteral("abs"))
+    fn = NS_CSS_MATH_ABS;
   else
     return PR_FALSE;
 
   if (! ExpectSymbol(aErrorCode, '(', PR_FALSE))
     return PR_FALSE;
+
+  if (fn == NS_CSS_MATH_ROUND) {
+    PRInt32 strategy = NS_CSS_ROUND_NEAREST;
+    if (! GetToken(aErrorCode, PR_TRUE))
+      return PR_FALSE;
+    if (eCSSToken_Ident == mToken.mType &&
+        (mToken.mIdent.LowerCaseEqualsLiteral("nearest") ||
+         mToken.mIdent.LowerCaseEqualsLiteral("up") ||
+         mToken.mIdent.LowerCaseEqualsLiteral("down") ||
+         mToken.mIdent.LowerCaseEqualsLiteral("to-zero"))) {
+      if (mToken.mIdent.LowerCaseEqualsLiteral("up"))
+        strategy = NS_CSS_ROUND_UP;
+      else if (mToken.mIdent.LowerCaseEqualsLiteral("down"))
+        strategy = NS_CSS_ROUND_DOWN;
+      else if (mToken.mIdent.LowerCaseEqualsLiteral("to-zero"))
+        strategy = NS_CSS_ROUND_TO_ZERO;
+      if (! ExpectSymbol(aErrorCode, ',', PR_TRUE))
+        return PR_FALSE;
+    } else {
+      UngetToken();
+    }
+
+    nsCSSValue argA;
+    if (! ParseMathSum(aErrorCode, argA, aDepth + 1))
+      return PR_FALSE;
+
+    nsCSSValue argB(1.0f, eCSSUnit_Number);
+    if (! GetToken(aErrorCode, PR_TRUE))
+      return PR_FALSE;
+    if (eCSSToken_Symbol == mToken.mType && ',' == mToken.mSymbol) {
+      if (! ParseMathSum(aErrorCode, argB, aDepth + 1))
+        return PR_FALSE;
+      if (! ExpectSymbol(aErrorCode, ')', PR_TRUE))
+        return PR_FALSE;
+    } else if (eCSSToken_Symbol != mToken.mType || ')' != mToken.mSymbol) {
+      return PR_FALSE;
+    }
+
+    nsCSSValue::Array* roundArr = nsCSSValue::Array::Create(4);
+    if (! roundArr) {
+      aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+      return PR_FALSE;
+    }
+    roundArr->Item(0).SetIntValue(NS_CSS_MATH_ROUND, eCSSUnit_Enumerated);
+    roundArr->Item(1).SetIntValue(strategy, eCSSUnit_Enumerated);
+    roundArr->Item(2) = argA;
+    roundArr->Item(3) = argB;
+    aValue.SetArrayValue(roundArr, eCSSUnit_Array);
+    return PR_TRUE;
+  }
 
   nsVoidArray items;
   PRBool ok = PR_TRUE;
@@ -2435,7 +2491,7 @@ CSSParserImpl::ParseMathFunction(nsresult& aErrorCode, nsCSSValue& aValue,
       break;
     }
     if (eCSSToken_Symbol == mToken.mType && ',' == mToken.mSymbol) {
-      if (fn == NS_CSS_MATH_CALC) {
+      if (fn == NS_CSS_MATH_CALC || fn == NS_CSS_MATH_ABS) {
         ok = PR_FALSE;
         break;
       }
@@ -2451,7 +2507,7 @@ CSSParserImpl::ParseMathFunction(nsresult& aErrorCode, nsCSSValue& aValue,
   if (ok) {
     if (fn == NS_CSS_MATH_CLAMP)
       validCount = (items.Count() == 3);
-    else if (fn == NS_CSS_MATH_CALC)
+    else if (fn == NS_CSS_MATH_CALC || fn == NS_CSS_MATH_ABS)
       validCount = (items.Count() == 1);
     else
       validCount = (items.Count() >= 1);

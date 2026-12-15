@@ -3630,13 +3630,15 @@ PRBool CSSParserImpl::ParseVariant(nsresult& aErrorCode, nsCSSValue& aValue,
       tk->mIdent.LowerCaseEqualsLiteral("attr")) {
     return ParseAttr(aErrorCode, aValue);
   }
-  /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc() math functions */
+  /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc()/round()/abs() math functions */
   if (((aVariantMask & (VARIANT_LENGTH | VARIANT_PERCENT)) != 0) &&
       (eCSSToken_Function == tk->mType) &&
       (tk->mIdent.LowerCaseEqualsLiteral("min") ||
        tk->mIdent.LowerCaseEqualsLiteral("max") ||
        tk->mIdent.LowerCaseEqualsLiteral("clamp") ||
-       tk->mIdent.LowerCaseEqualsLiteral("calc"))) {
+       tk->mIdent.LowerCaseEqualsLiteral("calc") ||
+       tk->mIdent.LowerCaseEqualsLiteral("round") ||
+       tk->mIdent.LowerCaseEqualsLiteral("abs"))) {
     return ParseMathFunction(aErrorCode, aValue, 0);
   }
 

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla CSS Values 4 round() and abs() Test</title>
+<style type="text/css">
+  #wrap { width: 200px; }
+  #t-main {
+    width: round(nearest, 47px, 10px);
+    height: abs(-33px);
+  }
+  #t-default { width: round(47px, 10px); }
+  #t-up { width: round(up, 41px, 10px); }
+  #t-down { width: round(down, 49px, 10px); }
+  #t-tozero { width: calc(100px + round(to-zero, -49px, 10px)); }
+  #t-tie { width: round(nearest, 45px, 10px); }
+  #t-negstep { width: round(nearest, 47px, -10px); }
+  #t-absexpr { width: abs(calc(10px - 45px)); }
+  #t-nested { width: calc(round(nearest, 47px, 10px) + abs(-33px)); }
+  #t-linear { width: calc(round(nearest, 47px, 10px) + 50%); }
+  #t-zerostep {
+    width: 77px;
+    width: round(nearest, 47px, 0px);
+  }
+</style>
+<script type="text/javascript">
+function report(id, ok, msg) {
+  var out = document.getElementById("out");
+  var line = document.createElement("div");
+  line.appendChild(document.createTextNode((ok ? "PASS [" : "FAIL [") + id + "]: " + msg));
+  if (!ok) {
+    line.style.color = "red";
+  }
+  out.appendChild(line);
+}
+
+function cs(id, prop) {
+  return window.getComputedStyle(document.getElementById(id), null).getPropertyValue(prop);
+}
+
+window.onload = function() {
+  var wMain = cs("t-main", "width");
+  var hMain = cs("t-main", "height");
+  report("math-round-abs", wMain === "50px" && hMain === "33px",
+         "round(nearest, 47px, 10px)=" + wMain + ", abs(-33px)=" + hMain);
+
+  var wDef = cs("t-default", "width");
+  report("round-default-strategy", wDef === "50px",
+         "round(47px, 10px) -> expected 50px, got " + wDef);
+
+  var wUp = cs("t-up", "width");
+  report("round-up", wUp === "50px",
+         "round(up, 41px, 10px) -> expected 50px, got " + wUp);
+
+  var wDown = cs("t-down", "width");
+  report("round-down", wDown === "40px",
+         "round(down, 49px, 10px) -> expected 40px, got " + wDown);
+
+  var wTz = cs("t-tozero", "width");
+  report("round-to-zero-neg", wTz === "60px",
+         "calc(100px + round(to-zero, -49px, 10px)) -> expected 60px, got " + wTz);
+
+  var wTie = cs("t-tie", "width");
+  report("round-nearest-tie", wTie === "50px",
+         "round(nearest, 45px, 10px) -> expected 50px, got " + wTie);
+
+  var wNegStep = cs("t-negstep", "width");
+  report("round-neg-step", wNegStep === "50px",
+         "round(nearest, 47px, -10px) -> expected 50px, got " + wNegStep);
+
+  var wAbsExpr = cs("t-absexpr", "width");
+  report("abs-expr", wAbsExpr === "35px",
+         "abs(calc(10px - 45px)) -> expected 35px, got " + wAbsExpr);
+
+  var wNested = cs("t-nested", "width");
+  report("round-abs-nested", wNested === "83px",
+         "calc(round(nearest, 47px, 10px) + abs(-33px)) -> expected 83px, got " + wNested);
+
+  var wLinear = cs("t-linear", "width");
+  report("round-abs-linear-calc", wLinear === "150px",
+         "calc(round(nearest, 47px, 10px) + 50%) in 200px wrap -> expected 150px, got " + wLinear);
+
+  var wZero = cs("t-zerostep", "width");
+  report("round-zero-step-rejected", wZero === "77px",
+         "round(nearest, 47px, 0px) rejected -> expected 77px, got " + wZero);
+};
+</script>
+</head>
+<body>
+<div id="wrap">
+  <div id="t-main"></div>
+  <div id="t-default"></div>
+  <div id="t-up"></div>
+  <div id="t-down"></div>
+  <div id="t-tozero"></div>
+  <div id="t-tie"></div>
+  <div id="t-negstep"></div>
+  <div id="t-absexpr"></div>
+  <div id="t-nested"></div>
+  <div id="t-linear"></div>
+  <div id="t-zerostep"></div>
+</div>
+<div id="out"></div>
+</body>
+</html>
