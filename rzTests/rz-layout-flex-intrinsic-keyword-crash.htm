@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Flex and Grid Intrinsic Sizing Keyword Recursion Crash Regression</title>
+<style>
+  body { margin: 16px; font-family: sans-serif; font-size: 16px; }
+  .cb-wide { width: 600px; }
+  .cb-narrow { width: 120px; }
+  .ref-max { width: max-content; }
+  .ref-min { width: min-content; }
+  .flex-row { display: flex; }
+  .flex-col { display: flex; flex-direction: column; }
+  .grid-box { display: grid; }
+  .w-max { width: max-content; }
+  .w-min { width: min-content; }
+  .w-fit { width: fit-content; }
+  .gap10 { gap: 10px; }
+</style>
+</head>
+<body>
+<div class="cb-wide">
+  <div id="ref-a" class="ref-max">alpha beta</div>
+  <div id="ref-b" class="ref-max">gamma delta</div>
+  <div id="ref-col-1-min" class="ref-min">short word</div>
+  <div id="ref-col-2-min" class="ref-min">superlongword here</div>
+  <div id="ref-col-1-max" class="ref-max">short word</div>
+  <div id="ref-col-2-max" class="ref-max">superlongword here</div>
+
+  <div id="flex-row-max" class="flex-row w-max"><span>alpha beta</span><span>gamma delta</span></div>
+  <div id="flex-row-min" class="flex-row w-min"><span>alpha beta</span><span>gamma delta</span></div>
+  <div id="flex-row-fit-wide" class="flex-row w-fit"><span>alpha beta</span><span>gamma delta</span></div>
+  <div id="flex-row-gap" class="flex-row w-max gap10"><span>alpha beta</span><span>gamma delta</span></div>
+
+  <div id="flex-col-min" class="flex-col w-min"><span>short word</span><span>superlongword here</span></div>
+  <div id="flex-col-max" class="flex-col w-max"><span>short word</span><span>superlongword here</span></div>
+  <div id="flex-col-fit" class="flex-col w-fit"><span>short word</span><span>superlongword here</span></div>
+
+  <div id="grid-max" class="grid-box w-max"><span>alpha beta</span></div>
+  <div id="grid-min" class="grid-box w-min"><span>alpha beta</span></div>
+
+  <div id="nested-outer" class="flex-row w-max"><div id="nested-inner" class="flex-row w-max"><span>alpha beta</span><span>gamma delta</span></div></div>
+</div>
+<div class="cb-narrow">
+  <div id="flex-row-fit-narrow" class="flex-row w-fit"><span>alpha beta</span><span>gamma delta</span></div>
+</div>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assertId(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function assert(cond, msg) {
+    out.push((cond ? "PASS: " : "FAIL: ") + msg);
+  }
+
+  try {
+    var refA = document.getElementById("ref-a").offsetWidth;
+    var refB = document.getElementById("ref-b").offsetWidth;
+    var refCol1Min = document.getElementById("ref-col-1-min").offsetWidth;
+    var refCol2Min = document.getElementById("ref-col-2-min").offsetWidth;
+    var refCol1Max = document.getElementById("ref-col-1-max").offsetWidth;
+    var refCol2Max = document.getElementById("ref-col-2-max").offsetWidth;
+
+    var flexRowMax = document.getElementById("flex-row-max").offsetWidth;
+    var flexRowMin = document.getElementById("flex-row-min").offsetWidth;
+    var flexRowFitWide = document.getElementById("flex-row-fit-wide").offsetWidth;
+    var flexRowFitNarrow = document.getElementById("flex-row-fit-narrow").offsetWidth;
+    var flexRowGap = document.getElementById("flex-row-gap").offsetWidth;
+
+    var flexColMin = document.getElementById("flex-col-min").offsetWidth;
+    var flexColMax = document.getElementById("flex-col-max").offsetWidth;
+    var flexColFit = document.getElementById("flex-col-fit").offsetWidth;
+
+    var gridMax = document.getElementById("grid-max").offsetWidth;
+    var gridMin = document.getElementById("grid-min").offsetWidth;
+
+    var nestedOuter = document.getElementById("nested-outer").offsetWidth;
+    var nestedInner = document.getElementById("nested-inner").offsetWidth;
+
+    assertId("no-crash",
+             flexRowMax > 0 && flexRowMin > 0 && flexRowFitWide > 0 &&
+             flexColMin > 0 && flexColMax > 0 && flexColFit > 0,
+             "flex row and column containers with max-content/min-content/fit-content laid out without crashing");
+
+    var expectedRowMax = refA + refB;
+    assertId("flex-max-content-width",
+             refA > 0 && refB > 0 &&
+             Math.abs(flexRowMax - expectedRowMax) <= 2 &&
+             flexRowMax < 600,
+             "display:flex width:max-content (" + flexRowMax + ") == sum of item max-content widths (" + refA + " + " + refB + " = " + expectedRowMax + ")");
+
+    var expectedColMin = Math.max(refCol1Min, refCol2Min);
+    assertId("column-min-content-width",
+             expectedColMin > 0 &&
+             Math.abs(flexColMin - expectedColMin) <= 2 &&
+             flexColMin < flexColMax,
+             "display:flex column width:min-content (" + flexColMin + ") == widest item min-content (" + expectedColMin + ")");
+
+    assert(flexRowMin > 0 && flexRowMin < flexRowMax,
+           "flex row min-content (" + flexRowMin + ") < max-content (" + flexRowMax + ")");
+
+    assert(Math.abs(flexRowFitWide - flexRowMax) <= 2,
+           "flex row fit-content in 600px cb (" + flexRowFitWide + ") == max-content (" + flexRowMax + ")");
+
+    var expectedFitNarrow = Math.min(flexRowMax, Math.max(flexRowMin, 120));
+    assert(Math.abs(flexRowFitNarrow - expectedFitNarrow) <= 2,
+           "flex row fit-content in 120px cb (" + flexRowFitNarrow + ") == " + expectedFitNarrow);
+
+    var expectedColMax = Math.max(refCol1Max, refCol2Max);
+    assert(Math.abs(flexColMax - expectedColMax) <= 2,
+           "flex column max-content (" + flexColMax + ") == widest item max-content (" + expectedColMax + ")");
+
+    assert(Math.abs(flexRowGap - (expectedRowMax + 10)) <= 2,
+           "flex row max-content with 10px gap (" + flexRowGap + ") == " + (expectedRowMax + 10));
+
+    assert(gridMin > 0 && gridMin < gridMax && gridMax < 600,
+           "grid min-content (" + gridMin + ") < max-content (" + gridMax + ") < 600");
+
+    assert(nestedInner > 0 &&
+           Math.abs(nestedOuter - nestedInner) <= 2 &&
+           Math.abs(nestedInner - expectedRowMax) <= 2,
+           "nested flex max-content outer (" + nestedOuter + ") == inner (" + nestedInner + ") == " + expectedRowMax);
+  } catch (e) {
+    out.push("FAIL: exception " + e);
+  }
+
+  var text = out.join("\n");
+  document.getElementById("out").textContent = text;
+  if (typeof dump === "function") {
+    dump(text + "\n");
+  }
+})();
+</script>
+</body>
+</html>

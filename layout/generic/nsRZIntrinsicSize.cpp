@@ -59,14 +59,15 @@ struct RZIntrinsicEntry : public PLDHashEntryHdr
   RZIntrinsicSizes sizes;
 };
 
-static nsIFrame* sProbingFrames[16];
+enum { kMaxProbingDepth = 64 };
+static nsIFrame* sProbingFrames[kMaxProbingDepth];
 static PRInt32 sProbingDepth = 0;
 
 struct RZAutoProbeGuard
 {
   PRBool mPushed;
   RZAutoProbeGuard(nsIFrame* aFrame) : mPushed(PR_FALSE) {
-    if (sProbingDepth < 16) {
+    if (sProbingDepth < kMaxProbingDepth) {
       sProbingFrames[sProbingDepth++] = aFrame;
       mPushed = PR_TRUE;
     }
@@ -81,6 +82,9 @@ struct RZAutoProbeGuard
 PRBool
 RZ_IsProbingIntrinsicISizes(nsIFrame* aFrame)
 {
+  if (sProbingDepth >= kMaxProbingDepth) {
+    return PR_TRUE;
+  }
   PRInt32 i;
   for (i = 0; i < sProbingDepth; ++i) {
     if (sProbingFrames[i] == aFrame) {
@@ -432,9 +436,13 @@ RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
     const nsStylePosition* cpos = child->GetStylePosition();
     nscoord childMarginLR = RZFixedMarginLR(child);
 
-    nsHTMLReflowState crs(aPresContext, containerRS, child,
-                          nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
-    nscoord childBP = crs.mComputedBorderPadding.LeftRight();
+    nscoord childBP = 0;
+    {
+      RZAutoProbeGuard childGuard(child);
+      nsHTMLReflowState crs(aPresContext, containerRS, child,
+                            nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
+      childBP = crs.mComputedBorderPadding.LeftRight();
+    }
 
     nscoord cMin = csz.minISize;
     nscoord cPref = csz.prefISize;
@@ -822,7 +830,7 @@ RZProbeFrameIntrinsicISizes(nsPresContext*           aPresContext,
   RZ_ExtractAspectRatio(aFrame, out.aspectRatioNum, out.aspectRatioDen);
   out.generation = aPresContext->GetIntrinsicCacheGeneration();
 
-  RZAutoProbeGuard probeGuard(aFrame);
+  /* Caller (RZ_GetIntrinsicISizes) holds an RZAutoProbeGuard for aFrame. */
   nsHTMLReflowState probeRS(aPresContext, aParentReflowState, aFrame,
                             nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
   probeRS.mComputedWidth = NS_UNCONSTRAINEDSIZE;
@@ -876,7 +884,7 @@ RZ_GetIntrinsicISizes(nsPresContext*           aPresContext,
   out.aspectRatioDen = 0;
   out.generation = 0;
 
-  if (!aPresContext || !aFrame) {
+  if (!aPresContext || !aFrame || RZ_IsProbingIntrinsicISizes(aFrame)) {
     return out;
   }
 
@@ -893,6 +901,10 @@ RZ_GetIntrinsicISizes(nsPresContext*           aPresContext,
       }
     }
   }
+
+  /* Guard all paths (flex, grid, image, probe) so constructing an
+     nsHTMLReflowState for aFrame does not re-enter intrinsic resolution. */
+  RZAutoProbeGuard probeGuard(aFrame);
 
   const nsStyleDisplay* disp = aFrame->GetStyleDisplay();
   if (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
