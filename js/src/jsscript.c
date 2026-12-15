@@ -1380,8 +1380,10 @@ js_NewScriptFromCG(JSContext *cx, JSCodeGenerator *cg, JSFunction *fun)
 
     /* Now that we have script, error control flow must go to label bad. */
     script->main += prologLength;
-    memcpy(script->code, CG_PROLOG_BASE(cg), prologLength * sizeof(jsbytecode));
-    memcpy(script->main, CG_BASE(cg), mainLength * sizeof(jsbytecode));
+    if (prologLength > 0)
+        memcpy(script->code, CG_PROLOG_BASE(cg), prologLength * sizeof(jsbytecode));
+    if (mainLength > 0)
+        memcpy(script->main, CG_BASE(cg), mainLength * sizeof(jsbytecode));
     script->numGlobalVars = cg->treeContext.numGlobalVars;
     if (!js_InitAtomMap(cx, &script->atomMap, &cg->atomList))
         goto bad;

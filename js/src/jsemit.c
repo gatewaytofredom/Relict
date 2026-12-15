@@ -1452,12 +1452,12 @@ static JSBool
 BackPatch(JSContext *cx, JSCodeGenerator *cg, ptrdiff_t last,
           jsbytecode *target, jsbytecode op)
 {
-    jsbytecode *pc, *stop;
-    ptrdiff_t delta, span;
+    jsbytecode *pc;
+    ptrdiff_t delta, span, off;
 
-    pc = CG_CODE(cg, last);
-    stop = CG_CODE(cg, -1);
-    while (pc != stop) {
+    off = last;
+    while (off >= 0) {
+        pc = CG_CODE(cg, off);
         delta = GetJumpOffset(cg, pc);
         span = PTRDIFF(target, pc, jsbytecode);
         CHECK_AND_SET_JUMP_OFFSET(cx, cg, pc, span);
@@ -1468,7 +1468,7 @@ BackPatch(JSContext *cx, JSCodeGenerator *cg, ptrdiff_t last,
          * and need to see the JSOP_BACKPATCH* op at *pc).
          */
         *pc = op;
-        pc -= delta;
+        off -= delta;
     }
     return JS_TRUE;
 }
@@ -6862,7 +6862,8 @@ js_FinishTakingSrcNotes(JSContext *cx, JSCodeGenerator *cg, jssrcnote *notes)
     totalCount = prologCount + mainCount;
     if (prologCount)
         memcpy(notes, cg->prolog.notes, SRCNOTE_SIZE(prologCount));
-    memcpy(notes + prologCount, cg->main.notes, SRCNOTE_SIZE(mainCount));
+    if (mainCount)
+        memcpy(notes + prologCount, cg->main.notes, SRCNOTE_SIZE(mainCount));
     SN_MAKE_TERMINATOR(&notes[totalCount]);
 
 #ifdef DEBUG_notme

@@ -190,7 +190,7 @@ struct nsCachedStyleData
   };
 
   static PRUint32 GetBitForSID(const nsStyleStructID& aSID) {
-    return 1 << aSID;
+    return (aSID == eStyleStruct_BackendOnly) ? 0 : (1 << aSID);
   };
 
   NS_HIDDEN_(nsStyleStruct*) NS_FASTCALL GetStyleData(const nsStyleStructID& aSID) {

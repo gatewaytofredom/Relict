@@ -329,7 +329,8 @@ InitExnPrivate(JSContext *cx, JSObject *exnObject, JSString *message,
                             ? ATOM_TO_STRING(fp->fun->atom)
                             : cx->runtime->emptyString;
             elem->argc = fp->argc;
-            memcpy(values, fp->argv, fp->argc * sizeof(jsval));
+            if (fp->argc > 0 && fp->argv)
+                memcpy(values, fp->argv, fp->argc * sizeof(jsval));
             values += fp->argc;
         }
         elem->ulineno = 0;

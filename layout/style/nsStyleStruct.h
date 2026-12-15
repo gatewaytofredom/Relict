@@ -68,6 +68,8 @@ enum nsStyleStructID {
  * increase by 1.
  */
 
+eStyleStruct_BackendOnly = -1,
+
 #define STYLE_STRUCT(name, checkdata_cb, ctor_args) eStyleStruct_##name,
 #include "nsStyleStructList.h"
 #undef STYLE_STRUCT
