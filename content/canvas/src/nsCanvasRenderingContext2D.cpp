@@ -2619,18 +2619,15 @@ CheckSaneImageSize (PRInt32 width, PRInt32 height)
     if (width <= 0 || height <= 0)
         return PR_FALSE;
 
-    /* check to make sure we don't overflow a 32-bit */
-    PRInt32 tmp = width * height;
-    if (tmp / height != width)
-        return PR_FALSE;
-
-    tmp = tmp * 4;
-    if (tmp / 4 != width * height)
-        return PR_FALSE;
-
     /* reject over-wide or over-tall images */
     const PRInt32 kSizeLimit = 0x00007FFF;
     if (width > kSizeLimit || height > kSizeLimit)
+        return PR_FALSE;
+
+    /* explicit unsigned overflow-safe division check */
+    PRUint32 uw = NS_STATIC_CAST(PRUint32, width);
+    PRUint32 uh = NS_STATIC_CAST(PRUint32, height);
+    if (uw > (NS_STATIC_CAST(PRUint32, PR_INT32_MAX) / 4U) / uh)
         return PR_FALSE;
 
     return PR_TRUE;
@@ -3368,7 +3365,10 @@ nsCanvasRenderingContext2D::PutImageData()
     if (copyW <= 0 || copyH <= 0)
         return NS_OK;
 
-    nsAutoArrayPtr<PRUint8> imageBuffer(new PRUint8[w * h * 4]);
+    PRUint32 bufBytes = NS_STATIC_CAST(PRUint32, w) * NS_STATIC_CAST(PRUint32, h) * 4U;
+    nsAutoArrayPtr<PRUint8> imageBuffer(new PRUint8[bufBytes]);
+    if (!imageBuffer)
+        return NS_ERROR_OUT_OF_MEMORY;
     cairo_surface_t *imgsurf;
     PRUint8 *imgPtr = imageBuffer.get();
     jsval vr, vg, vb, va;
@@ -4274,7 +4274,8 @@ nsCanvasRenderingContext2D::CreateImageData()
 
     if (w <= 0 || h <= 0)
         return NS_ERROR_DOM_INDEX_SIZE_ERR;
-    if (((PRUint32)w * (PRUint32)h * 4) > (((PRUint32)0xfff00000)/sizeof(jsval)))
+    if (!CheckSaneImageSize(w, h) ||
+        NS_STATIC_CAST(PRUint32, w) > ((((PRUint32)0xfff00000U) / sizeof(jsval)) / 4U) / NS_STATIC_CAST(PRUint32, h))
         return NS_ERROR_INVALID_ARG;
 
     jsval* retvalPtr;
