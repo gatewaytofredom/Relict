@@ -155,6 +155,104 @@ RZGrowTracks(PRInt32& aCount, PRInt32 aNewCount,
   return PR_TRUE;
 }
 
+/* Collapse empty repeat(auto-fit, ...) tracks after Pass 1b placement so
+   unused tracks and their gutters do not consume grid space. */
+static void
+RZCollapseEmptyAutoFitTracks(PRInt32& aCount, nscoord* aSizes, PRBool* aAutos,
+                             float* aFrs, nscoord* aMins, nscoord* aMaxs,
+                             const PRBool* aAutoFit, PRInt32 aAutoFitLen,
+                             const nsVoidArray& aItems, PRBool aIsRow)
+{
+  if (!aAutoFit || aAutoFitLen <= 0 || aCount <= 1) {
+    return;
+  }
+  PRInt32 k;
+  PRBool hasAutoFit = PR_FALSE;
+  for (k = 0; k < aAutoFitLen && k < aCount; k++) {
+    if (aAutoFit[k]) {
+      hasAutoFit = PR_TRUE;
+      break;
+    }
+  }
+  if (!hasAutoFit) {
+    return;
+  }
+  PRBool* occupied = new PRBool[aCount];
+  if (!occupied) {
+    return;
+  }
+  for (k = 0; k < aCount; k++) {
+    occupied[k] = PR_FALSE;
+  }
+  PRInt32 i, nItems = aItems.Count();
+  for (i = 0; i < nItems; i++) {
+    RZGridItem* it = NS_STATIC_CAST(RZGridItem*, aItems.ElementAt(i));
+    PRInt32 start = aIsRow ? it->rowStart : it->colStart;
+    PRInt32 span = aIsRow ? it->rowSpan : it->colSpan;
+    PRInt32 s;
+    for (s = 0; s < span; s++) {
+      PRInt32 idx = start + s;
+      if (idx >= 0 && idx < aCount) {
+        occupied[idx] = PR_TRUE;
+      }
+    }
+  }
+  PRInt32 keptCount = 0;
+  for (k = 0; k < aCount; k++) {
+    if (!(k < aAutoFitLen && aAutoFit[k] && !occupied[k])) {
+      keptCount++;
+    }
+  }
+  if (keptCount == aCount) {
+    delete[] occupied;
+    return;
+  }
+  if (keptCount == 0) {
+    /* Keep one zero-sized track so track count remains >= 1. */
+    aSizes[0] = 0;
+    aAutos[0] = PR_FALSE;
+    aFrs[0] = 0.0f;
+    aMins[0] = -1;
+    aMaxs[0] = -1;
+    aCount = 1;
+    delete[] occupied;
+    return;
+  }
+  PRInt32 oldCount = aCount;
+  PRInt32* remap = new PRInt32[oldCount];
+  if (!remap) {
+    delete[] occupied;
+    return;
+  }
+  PRInt32 dst = 0;
+  for (k = 0; k < oldCount; k++) {
+    remap[k] = dst;
+    if (!(k < aAutoFitLen && aAutoFit[k] && !occupied[k])) {
+      aSizes[dst] = aSizes[k];
+      aAutos[dst] = aAutos[k];
+      aFrs[dst] = aFrs[k];
+      aMins[dst] = aMins[k];
+      aMaxs[dst] = aMaxs[k];
+      dst++;
+    }
+  }
+  aCount = dst;
+  for (i = 0; i < nItems; i++) {
+    RZGridItem* it = NS_STATIC_CAST(RZGridItem*, aItems.ElementAt(i));
+    if (aIsRow) {
+      if (it->rowStart >= 0 && it->rowStart < oldCount) {
+        it->rowStart = remap[it->rowStart];
+      }
+    } else {
+      if (it->colStart >= 0 && it->colStart < oldCount) {
+        it->colStart = remap[it->colStart];
+      }
+    }
+  }
+  delete[] remap;
+  delete[] occupied;
+}
+
 struct RZGridOccupancy {
   PRInt32  mCols;
   PRInt32  mRows;
@@ -442,13 +540,17 @@ static nscoord*
 RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
                 const nsCSSValue& aValue, nscoord aAvailable,
                 PRBool aAvailableDefinite, nscoord aGap, PRInt32& aCount,
-                PRBool*& aIsAuto, float*& aFr, nscoord*& aMin, nscoord*& aMax)
+                PRBool*& aIsAuto, float*& aFr, nscoord*& aMin, nscoord*& aMax,
+                PRBool** aAutoFitOut)
 {
   aCount = 0;
   aIsAuto = nsnull;
   aFr = nsnull;
   aMin = nsnull;
   aMax = nsnull;
+  if (aAutoFitOut) {
+    *aAutoFitOut = nsnull;
+  }
   if (aValue.GetUnit() != eCSSUnit_Array) {
     return nsnull;
   }
@@ -460,11 +562,11 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   if (0 == n) {
     return nsnull;
   }
-  float scale = aPresContext->ScaledPixelsToTwips();
 
   /* First expand the raw item list into a working list, expanding
      repeat(auto-fill/auto-fit, ...) markers against the available size. */
   nsVoidArray work;
+  nsVoidArray workAutoFit;
   PRUint32 i;
   for (i = 0; i < n; i++) {
     const nsCSSValue& v = arr->Item((PRUint16)i);
@@ -484,6 +586,7 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
               /* SetArrayValue AddRefs the array; the nsCSSValue owns it */
               mmv->SetArrayValue(mm, eCSSUnit_Array);
               work.AppendElement(mmv);
+              workAutoFit.AppendElement(nsnull);
             } else {
               mm->Release();
             }
@@ -492,6 +595,7 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
         } else {
           /* malformed minmax: treat as a plain auto track */
           work.AppendElement(new nsCSSValue(v));
+          workAutoFit.AppendElement(nsnull);
         }
         continue;
       }
@@ -501,31 +605,57 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
         continue;
       }
       if (s.EqualsLiteral("rz-auto-fill") || s.EqualsLiteral("rz-auto-fit")) {
-        /* the pattern is everything that follows the marker */
-        PRInt32 patternCount = (PRInt32)(n - i - 1);
-        if (patternCount < 1) {
-          patternCount = 1;
+        if (i + 1 >= n) {
+          continue;
         }
-        /* pattern size: sum of fixed px items; percent/fr/auto count as 0 */
+        PRBool isAutoFit = s.EqualsLiteral("rz-auto-fit");
+        /* Compute the repetition size per CSS Grid 7.2.3.2 using definite
+           max (or min when max is indefinite/fr) and resolved track lengths. */
         nscoord patternSize = 0;
-        PRInt32 p;
-        for (p = 0; p < patternCount; p++) {
-          const nsCSSValue& pv = arr->Item((PRUint16)(i + 1 + p));
-          nscoord patLen = 0;
-          if (eCSSUnit_Pixel == pv.GetUnit()) {
-            patternSize += NSFloatPixelsToTwips(pv.GetFloatValue(), scale);
+        PRInt32 patTracks = 0;
+        PRUint32 p;
+        for (p = i + 1; p < n; p++) {
+          const nsCSSValue& pv = arr->Item((PRUint16)p);
+          if (eCSSUnit_String == pv.GetUnit()) {
+            nsAutoString ps;
+            pv.GetStringValue(ps);
+            if (ps.Length() > 8 && Substring(ps, 0, 8).EqualsLiteral("rz-line:")) {
+              continue;
+            }
+            if (ps.EqualsLiteral("rz-minmax") && p + 2 < n) {
+              const nsCSSValue& minV = arr->Item((PRUint16)(p + 1));
+              const nsCSSValue& maxV = arr->Item((PRUint16)(p + 2));
+              float minFr = 0.0f, maxFr = 0.0f;
+              nscoord minB = RZResolveMinmaxBound(aPresContext, aStyleContext, minV,
+                                                  aAvailable, aAvailableDefinite, minFr);
+              nscoord maxB = RZResolveMinmaxBound(aPresContext, aStyleContext, maxV,
+                                                  aAvailable, aAvailableDefinite, maxFr);
+              if (maxFr <= 0.0f && maxB >= 0) {
+                patternSize += maxB;
+              } else if (minB >= 0) {
+                patternSize += minB;
+              }
+              patTracks++;
+              p += 2;
+              continue;
+            }
           }
-          else if (eCSSUnit_Percent == pv.GetUnit() && aAvailableDefinite) {
+          nscoord patLen = 0;
+          if (eCSSUnit_Percent == pv.GetUnit() && aAvailableDefinite) {
             patternSize += (nscoord)((float)aAvailable * pv.GetPercentValue());
           }
           else if (RZResolveMathTrack(aPresContext, aStyleContext, pv,
                                       aAvailable, aAvailableDefinite, patLen)) {
             patternSize += patLen;
           }
+          else if (RZResolveLength(aPresContext, aStyleContext, pv, patLen)) {
+            patternSize += patLen;
+          }
+          patTracks++;
         }
         PRInt32 reps = 1;
-        if (aAvailableDefinite && patternSize > 0) {
-          nscoord unit = patternSize + aGap;
+        if (aAvailableDefinite && patternSize > 0 && patTracks > 0) {
+          nscoord unit = patternSize + patTracks * aGap;
           if (unit > 0) {
             reps = (PRInt32)((aAvailable + aGap) / unit);
             if (reps < 1) reps = 1;
@@ -533,15 +663,42 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
         }
         PRInt32 r;
         for (r = 0; r < reps; r++) {
-          for (p = 0; p < patternCount; p++) {
-            work.AppendElement(new nsCSSValue(arr->Item((PRUint16)(i + 1 + p))));
+          for (p = i + 1; p < n; p++) {
+            const nsCSSValue& pv = arr->Item((PRUint16)p);
+            if (eCSSUnit_String == pv.GetUnit()) {
+              nsAutoString ps;
+              pv.GetStringValue(ps);
+              if (ps.Length() > 8 && Substring(ps, 0, 8).EqualsLiteral("rz-line:")) {
+                continue;
+              }
+              if (ps.EqualsLiteral("rz-minmax") && p + 2 < n) {
+                nsCSSValue::Array* mm = nsCSSValue::Array::Create(2);
+                if (mm) {
+                  mm->Item(0) = arr->Item((PRUint16)(p + 1));
+                  mm->Item(1) = arr->Item((PRUint16)(p + 2));
+                  nsCSSValue* mmv = new nsCSSValue();
+                  if (mmv) {
+                    mmv->SetArrayValue(mm, eCSSUnit_Array);
+                    work.AppendElement(mmv);
+                    workAutoFit.AppendElement(isAutoFit ? (void*)1 : nsnull);
+                  } else {
+                    mm->Release();
+                  }
+                }
+                p += 2;
+                continue;
+              }
+            }
+            work.AppendElement(new nsCSSValue(pv));
+            workAutoFit.AppendElement(isAutoFit ? (void*)1 : nsnull);
           }
         }
-        i += patternCount; /* skip the pattern; loop increment moves past it */
+        i = n; /* skip the pattern; loop terminates */
         continue;
       }
     }
     work.AppendElement(new nsCSSValue(v));
+    workAutoFit.AppendElement(nsnull);
   }
 
   PRInt32 count = work.Count();
@@ -553,17 +710,24 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   float* frs = new float[count];
   nscoord* mins = new nscoord[count];
   nscoord* maxs = new nscoord[count];
-  if (!sizes || !autos || !frs || !mins || !maxs) {
+  PRBool* autoFits = aAutoFitOut ? new PRBool[count] : nsnull;
+  if (!sizes || !autos || !frs || !mins || !maxs || (aAutoFitOut && !autoFits)) {
     delete[] sizes;
     delete[] autos;
     delete[] frs;
     delete[] mins;
     delete[] maxs;
+    delete[] autoFits;
     PRInt32 j;
     for (j = 0; j < count; j++) {
       delete NS_STATIC_CAST(nsCSSValue*, work.ElementAt(j));
     }
     return nsnull;
+  }
+  if (autoFits) {
+    for (i = 0; i < (PRUint32)count; i++) {
+      autoFits[i] = (workAutoFit.ElementAt(i) != nsnull) ? PR_TRUE : PR_FALSE;
+    }
   }
   for (i = 0; i < (PRUint32)count; i++) {
     const nsCSSValue& v = *NS_STATIC_CAST(nsCSSValue*, work.ElementAt(i));
@@ -666,6 +830,9 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   aFr = frs;
   aMin = mins;
   aMax = maxs;
+  if (aAutoFitOut) {
+    *aAutoFitOut = autoFits;
+  }
   return sizes;
 }
 
@@ -1241,12 +1408,18 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   nscoord* colMax = nsnull;
   nscoord* rowMin = nsnull;
   nscoord* rowMax = nsnull;
+  PRBool* colAutoFit = nsnull;
+  PRBool* rowAutoFit = nsnull;
   nscoord* colW = RZResolveTracks(aPresContext, sc, posFG->mGridTemplateColumns,
                                   availW, widthDefinite, colGap,
-                                  colCount, colAuto, colFr, colMin, colMax);
+                                  colCount, colAuto, colFr, colMin, colMax,
+                                  &colAutoFit);
   nscoord* rowH = RZResolveTracks(aPresContext, sc, posFG->mGridTemplateRows,
                                   availH, heightDefinite, rowGap,
-                                  rowCount, rowAuto, rowFr, rowMin, rowMax);
+                                  rowCount, rowAuto, rowFr, rowMin, rowMax,
+                                  &rowAutoFit);
+  PRInt32 colAutoFitLen = colCount;
+  PRInt32 rowAutoFitLen = rowCount;
 
   PRBool gridModernEnabled =
     nsContentUtils::GetBoolPref("layout.css.grid-auto-flow.enabled", PR_TRUE);
@@ -1256,12 +1429,12 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
                                        availW, widthDefinite, colGap,
                                        autoColPat.count, autoColPat.autos,
                                        autoColPat.frs, autoColPat.mins,
-                                       autoColPat.maxs);
+                                       autoColPat.maxs, nsnull);
     autoRowPat.sizes = RZResolveTracks(aPresContext, sc, posFG->mGridAutoRows,
                                        availH, heightDefinite, rowGap,
                                        autoRowPat.count, autoRowPat.autos,
                                        autoRowPat.frs, autoRowPat.mins,
-                                       autoRowPat.maxs);
+                                       autoRowPat.maxs, nsnull);
   }
 
   nsVoidArray areas;
@@ -1605,6 +1778,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     }
   }
 
+  RZCollapseEmptyAutoFitTracks(colCount, colW, colAuto, colFr, colMin, colMax,
+                               colAutoFit, colAutoFitLen, items, PR_FALSE);
+  RZCollapseEmptyAutoFitTracks(rowCount, rowH, rowAuto, rowFr, rowMin, rowMax,
+                               rowAutoFit, rowAutoFitLen, items, PR_TRUE);
+
   /* Pass 1c: measure items and auto tracks using cached intrinsic sizes. */
   PRBool hasRowFr = PR_FALSE;
   if (heightDefinite && rowFr) {
@@ -1806,11 +1984,12 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       else used += colW[k];
     }
     if (totalFr > 0.0f) {
+      float divisor = totalFr < 1.0f ? 1.0f : totalFr;
       nscoord remaining = availW - used;
       if (remaining < 0) remaining = 0;
       for (k = 0; k < colCount; k++) {
         if (colFr[k] > 0.0f) {
-          colW[k] = (nscoord)((float)remaining * colFr[k] / totalFr);
+          colW[k] = (nscoord)((float)remaining * colFr[k] / divisor);
           colAuto[k] = PR_FALSE;
         }
       }
@@ -1824,11 +2003,12 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       else used += rowH[k];
     }
     if (totalFr > 0.0f) {
+      float divisor = totalFr < 1.0f ? 1.0f : totalFr;
       nscoord remaining = availH - used;
       if (remaining < 0) remaining = 0;
       for (k = 0; k < rowCount; k++) {
         if (rowFr[k] > 0.0f) {
-          rowH[k] = (nscoord)((float)remaining * rowFr[k] / totalFr);
+          rowH[k] = (nscoord)((float)remaining * rowFr[k] / divisor);
           rowAuto[k] = PR_FALSE;
         }
       }
@@ -2122,6 +2302,8 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   delete[] colMax;
   delete[] rowMin;
   delete[] rowMax;
+  delete[] colAutoFit;
+  delete[] rowAutoFit;
   {
     PRInt32 a, na = areas.Count();
     for (a = 0; a < na; a++) {

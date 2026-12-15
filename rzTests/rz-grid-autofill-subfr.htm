@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla CSS Grid repeat(auto-fill/auto-fit) and sub-1 fr Test</title>
+  <style type="text/css">
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0; font-family: monospace; font-size: 12px; }
+    .item { height: 24px; background: #9cf; }
+    #af-preserve {
+      display: grid;
+      width: 500px;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    #af-collapse {
+      display: grid;
+      width: 500px;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    #af-narrow {
+      display: grid;
+      width: 150px;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+    }
+    #af-two {
+      display: grid;
+      width: 500px;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 10px;
+    }
+    #subfr-cols {
+      display: grid;
+      width: 300px;
+      grid-template-columns: 0.2fr 0.3fr;
+    }
+    #subfr-rows {
+      display: grid;
+      width: 100px;
+      height: 200px;
+      grid-template-columns: 100px;
+      grid-template-rows: 0.2fr 0.3fr;
+    }
+    #gtfr-cols {
+      display: grid;
+      width: 300px;
+      grid-template-columns: 1fr 2fr;
+    }
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div id="af-preserve"><div class="item" id="afp-1">1</div></div>
+  <div id="af-collapse"><div class="item" id="afc-1">1</div></div>
+  <div id="af-narrow"><div class="item" id="afn-1">1</div></div>
+  <div id="af-two"><div class="item" id="aft-1">1</div><div class="item" id="aft-2">2</div></div>
+  <div id="subfr-cols"><div class="item" id="sfc-1">1</div><div class="item" id="sfc-2">2</div></div>
+  <div id="subfr-rows"><div id="sfr-1">1</div><div id="sfr-2">2</div></div>
+  <div id="gtfr-cols"><div class="item" id="gtc-1">1</div><div class="item" id="gtc-2">2</div></div>
+
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, cond, msg) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.className = cond ? 'result-pass' : 'result-fail';
+      line.appendChild(document.createTextNode((cond ? 'PASS [' : 'FAIL [') + id + ']: ' + msg));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+    function near(a, b, tol) {
+      return Math.abs(a - b) <= (tol || 2);
+    }
+    window.onload = function() {
+      var afp1 = document.getElementById('afp-1').getBoundingClientRect();
+      check('grid-autofill-preserves-empty', near(afp1.width, 245, 2),
+        'auto-fill 1 item in 500px/10px-gap width=' + afp1.width + ' (expected 245)');
+
+      var afc1 = document.getElementById('afc-1').getBoundingClientRect();
+      check('grid-autofit-collapses-empty', near(afc1.width, 500, 2),
+        'auto-fit 1 item collapses empty track width=' + afc1.width + ' (expected 500)');
+
+      var afn1 = document.getElementById('afn-1').getBoundingClientRect();
+      check('grid-autofill-narrow-clamp', near(afn1.width, 150, 2),
+        'auto-fill min(100%, 200px) in 150px grid width=' + afn1.width + ' (expected 150)');
+
+      var aft1 = document.getElementById('aft-1').getBoundingClientRect();
+      var aft2 = document.getElementById('aft-2').getBoundingClientRect();
+      check('grid-autofill-two-items', near(aft1.width, 245, 2) && near(aft2.width, 245, 2) && near(aft2.left - aft1.right, 10, 2),
+        'auto-fill 2 items w1=' + aft1.width + ' w2=' + aft2.width + ' gap=' + (aft2.left - aft1.right));
+
+      var sfc1 = document.getElementById('sfc-1').getBoundingClientRect();
+      var sfc2 = document.getElementById('sfc-2').getBoundingClientRect();
+      check('grid-subfr-max1', near(sfc1.width, 60, 2) && near(sfc2.width, 90, 2),
+        '0.2fr 0.3fr on 300px grid w1=' + sfc1.width + ' w2=' + sfc2.width + ' (expected 60, 90)');
+
+      var sfr1 = document.getElementById('sfr-1').getBoundingClientRect();
+      var sfr2 = document.getElementById('sfr-2').getBoundingClientRect();
+      check('grid-subfr-rows-max1', near(sfr1.height, 40, 2) && near(sfr2.height, 60, 2),
+        '0.2fr 0.3fr rows on 200px grid h1=' + sfr1.height + ' h2=' + sfr2.height + ' (expected 40, 60)');
+
+      var gtc1 = document.getElementById('gtc-1').getBoundingClientRect();
+      var gtc2 = document.getElementById('gtc-2').getBoundingClientRect();
+      check('grid-fr-sum-gt1', near(gtc1.width, 100, 2) && near(gtc2.width, 200, 2),
+        '1fr 2fr on 300px grid w1=' + gtc1.width + ' w2=' + gtc2.width + ' (expected 100, 200)');
+
+      document.title = (failures === 0 ? 'PASS' : 'FAIL') + ' (' + failures + ' failures)';
+    };
+  </script>
+</body>
+</html>
