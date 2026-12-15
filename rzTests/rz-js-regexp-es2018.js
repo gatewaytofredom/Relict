@@ -95,7 +95,7 @@ function check(id, cond, msg) {
           "flag d populates match.indices and match.indices.groups");
 
     check("regexp-d-and-unicode-prop",
-          /^\p{L}+$/u.test("héllo") && !/^\p{L}+$/u.test("héllo1"),
+          /^\p{L}+$/u.test("h\u00E9llo") && !/^\p{L}+$/u.test("h\u00E9llo1"),
           "\\p{L} matches Unicode letters under /u");
 
     check("regexp-d-and-unicode-prop",
@@ -103,11 +103,11 @@ function check(id, cond, msg) {
           "\\p{N} and \\P{N} match Unicode numbers and non-numbers under /u");
 
     check("regexp-d-and-unicode-prop",
-          /^[\p{L}\p{N}_]+$/u.test("café_42") && !/^[\p{L}\p{N}_]+$/u.test("café!"),
+          /^[\p{L}\p{N}_]+$/u.test("caf\u00E9_42") && !/^[\p{L}\p{N}_]+$/u.test("caf\u00E9!"),
           "\\p{...} works inside character classes under /u");
 
     check("regexp-d-and-unicode-prop",
-          /\p{ASCII}+/u.test("abc") && !/^\p{ASCII}+$/u.test("é"),
+          /\p{ASCII}+/u.test("abc") && !/^\p{ASCII}+$/u.test("\u00E9"),
           "\\p{ASCII} matches ASCII characters under /u");
 
     var threw = false;

@@ -1703,8 +1703,9 @@ lexHex:
                     }
                     localMax = (c == 'p' && propId == REUCP_ASCII) ? 0x7F
                                                                    : 65535;
-                    skipChar = JS_TRUE;
-                    break;
+                    if (localMax > max)
+                        max = localMax;
+                    continue;
                 }
                 localMax = c;
                 break;
