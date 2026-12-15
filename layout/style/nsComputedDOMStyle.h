@@ -300,6 +300,10 @@ private:
   nsresult GetOverflowY(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetBackgroundSize(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetObjectFit(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetObjectPosition(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetGridTemplateTrackList(nsIFrame *aFrame, PRBool aColumns, nsIDOMCSSValue** aValue);
+  nsresult GetGridTemplateColumns(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetGridTemplateRows(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTransform(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTransformOrigin(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetFilter(nsIFrame *aFrame, nsIDOMCSSValue** aValue);

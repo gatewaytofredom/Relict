@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>getComputedStyle for grid-template-* var() and mixBlendMode/objectPosition</title>
+<style>
+  #grid-var {
+    --cols: 50px 100px;
+    --rows: 20px auto;
+    display: grid;
+    grid-template-columns: var(--cols);
+    grid-template-rows: var(--rows);
+  }
+  #grid-fr {
+    --frcols: 1fr 2fr;
+    display: grid;
+    grid-template-columns: var(--frcols);
+  }
+  #blend-obj {
+    --pos: 10px 25%;
+    mix-blend-mode: multiply;
+    object-position: var(--pos);
+  }
+  #default-el {
+    display: block;
+  }
+</style>
+</head>
+<body>
+<div id="grid-var"><div>a</div><div>b</div></div>
+<div id="grid-fr"><div>a</div><div>b</div></div>
+<div id="blend-obj"></div>
+<div id="default-el"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function check(id, cond, detail) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  function checkEq(id, got, want) {
+    check(id, got === want, "got=" + JSON.stringify(got) + " want=" + JSON.stringify(want));
+  }
+  try {
+    var csGrid = getComputedStyle(document.getElementById("grid-var"), null);
+    checkEq("grid-var-computed", csGrid.getPropertyValue("grid-template-columns"), "50px 100px");
+    checkEq("grid-var-rows", csGrid.getPropertyValue("grid-template-rows"), "20px auto");
+
+    var csFr = getComputedStyle(document.getElementById("grid-fr"), null);
+    checkEq("grid-var-fr", csFr.getPropertyValue("grid-template-columns"), "1fr 2fr");
+
+    var csBlend = getComputedStyle(document.getElementById("blend-obj"), null);
+    check("camel-getters",
+          csBlend.mixBlendMode === "multiply" && csBlend.objectPosition === "10px 25%",
+          "mixBlendMode=" + JSON.stringify(csBlend.mixBlendMode) +
+          " objectPosition=" + JSON.stringify(csBlend.objectPosition));
+    checkEq("mix-blend-mode-prop", csBlend.getPropertyValue("mix-blend-mode"), "multiply");
+    checkEq("object-position-prop", csBlend.getPropertyValue("object-position"), "10px 25%");
+
+    var csDef = getComputedStyle(document.getElementById("default-el"), null);
+    checkEq("grid-default", csDef.getPropertyValue("grid-template-columns"), "none");
+    checkEq("object-position-default", csDef.objectPosition, "50% 50%");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

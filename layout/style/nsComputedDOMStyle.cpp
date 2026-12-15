@@ -2692,6 +2692,9 @@ RZAppendCSSValueString(const nsCSSValue& aVal, nsCSSProperty aProp,
     } else if (eCSSUnit_Number == u) {
       PR_snprintf(buf, sizeof(buf), "%g", (double)aVal.GetFloatValue());
       aOut.AppendASCII(buf);
+    } else if (eCSSUnit_Proportional == u) {
+      PR_snprintf(buf, sizeof(buf), "%gfr", (double)aVal.GetFloatValue());
+      aOut.AppendASCII(buf);
     } else if (eCSSUnit_Degree == u) {
       PR_snprintf(buf, sizeof(buf), "%gdeg", (double)aVal.GetFloatValue());
       aOut.AppendASCII(buf);
@@ -2749,6 +2752,101 @@ nsComputedDOMStyle::GetObjectFit(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
   }
   val->SetString(out);
   return CallQueryInterface(val, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetObjectPosition(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleDisplay* displayData = nsnull;
+  GetStyleData(eStyleStruct_Display, (const nsStyleStruct*&)displayData, aFrame);
+  nsAutoString out;
+  if (displayData && eCSSUnit_Null != displayData->mObjectPosition.GetUnit() &&
+      !(eCSSUnit_Enumerated == displayData->mObjectPosition.GetUnit() &&
+        eCSSKeyword__moz_initial == displayData->mObjectPosition.GetIntValue())) {
+    RZAppendCSSValueString(displayData->mObjectPosition,
+                           eCSSProperty_object_position, out);
+  }
+  if (out.IsEmpty()) {
+    out.AssignLiteral("50% 50%");
+  }
+  val->SetString(out);
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetGridTemplateTrackList(nsIFrame *aFrame, PRBool aColumns,
+                                             nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStylePosition* positionData = nsnull;
+  GetStyleData(eStyleStruct_Position, (const nsStyleStruct*&)positionData, aFrame);
+  nsAutoString out;
+  if (positionData) {
+    const nsCSSValue& tracks = aColumns
+      ? positionData->FlexGrid()->mGridTemplateColumns
+      : positionData->FlexGrid()->mGridTemplateRows;
+    nsCSSProperty prop = aColumns
+      ? eCSSProperty_grid_template_columns
+      : eCSSProperty_grid_template_rows;
+    nsCSSUnit u = tracks.GetUnit();
+    if (eCSSUnit_Array == u) {
+      nsCSSValue::Array* arr = tracks.GetArrayValue();
+      if (arr) {
+        PRUint32 i;
+        PRUint32 count = arr->Count();
+        for (i = 0; i < count; i++) {
+          const nsCSSValue& item = arr->Item((PRUint16)i);
+          if (eCSSUnit_String == item.GetUnit()) {
+            nsAutoString s;
+            item.GetStringValue(s);
+            if (s.EqualsLiteral("rz-minmax") && i + 2 < count) {
+              if (!out.IsEmpty()) out.Append(PRUnichar(' '));
+              out.AppendLiteral("minmax(");
+              RZAppendCSSValueString(arr->Item((PRUint16)(i + 1)), prop, out);
+              out.AppendLiteral(", ");
+              RZAppendCSSValueString(arr->Item((PRUint16)(i + 2)), prop, out);
+              out.Append(PRUnichar(')'));
+              i += 2;
+              continue;
+            }
+            if (StringBeginsWith(s, NS_LITERAL_STRING("rz-line:"))) {
+              if (!out.IsEmpty()) out.Append(PRUnichar(' '));
+              out.Append(PRUnichar('['));
+              out.Append(Substring(s, 8, s.Length() - 8));
+              out.Append(PRUnichar(']'));
+              continue;
+            }
+          }
+          if (!out.IsEmpty()) out.Append(PRUnichar(' '));
+          RZAppendCSSValueString(item, prop, out);
+        }
+      }
+    } else if (eCSSUnit_Null != u &&
+               !(eCSSUnit_Enumerated == u &&
+                 eCSSKeyword__moz_initial == tracks.GetIntValue())) {
+      RZAppendCSSValueString(tracks, prop, out);
+    }
+  }
+  if (out.IsEmpty()) {
+    out.AssignLiteral("none");
+  }
+  val->SetString(out);
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetGridTemplateColumns(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  return GetGridTemplateTrackList(aFrame, PR_TRUE, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetGridTemplateRows(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  return GetGridTemplateTrackList(aFrame, PR_FALSE, aValue);
 }
 
 nsresult
@@ -4586,7 +4684,10 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(border_image_width,            BorderImageWidth),
     COMPUTED_STYLE_MAP_ENTRY(border_image_outset,           BorderImageOutset),
     COMPUTED_STYLE_MAP_ENTRY(border_image_repeat,           BorderImageRepeat),
-    COMPUTED_STYLE_MAP_ENTRY(color_scheme,                  ColorScheme)
+    COMPUTED_STYLE_MAP_ENTRY(color_scheme,                  ColorScheme),
+    COMPUTED_STYLE_MAP_ENTRY(object_position,               ObjectPosition),
+    COMPUTED_STYLE_MAP_ENTRY(grid_template_columns,         GridTemplateColumns),
+    COMPUTED_STYLE_MAP_ENTRY(grid_template_rows,            GridTemplateRows)
   };
 
   *aLength = NS_ARRAY_LENGTH(map);

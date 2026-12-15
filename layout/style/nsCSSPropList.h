@@ -265,11 +265,8 @@ CSS_PROP_DISPLAY(transform-origin, transform_origin, TransformOrigin, Display, m
 /* RetroZilla (card 036) */
 CSS_PROP_DISPLAY(object-fit, object_fit, ObjectFit, Display, mObjectFit, eCSSType_Value, nsnull)
 /* RetroZilla: object-position (aligns object-fit images inside the content
-   box).  Stored as an nsCSSValue array of 1-2 position components.
-   Excluded from the CSS2 tearoff like the other internal props. */
-#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+   box).  Stored as an nsCSSValue array of 1-2 position components. */
 CSS_PROP_DISPLAY(object-position, object_position, ObjectPosition, Display, mObjectPosition, eCSSType_Value, nsnull)
-#endif /* !defined(CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_SHORTHAND(-moz-border-radius, _moz_border_radius, MozBorderRadius)
 CSS_PROP_BORDER(-moz-border-radius-topleft, _moz_border_radius_topLeft, MozBorderRadiusTopleft, Margin, mBorderRadius.mTop, eCSSType_Value, nsnull)
 CSS_PROP_BORDER(-moz-border-radius-topright, _moz_border_radius_topRight, MozBorderRadiusTopright, Margin, mBorderRadius.mRight, eCSSType_Value, nsnull)
@@ -714,7 +711,9 @@ CSS_PROP_BORDER(border-inline-start-color, border_inline_start_color, BorderInli
 CSS_PROP_BORDER(border-inline-end-width, border_inline_end_width, BorderInlineEndWidth, Margin, mBorderEndWidth, eCSSType_Value, kBorderWidthKTable)
 CSS_PROP_BORDER(border-inline-end-style, border_inline_end_style, BorderInlineEndStyle, Margin, mBorderEndStyle, eCSSType_Value, kBorderStyleKTable)
 CSS_PROP_BORDER(border-inline-end-color, border_inline_end_color, BorderInlineEndColor, Margin, mBorderEndColor, eCSSType_Value, kBorderColorKTable)
+#endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 CSS_PROP_DISPLAY(mix-blend-mode, mix_blend_mode, MixBlendMode, Display, mMixBlendMode, eCSSType_Value, kMixBlendModeKTable)
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
 CSS_PROP_BORDER(border-image-source, border_image_source, BorderImageSource, Margin, mBorderImageSource, eCSSType_Value, nsnull)
 CSS_PROP_BORDER(border-image-slice, border_image_slice, BorderImageSlice, Margin, mBorderImageSlice, eCSSType_Value, nsnull)
 CSS_PROP_BORDER(border-image-width, border_image_width, BorderImageWidth, Margin, mBorderImageWidth, eCSSType_Value, nsnull)
