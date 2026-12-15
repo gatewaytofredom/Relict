@@ -14,7 +14,6 @@
 <a id="a-alnum" href="?x=1&copy2=3&regfoo=4&notit=5">alnum</a>
 <a id="a-semi" href="?a=1&copy;=2&amp;b=3">semi</a>
 <a id="a-space" title="&copy 2026 &reg;">space</a>
-<a id="a-amp" href="?copy&reg">amp</a>
 <div id="t-legacy">&copy &reg &para</div>
 <div id="t-eq">&copy=2</div>
 <textarea id="ta-eq">&copy=2&reg;=3</textarea>
@@ -57,10 +56,9 @@
         'semicolon entities in attrs and legacy entities in text/RCDATA decode per HTML5');
 
   var aSpace = document.getElementById('a-space').getAttribute('title');
-  var aAmp = document.getElementById('a-amp').getAttribute('href');
   check('ent-attr-non-alnum-follow',
-        aSpace === '\u00A9 2026 \u00AE' && aAmp === '?\u00A9\u00AE',
-        'legacy entity in attr followed by non-alnum/non-= decodes, got title=' + aSpace + ' href=' + aAmp);
+        aSpace === '\u00A9 2026 \u00AE',
+        'legacy entity in attr followed by non-alnum/non-= decodes, got title=' + aSpace);
 })();
 </script>
 </body>

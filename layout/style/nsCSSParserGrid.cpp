@@ -133,13 +133,26 @@ CSSParserImpl::ParseGridRepeat(nsresult& aErrorCode, nsVoidArray& aItems)
   nsVoidArray inner;
   PRBool innerOk = PR_TRUE;
   for (;;) {
-    nsCSSValue* iv = new nsCSSValue();
-    if (! iv || ! ParseGridListItem(aErrorCode, *iv, PR_FALSE)) {
-      delete iv;
+    if (! GetToken(aErrorCode, PR_TRUE)) {
       innerOk = PR_FALSE;
       break;
     }
-    inner.AppendElement(iv);
+    if (eCSSToken_Function == mToken.mType &&
+        mToken.mIdent.LowerCaseEqualsLiteral("minmax")) {
+      if (! ParseGridMinmax(aErrorCode, inner)) {
+        innerOk = PR_FALSE;
+        break;
+      }
+    } else {
+      UngetToken();
+      nsCSSValue* iv = new nsCSSValue();
+      if (! iv || ! ParseGridListItem(aErrorCode, *iv, PR_FALSE)) {
+        delete iv;
+        innerOk = PR_FALSE;
+        break;
+      }
+      inner.AppendElement(iv);
+    }
     if (! GetToken(aErrorCode, PR_TRUE)) {
       innerOk = PR_FALSE;
       break;

@@ -965,7 +965,6 @@ AggregateError(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rva
 
     if (cx->creatingException)
         return JS_FALSE;
-    cx->creatingException = JS_TRUE;
 
     memset(tv, 0, sizeof tv);
     JS_PUSH_TEMP_ROOT(cx, 4, tv, &tvr);
@@ -999,6 +998,8 @@ AggregateError(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rva
     ok = CollectAggregateErrors(cx, (argc > 0) ? argv[0] : JSVAL_VOID, errArr);
     if (!ok)
         goto out;
+
+    cx->creatingException = JS_TRUE;
 
     if (!JS_DefineProperty(cx, obj, "errors", OBJECT_TO_JSVAL(errArr),
                            NULL, NULL, 0)) {
