@@ -79,18 +79,32 @@ nsBlobURLRegistry::GetInstance()
   return sInstance;
 }
 
+static void
+StripBlobFragment(const nsACString& aURL, nsCString& aOut)
+{
+  aOut = aURL;
+  const char* p = aOut.get();
+  const char* hash = strchr(p, '#');
+  if (hash) {
+    aOut.Truncate((PRUint32)(hash - p));
+  }
+}
+
 nsresult
 nsBlobURLRegistry::Register(const nsACString& aURL, const nsACString& aData,
                             const nsACString& aType)
 {
+  nsCAutoString cleanURL;
+  StripBlobFragment(aURL, cleanURL);
+
   /* Replace an existing entry for the same URL, if any. */
-  Unregister(aURL);
+  Unregister(cleanURL);
 
   nsBlobURLRegistryEntry* entry = new nsBlobURLRegistryEntry();
   if (!entry) {
     return NS_ERROR_OUT_OF_MEMORY;
   }
-  entry->mURL = aURL;
+  entry->mURL = cleanURL;
   entry->mData = aData;
   entry->mType = aType;
   if (!mEntries.AppendElement(entry)) {
@@ -103,17 +117,33 @@ nsBlobURLRegistry::Register(const nsACString& aURL, const nsACString& aData,
 nsresult
 nsBlobURLRegistry::Unregister(const nsACString& aURL)
 {
+  nsCAutoString cleanURL;
+  StripBlobFragment(aURL, cleanURL);
+  if (cleanURL.IsEmpty()) {
+    return NS_ERROR_FILE_NOT_FOUND;
+  }
+
+  nsCAutoString withScheme;
+  if (cleanURL.Length() < 5 ||
+      nsCRT::strncmp(cleanURL.get(), "blob:", 5) != 0) {
+    withScheme.AssignLiteral("blob:");
+    withScheme.Append(cleanURL);
+  }
+
+  PRBool removed = PR_FALSE;
   PRInt32 i;
-  for (i = 0; i < mEntries.Count(); i++) {
+  for (i = mEntries.Count() - 1; i >= 0; i--) {
     nsBlobURLRegistryEntry* entry =
       (nsBlobURLRegistryEntry*)mEntries.ElementAt(i);
-    if (entry && entry->mURL.Equals(aURL)) {
+    if (entry &&
+        (entry->mURL.Equals(cleanURL) ||
+         (!withScheme.IsEmpty() && entry->mURL.Equals(withScheme)))) {
       mEntries.RemoveElementAt(i);
       delete entry;
-      return NS_OK;
+      removed = PR_TRUE;
     }
   }
-  return NS_ERROR_FILE_NOT_FOUND;
+  return removed ? NS_OK : NS_ERROR_FILE_NOT_FOUND;
 }
 
 nsresult
@@ -123,11 +153,14 @@ nsBlobURLRegistry::Lookup(const nsACString& aURL, nsCString& aData,
   aData.Truncate();
   aType.Truncate();
 
+  nsCAutoString cleanURL;
+  StripBlobFragment(aURL, cleanURL);
+
   PRInt32 i;
   for (i = 0; i < mEntries.Count(); i++) {
     nsBlobURLRegistryEntry* entry =
       (nsBlobURLRegistryEntry*)mEntries.ElementAt(i);
-    if (entry && entry->mURL.Equals(aURL)) {
+    if (entry && entry->mURL.Equals(cleanURL)) {
       aData = entry->mData;
       aType = entry->mType;
       return NS_OK;
@@ -138,9 +171,7 @@ nsBlobURLRegistry::Lookup(const nsACString& aURL, nsCString& aData,
      with a different embedded origin still resolves to the same blob
      (the CORS check in nsXMLHttpRequest decides whether the response
      may be read). */
-  nsCAutoString urlCopy;
-  urlCopy = aURL;
-  const char* slash = strrchr(urlCopy.get(), '/');
+  const char* slash = strrchr(cleanURL.get(), '/');
   if (slash && slash[1]) {
     nsCAutoString uuid;
     uuid = slash + 1;

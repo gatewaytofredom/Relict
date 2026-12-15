@@ -41,6 +41,7 @@
 #include "nsBlobRegistry.h"
 #include "prprf.h"
 #include "jsapi.h"
+#include "jstypedarray.h"
 #include <stdlib.h>
 
 /* RetroZilla (card 202): native C++98 URL and URLSearchParams backed by
@@ -1425,16 +1426,39 @@ URL_CreateObjectURL(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
   }
   JSObject* blob = JSVAL_TO_OBJECT(aArgv[0]);
 
-  jsval dataVal = JSVAL_VOID, typeVal = JSVAL_VOID;
-  if (!JS_GetProperty(aCx, blob, "__data", &dataVal) ||
-      !JS_GetProperty(aCx, blob, "type", &typeVal)) {
+  jsval typeVal = JSVAL_VOID;
+  if (!JS_GetProperty(aCx, blob, "type", &typeVal)) {
     return JS_FALSE;
   }
-  nsCAutoString data, type;
-  if (!JSValToUTF8(aCx, dataVal, data)) {
-    return JS_FALSE;
-  }
+  nsCString data;
+  nsCAutoString type;
   JSValToUTF8(aCx, typeVal, type);
+
+  jsval bytesVal = JSVAL_VOID;
+  PRBool gotBytes = PR_FALSE;
+  if (JS_GetProperty(aCx, blob, "__bytes", &bytesVal) &&
+      JSVAL_IS_OBJECT(bytesVal) && !JSVAL_IS_NULL(bytesVal)) {
+    JSObject* bytesObj = JSVAL_TO_OBJECT(bytesVal);
+    if (JS_IsTypedArrayObject(aCx, bytesObj)) {
+      jsuint byteOffset = 0, byteLength = 0;
+      PRUint8* raw = JS_GetViewData(aCx, bytesObj, &byteOffset, &byteLength);
+      if (raw && byteLength > 0) {
+        data.Assign(NS_REINTERPRET_CAST(const char*, raw), byteLength);
+      } else {
+        data.Truncate();
+      }
+      gotBytes = PR_TRUE;
+    }
+  }
+  if (!gotBytes) {
+    jsval dataVal = JSVAL_VOID;
+    nsCAutoString dataAuto;
+    if (!JS_GetProperty(aCx, blob, "__data", &dataVal) ||
+        !JSValToUTF8(aCx, dataVal, dataAuto)) {
+      return JS_FALSE;
+    }
+    data = dataAuto;
+  }
 
   nsCAutoString origin;
   if (NS_FAILED(RZGetWindowOrigin(aCx, origin))) {
@@ -1483,14 +1507,16 @@ URL_RevokeObjectURL(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
                     jsval* aRval)
 {
   *aRval = JSVAL_VOID;
-  if (aArgc < 1) {
+  if (aArgc < 1 || JSVAL_IS_VOID(aArgv[0]) || JSVAL_IS_NULL(aArgv[0])) {
     return JS_TRUE;
   }
   nsCAutoString url;
   if (!JSValToUTF8(aCx, aArgv[0], url)) {
     return JS_FALSE;
   }
-  nsBlobURLRegistry::GetInstance()->Unregister(url);
+  if (!url.IsEmpty()) {
+    nsBlobURLRegistry::GetInstance()->Unregister(url);
+  }
   return JS_TRUE;
 }
 

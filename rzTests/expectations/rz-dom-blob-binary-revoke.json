@@ -1,0 +1,9 @@
+{
+  "file": "rz-dom-blob-binary-revoke.htm",
+  "min_pass": 3,
+  "assertions": [
+    "blob-typedarray-part",
+    "blob-filereader-ab",
+    "blob-revoke-invalidates"
+  ]
+}

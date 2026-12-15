@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla Blob Binary Parts, FileReader ArrayBuffer, and Revoke Test</title>
+  <style type="text/css">
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Blob Binary Parts, FileReader ArrayBuffer, and Revoke Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    var results = document.getElementById('results');
+
+    function report(ok, id, msg) {
+      var line = document.createElement('div');
+      line.className = ok ? 'result-pass' : 'result-fail';
+      line.appendChild(document.createTextNode((ok ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + msg));
+      results.appendChild(line);
+      if (!ok) failures++;
+    }
+
+    function done() {
+      var summary = document.createElement('div');
+      summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+      results.appendChild(summary);
+    }
+
+    function readWith(method, b) {
+      return new Promise(function (resolve, reject) {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(fr.result); };
+        fr.onerror = function () { reject(fr.error || new Error('FileReader error')); };
+        fr[method](b);
+      });
+    }
+
+    var blob = new Blob(['hello ', new Uint8Array([119, 111, 114, 108, 100])], { type: 'text/plain' });
+    var sliced = blob.slice(6, 11, 'text/plain');
+    var binBlob = new Blob([new Uint8Array([255, 0, 128]).buffer, new DataView(new Uint8Array([1, 2]).buffer)]);
+
+    Promise.all([
+      blob.text(),
+      sliced.arrayBuffer(),
+      binBlob.arrayBuffer()
+    ]).then(function (vals) {
+      var txt = vals[0];
+      var ab = vals[1];
+      var binAb = vals[2];
+      var u8 = new Uint8Array(ab);
+      var binU8 = new Uint8Array(binAb);
+      var ok = (blob.size === 11) &&
+               (blob.type === 'text/plain') &&
+               (sliced.size === 5) &&
+               (txt === 'hello world') &&
+               (Array.prototype.join.call(u8, ',') === '119,111,114,108,100') &&
+               (binBlob.size === 5) &&
+               (Array.prototype.join.call(binU8, ',') === '255,0,128,1,2');
+      report(ok, 'blob-typedarray-part',
+             'size=' + blob.size + ' text=' + txt + ' slice=' + Array.prototype.join.call(u8, ',') +
+             ' bin=' + Array.prototype.join.call(binU8, ','));
+    }, function (e) {
+      report(false, 'blob-typedarray-part', 'error: ' + e);
+    }).then(function () {
+      return Promise.all([
+        readWith('readAsArrayBuffer', sliced),
+        readWith('readAsDataURL', sliced),
+        readWith('readAsDataURL', binBlob)
+      ]);
+    }).then(function (vals) {
+      var ab = vals[0];
+      var du = vals[1];
+      var binDu = vals[2];
+      var u8 = new Uint8Array(ab);
+      var ok = (ab instanceof ArrayBuffer) &&
+               (Array.prototype.join.call(u8, ',') === '119,111,114,108,100') &&
+               (du === 'data:text/plain;base64,d29ybGQ=') &&
+               (binDu === 'data:;base64,/wCAAQI=');
+      report(ok, 'blob-filereader-ab',
+             'ab=' + Array.prototype.join.call(u8, ',') + ' du=' + du + ' binDu=' + binDu);
+    }, function (e) {
+      report(false, 'blob-filereader-ab', 'error: ' + e);
+    }).then(function () {
+      var u = URL.createObjectURL(blob);
+      var uBin = URL.createObjectURL(binBlob);
+      return fetch(u).then(function (r) { return r.text(); }).then(function (t) {
+        return fetch(uBin).then(function (r2) { return r2.arrayBuffer(); }).then(function (ab2) {
+          var gotBin = Array.prototype.join.call(new Uint8Array(ab2), ',');
+          URL.revokeObjectURL(u);
+          URL.revokeObjectURL(uBin + '#frag');
+          return Promise.all([
+            fetch(u).then(function () { return 'resolved'; }, function () { return 'rejected'; }),
+            fetch(uBin).then(function () { return 'resolved'; }, function () { return 'rejected'; })
+          ]).then(function (res) {
+            var ok = (t === 'hello world') &&
+                     (gotBin === '255,0,128,1,2') &&
+                     (res[0] === 'rejected') &&
+                     (res[1] === 'rejected');
+            report(ok, 'blob-revoke-invalidates',
+                   'fetch=' + t + ' bin=' + gotBin + ' afterRevoke=' + res[0] + ',' + res[1]);
+          });
+        });
+      });
+    }, function (e) {
+      report(false, 'blob-revoke-invalidates', 'error: ' + e);
+    }).then(done, function (e) {
+      report(false, 'blob-revoke-invalidates', 'unexpected error: ' + e);
+      done();
+    });
+  </script>
+</body>
+</html>
