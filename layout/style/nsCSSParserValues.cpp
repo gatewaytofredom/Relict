@@ -2454,6 +2454,11 @@ CSSParserImpl::ParseMathFunction(nsresult& aErrorCode, nsCSSValue& aValue,
         return PR_FALSE;
       if (! ExpectSymbol(aErrorCode, ')', PR_TRUE))
         return PR_FALSE;
+      if ((argB.IsLengthUnit() || argB.GetUnit() == eCSSUnit_Number ||
+           argB.GetUnit() == eCSSUnit_Percent) &&
+          argB.GetFloatValue() == 0.0f) {
+        return PR_FALSE;
+      }
     } else if (eCSSToken_Symbol != mToken.mType || ')' != mToken.mSymbol) {
       return PR_FALSE;
     }
