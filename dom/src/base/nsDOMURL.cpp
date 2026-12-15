@@ -47,6 +47,28 @@
    Necko nsIStandardURL (@mozilla.org/network/standard-url;1).
    Strict VC6-safe C++98. */
 
+static JSBool
+ThrowTypeError(JSContext* aCx, const char* aMsg)
+{
+  JSObject* global = JS_GetGlobalObject(aCx);
+  jsval ctorVal = JSVAL_VOID;
+  if (global &&
+      JS_GetProperty(aCx, global, "TypeError", &ctorVal) &&
+      JSVAL_IS_OBJECT(ctorVal) && !JSVAL_IS_NULL(ctorVal)) {
+    JSString* msgStr = JS_NewStringCopyZ(aCx, aMsg);
+    if (msgStr) {
+      jsval msgVal = STRING_TO_JSVAL(msgStr);
+      jsval errVal = JSVAL_VOID;
+      if (JS_CallFunctionValue(aCx, nsnull, ctorVal, 1, &msgVal, &errVal)) {
+        JS_SetPendingException(aCx, errVal);
+        return JS_FALSE;
+      }
+    }
+  }
+  JS_ReportError(aCx, "TypeError: %s", aMsg);
+  return JS_FALSE;
+}
+
 static PRBool
 JSValToUTF8(JSContext* aCx, jsval aVal, nsCAutoString& aOut)
 {
@@ -279,8 +301,7 @@ static JSBool
 USP_Ctor(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRval)
 {
   if (!JS_IsConstructing(aCx)) {
-    JS_ReportError(aCx, "TypeError: URLSearchParams constructor requires new");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "URLSearchParams constructor requires new");
   }
   RZURLSearchParamsData* data = new RZURLSearchParamsData();
   if (!data) {
@@ -386,7 +407,7 @@ GetUSPData(JSContext* aCx, JSObject* aObj)
   RZURLSearchParamsData* data =
     (RZURLSearchParamsData*)JS_GetInstancePrivate(aCx, aObj, &sUSPClass, nsnull);
   if (!data) {
-    JS_ReportError(aCx, "TypeError: illegal invocation on URLSearchParams");
+    ThrowTypeError(aCx, "illegal invocation on URLSearchParams");
   }
   return data;
 }
@@ -447,14 +468,18 @@ USP_Has(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRval)
 {
   RZURLSearchParamsData* data = GetUSPData(aCx, aObj);
   if (!data) return JS_FALSE;
-  nsCAutoString name;
+  nsCAutoString name, value;
   if (!JSValToUTF8(aCx, aArgc > 0 ? aArgv[0] : JSVAL_VOID, name)) {
+    return JS_FALSE;
+  }
+  PRBool hasValue = (aArgc >= 2 && !JSVAL_IS_VOID(aArgv[1]));
+  if (hasValue && !JSValToUTF8(aCx, aArgv[1], value)) {
     return JS_FALSE;
   }
   PRInt32 i;
   for (i = 0; i < data->pairs.Count(); i++) {
     RZSearchParamPair* p = (RZSearchParamPair*)data->pairs.ElementAt(i);
-    if (p->name.Equals(name)) {
+    if (p->name.Equals(name) && (!hasValue || p->value.Equals(value))) {
       *aRval = JSVAL_TRUE;
       return JS_TRUE;
     }
@@ -517,14 +542,18 @@ USP_Delete(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRv
 {
   RZURLSearchParamsData* data = GetUSPData(aCx, aObj);
   if (!data) return JS_FALSE;
-  nsCAutoString name;
+  nsCAutoString name, value;
   if (!JSValToUTF8(aCx, aArgc > 0 ? aArgv[0] : JSVAL_VOID, name)) {
+    return JS_FALSE;
+  }
+  PRBool hasValue = (aArgc >= 2 && !JSVAL_IS_VOID(aArgv[1]));
+  if (hasValue && !JSValToUTF8(aCx, aArgv[1], value)) {
     return JS_FALSE;
   }
   PRInt32 i;
   for (i = data->pairs.Count() - 1; i >= 0; i--) {
     RZSearchParamPair* p = (RZSearchParamPair*)data->pairs.ElementAt(i);
-    if (p->name.Equals(name)) {
+    if (p->name.Equals(name) && (!hasValue || p->value.Equals(value))) {
       data->pairs.RemoveElementAt(i);
       delete p;
     }
@@ -578,8 +607,7 @@ USP_ForEach(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aR
   RZURLSearchParamsData* data = GetUSPData(aCx, aObj);
   if (!data) return JS_FALSE;
   if (aArgc < 1 || !JS_ObjectIsFunction(aCx, JSVAL_IS_OBJECT(aArgv[0]) ? JSVAL_TO_OBJECT(aArgv[0]) : nsnull)) {
-    JS_ReportError(aCx, "TypeError: URLSearchParams.forEach callback must be a function");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "URLSearchParams.forEach callback must be a function");
   }
   JSObject* thisObj = (aArgc > 1 && JSVAL_IS_OBJECT(aArgv[1]) && !JSVAL_IS_NULL(aArgv[1]))
                     ? JSVAL_TO_OBJECT(aArgv[1]) : JS_GetGlobalObject(aCx);
@@ -723,6 +751,19 @@ USP_Values(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRv
   return USP_MakeIter(aCx, aObj, 2, aRval);
 }
 
+static JSBool
+USP_GetSize(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
+{
+  RZURLSearchParamsData* data = GetUSPData(aCx, aObj);
+  if (!data) return JS_FALSE;
+  return JS_NewNumberValue(aCx, (jsdouble)data->pairs.Count(), aVp);
+}
+
+static JSPropertySpec sUSPProps[] = {
+  { "size", 0, JSPROP_ENUMERATE | JSPROP_SHARED | JSPROP_READONLY, USP_GetSize, nsnull },
+  { nsnull, 0, 0, nsnull, nsnull }
+};
+
 static JSFunctionSpec sUSPFuncs[] = {
   { "get",        USP_Get,      1, 0, 0 },
   { "getAll",     USP_GetAll,   1, 0, 0 },
@@ -744,25 +785,49 @@ static JSFunctionSpec sUSPFuncs[] = {
  * URL (backed by Necko nsIStandardURL)                                  *
  * ===================================================================== */
 
+static PRInt32
+DefaultPortForScheme(const nsACString& aScheme)
+{
+  if (aScheme.EqualsLiteral("http") || aScheme.EqualsLiteral("ws")) {
+    return 80;
+  }
+  if (aScheme.EqualsLiteral("https") || aScheme.EqualsLiteral("wss")) {
+    return 443;
+  }
+  if (aScheme.EqualsLiteral("ftp")) {
+    return 21;
+  }
+  return -1;
+}
+
 static nsresult
 ParseNeckoURL(const nsACString& aSpec, nsIURI* aBase, nsIURI** aOut)
 {
   *aOut = nsnull;
   nsresult rv;
-  nsCOMPtr<nsIStandardURL> stdURL =
-    do_CreateInstance("@mozilla.org/network/standard-url;1", &rv);
-  if (NS_SUCCEEDED(rv) && stdURL) {
-    rv = stdURL->Init(nsIStandardURL::URLTYPE_STANDARD, -1,
-                      aSpec, "UTF-8", aBase);
-    if (NS_SUCCEEDED(rv)) {
-      return CallQueryInterface(stdURL, aOut);
-    }
-  }
-  /* Fallback via IOService for non-authority schemes (e.g. data:, about:). */
   nsCOMPtr<nsIIOService> ios = do_GetService("@mozilla.org/network/io-service;1");
   if (ios) {
     rv = ios->NewURI(aSpec, "UTF-8", aBase, aOut);
-    if (NS_SUCCEEDED(rv)) {
+    if (NS_SUCCEEDED(rv) && *aOut) {
+      nsCOMPtr<nsIURL> asURL = do_QueryInterface(*aOut);
+      if (asURL) {
+        return NS_OK;
+      }
+      nsCAutoString scheme;
+      (*aOut)->GetScheme(scheme);
+      PRInt32 defPort = DefaultPortForScheme(scheme);
+      if (defPort > 0 || nsCAutoString(aSpec).Find("://") >= 0) {
+        nsCOMPtr<nsIStandardURL> stdURL =
+          do_CreateInstance("@mozilla.org/network/standard-url;1", &rv);
+        if (NS_SUCCEEDED(rv) && stdURL) {
+          rv = stdURL->Init(nsIStandardURL::URLTYPE_STANDARD, defPort,
+                            aSpec, "UTF-8", aBase);
+          if (NS_SUCCEEDED(rv)) {
+            NS_RELEASE(*aOut);
+            return CallQueryInterface(stdURL, aOut);
+          }
+        }
+      }
       return NS_OK;
     }
   }
@@ -782,12 +847,10 @@ static JSBool
 URL_Ctor(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRval)
 {
   if (!JS_IsConstructing(aCx)) {
-    JS_ReportError(aCx, "TypeError: URL constructor requires new");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "URL constructor requires new");
   }
   if (aArgc < 1) {
-    JS_ReportError(aCx, "TypeError: URL requires at least 1 argument");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "URL requires at least 1 argument");
   }
   nsCAutoString urlStr;
   if (!JSValToUTF8(aCx, aArgv[0], urlStr)) {
@@ -800,15 +863,13 @@ URL_Ctor(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRval
       return JS_FALSE;
     }
     if (NS_FAILED(ParseNeckoURL(baseStr, nsnull, getter_AddRefs(baseURI)))) {
-      JS_ReportError(aCx, "TypeError: Invalid base URL");
-      return JS_FALSE;
+      return ThrowTypeError(aCx, "Invalid base URL");
     }
   }
 
   nsCOMPtr<nsIURI> uri;
   if (NS_FAILED(ParseNeckoURL(urlStr, baseURI, getter_AddRefs(uri))) || !uri) {
-    JS_ReportError(aCx, "TypeError: Invalid URL");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "Invalid URL");
   }
 
   RZURLData* data = new RZURLData();
@@ -829,7 +890,7 @@ GetURLData(JSContext* aCx, JSObject* aObj)
   RZURLData* data =
     (RZURLData*)JS_GetInstancePrivate(aCx, aObj, &sURLClass, nsnull);
   if (!data || !data->uri) {
-    JS_ReportError(aCx, "TypeError: illegal invocation on URL");
+    ThrowTypeError(aCx, "illegal invocation on URL");
     return nsnull;
   }
   return data;
@@ -878,8 +939,7 @@ URL_SetHref(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
   if (!JSValToUTF8(aCx, *aVp, spec)) return JS_FALSE;
   nsCOMPtr<nsIURI> newURI;
   if (NS_FAILED(ParseNeckoURL(spec, nsnull, getter_AddRefs(newURI))) || !newURI) {
-    JS_ReportError(aCx, "TypeError: Invalid URL");
-    return JS_FALSE;
+    return ThrowTypeError(aCx, "Invalid URL");
   }
   data->uri = newURI;
   SyncSearchParamsFromURL(aCx, aObj, data->uri);
@@ -931,6 +991,58 @@ URL_SetProtocol(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
     scheme.Truncate(colon);
   }
   data->uri->SetScheme(scheme);
+  return JS_TRUE;
+}
+
+static JSBool
+URL_GetUsername(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
+{
+  RZURLData* data = GetURLData(aCx, aObj);
+  if (!data) return JS_FALSE;
+  nsCAutoString username;
+  if (NS_FAILED(data->uri->GetUsername(username))) {
+    username.Truncate();
+  }
+  JSString* s = UTF8ToJSString(aCx, username);
+  if (!s) return JS_FALSE;
+  *aVp = STRING_TO_JSVAL(s);
+  return JS_TRUE;
+}
+
+static JSBool
+URL_SetUsername(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
+{
+  RZURLData* data = GetURLData(aCx, aObj);
+  if (!data) return JS_FALSE;
+  nsCAutoString username;
+  if (!JSValToUTF8(aCx, *aVp, username)) return JS_FALSE;
+  data->uri->SetUsername(username);
+  return JS_TRUE;
+}
+
+static JSBool
+URL_GetPassword(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
+{
+  RZURLData* data = GetURLData(aCx, aObj);
+  if (!data) return JS_FALSE;
+  nsCAutoString password;
+  if (NS_FAILED(data->uri->GetPassword(password))) {
+    password.Truncate();
+  }
+  JSString* s = UTF8ToJSString(aCx, password);
+  if (!s) return JS_FALSE;
+  *aVp = STRING_TO_JSVAL(s);
+  return JS_TRUE;
+}
+
+static JSBool
+URL_SetPassword(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
+{
+  RZURLData* data = GetURLData(aCx, aObj);
+  if (!data) return JS_FALSE;
+  nsCAutoString password;
+  if (!JSValToUTF8(aCx, *aVp, password)) return JS_FALSE;
+  data->uri->SetPassword(password);
   return JS_TRUE;
 }
 
@@ -1205,6 +1317,8 @@ static JSPropertySpec sURLProps[] = {
   { "href",         0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetHref,         URL_SetHref },
   { "origin",       0, JSPROP_ENUMERATE | JSPROP_SHARED | JSPROP_READONLY, URL_GetOrigin, nsnull },
   { "protocol",     0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetProtocol,     URL_SetProtocol },
+  { "username",     0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetUsername,     URL_SetUsername },
+  { "password",     0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetPassword,     URL_SetPassword },
   { "host",         0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetHost,         URL_SetHost },
   { "hostname",     0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetHostname,     URL_SetHostname },
   { "port",         0, JSPROP_ENUMERATE | JSPROP_SHARED, URL_GetPort,         URL_SetPort },
@@ -1411,7 +1525,7 @@ nsDOMURL::InstallBuiltins(nsGlobalWindow* aWin, JSObject* aGlobal)
   }
 
   JSObject* uspProto = JS_InitClass(cx, aGlobal, nsnull, &sUSPClass,
-                                    USP_Ctor, 1, nsnull, sUSPFuncs,
+                                    USP_Ctor, 1, sUSPProps, sUSPFuncs,
                                     nsnull, nsnull);
   if (!uspProto) {
     return PR_FALSE;

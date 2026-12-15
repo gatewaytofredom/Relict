@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla URL &amp; URLSearchParams Spec Fixes Test</title>
+  <script type="text/javascript">
+  function logResult(ok, id, msg) {
+    var el = document.getElementById("out");
+    var line = document.createElement("div");
+    var prefix = ok ? "PASS" : "FAIL";
+    var tag = id ? " [" + id + "]" : "";
+    line.appendChild(document.createTextNode(prefix + tag + ": " + msg));
+    if (!ok) {
+      line.style.color = "red";
+    }
+    el.appendChild(line);
+  }
+
+  function runTests() {
+    var u1 = new URL("http://u:p@example.com:80/a%20b?c=d");
+    var authPortOk = (u1.username === "u" &&
+                      u1.password === "p" &&
+                      u1.port === "" &&
+                      u1.host === "example.com" &&
+                      u1.origin === "http://example.com");
+
+    var u2 = new URL("http://user:p%40ss@example.com:80/x");
+    logResult(u2.username === "user", "", "username is user (got " + u2.username + ")");
+    logResult(u2.password === "p%40ss", "", "password is p%40ss (got " + u2.password + ")");
+    logResult(u2.port === "", "", "http:80 normalized to empty port (got " + u2.port + ")");
+
+    u2.username = "alice";
+    u2.password = "secret";
+    logResult(u2.username === "alice" && u2.password === "secret", "",
+              "username/password setters update properties");
+
+    var u3 = new URL("https://example.com:443/x");
+    logResult(u3.port === "", "", "https:443 normalized to empty port (got " + u3.port + ")");
+
+    var u4 = new URL("https://example.com:8443/x");
+    logResult(u4.port === "8443", "", "non-default port 8443 preserved (got " + u4.port + ")");
+
+    var threwCtor = false;
+    try {
+      new URL("not a valid url");
+    } catch (e) {
+      threwCtor = (e instanceof TypeError);
+    }
+    logResult(threwCtor, "", "invalid URL in constructor throws TypeError");
+
+    var threwHref = false;
+    try {
+      u4.href = ":::bad";
+    } catch (e2) {
+      threwHref = (e2 instanceof TypeError);
+    }
+    logResult(threwHref, "", "invalid URL in href setter throws TypeError");
+
+    logResult(authPortOk && threwCtor && threwHref, "url-auth-port-typeerror",
+              "URL auth, default port normalization, and TypeError on invalid URL");
+
+    var p = new URLSearchParams("?b=2&a=1&b=3&sp=hello+world");
+    var sizeInitOk = (p.size === 4);
+    logResult(sizeInitOk, "", "URLSearchParams.size === 4 (got " + p.size + ")");
+
+    p.delete("b", "2");
+    var delValOk = (p.getAll("b").join(",") === "3" && p.size === 3);
+    logResult(delValOk, "", "delete(k, v) removes only matching pair (got " + p.getAll("b").join(",") + ", size=" + p.size + ")");
+
+    var hasValOk = (p.has("b", "3") && !p.has("b", "2") && p.has("b") && p.has("b", undefined));
+    logResult(hasValOk, "", "has(k, v) checks value when provided");
+
+    var uSync = new URL("https://example.com/?k=1&k=2&m=3");
+    uSync.searchParams.delete("k", "1");
+    var syncOk = (uSync.search === "?k=2&m=3" && uSync.searchParams.size === 2);
+    logResult(syncOk, "", "URL.searchParams.delete(k, v) syncs url.search (got " + uSync.search + ")");
+
+    logResult(sizeInitOk && delValOk && hasValOk && syncOk, "searchparams-size-2arg",
+              "URLSearchParams.size and 2-argument has/delete");
+  }
+  </script>
+</head>
+<body onload="runTests()">
+  <h1>URL &amp; URLSearchParams Spec Fixes Test</h1>
+  <div id="out"></div>
+</body>
+</html>
