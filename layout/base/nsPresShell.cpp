@@ -599,7 +599,13 @@ StackArena::Pop()
 #endif
 #endif
 #ifdef MOZ_ASAN_POISON_ARENA
+#ifdef __GNUC__
+#pragma GCC visibility push(default)
+#endif
 #include <sanitizer/asan_interface.h>
+#ifdef __GNUC__
+#pragma GCC visibility pop
+#endif
 #endif
 #endif
 
