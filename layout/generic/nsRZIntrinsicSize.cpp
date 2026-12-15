@@ -302,6 +302,8 @@ RZ_ApplyAspectRatio(nscoord  aRatioNum,
  * Cache store / remove / invalidate
  * ------------------------------------------------------------------------- */
 
+static const PRUint32 kMaxIntrinsicCacheEntries = 8192;
+
 void
 RZ_StoreIntrinsicISizes(nsPresContext*          aPresContext,
                         nsIFrame*               aFrame,
@@ -312,6 +314,10 @@ RZ_StoreIntrinsicISizes(nsPresContext*          aPresContext,
   }
   PLDHashTable* table = RZEnsureIntrinsicTable(aPresContext);
   if (!table) {
+    return;
+  }
+  if (!(aFrame->GetStateBits() & NS_FRAME_HAS_INTRINSIC_CACHE) &&
+      table->entryCount >= kMaxIntrinsicCacheEntries) {
     return;
   }
   RZIntrinsicEntry* entry = NS_STATIC_CAST(RZIntrinsicEntry*,
@@ -530,6 +536,282 @@ RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
   return out;
 }
 
+static PRBool
+RZResolveGridIntrinsicLength(nsPresContext* aPresContext,
+                             const nsCSSValue& aValue,
+                             nscoord& aOut)
+{
+  nsCSSUnit unit = aValue.GetUnit();
+  if (eCSSUnit_Pixel == unit) {
+    aOut = NSFloatPixelsToTwips(aValue.GetFloatValue(),
+                                aPresContext->ScaledPixelsToTwips());
+    return PR_TRUE;
+  }
+  if (eCSSUnit_Number == unit && aValue.GetFloatValue() == 0.0f) {
+    aOut = 0;
+    return PR_TRUE;
+  }
+  if (aValue.IsFixedLengthUnit()) {
+    aOut = aValue.GetLengthTwips();
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
+static RZIntrinsicSizes
+RZProbeFrameIntrinsicISizes(nsPresContext*           aPresContext,
+                            nsIFrame*                aFrame,
+                            const nsHTMLReflowState& aParentReflowState);
+
+static RZIntrinsicSizes
+RZComputeGridIntrinsicISizes(nsPresContext*           aPresContext,
+                             nsIFrame*                aFrame,
+                             const nsHTMLReflowState& aParentReflowState,
+                             PRBool                   aForceRefresh)
+{
+  const nsStylePosition* pos = aFrame->GetStylePosition();
+  const nsRZFlexGridData* posFG = pos->FlexGrid();
+
+  if (posFG->mGridTemplateAreas.GetUnit() != eCSSUnit_Null) {
+    return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+  }
+
+  /* Bail out to full probe if any child has explicit grid placement or span. */
+  {
+    RZLogicalChildIterator checkIter(aFrame, PR_TRUE, nsPoint(0, 0));
+    nsIFrame* checkChild;
+    while ((checkChild = checkIter.Next()) != nsnull) {
+      const nsRZFlexGridData* cfg = checkChild->GetStylePosition()->FlexGrid();
+      if (cfg->mGridColumn.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridRow.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridColumnStart.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridColumnEnd.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridRowStart.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridRowEnd.GetUnit() != eCSSUnit_Null ||
+          cfg->mGridArea.GetUnit() != eCSSUnit_Null) {
+        return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+      }
+    }
+  }
+
+  /* Parse explicit column tracks if present; bail out on complex/repeat tracks. */
+  nsVoidArray trackAuto;
+  nsVoidArray trackFixed;
+  nsVoidArray trackBoundMin;
+  nsVoidArray trackBoundMax;
+  nsVoidArray trackIsFr;
+
+  PRBool hasExplicitCols = (posFG->mGridTemplateColumns.GetUnit() == eCSSUnit_Array);
+  if (hasExplicitCols) {
+    nsCSSValue::Array* arr = posFG->mGridTemplateColumns.GetArrayValue();
+    if (!arr || arr->Count() == 0) {
+      hasExplicitCols = PR_FALSE;
+    } else {
+      PRUint32 n = arr->Count();
+      PRUint32 i;
+      for (i = 0; i < n; ++i) {
+        const nsCSSValue& v = arr->Item((PRUint16)i);
+        if (eCSSUnit_String == v.GetUnit()) {
+          nsAutoString s;
+          v.GetStringValue(s);
+          if (s.Length() > 8 && Substring(s, 0, 8).EqualsLiteral("rz-line:")) {
+            continue;
+          }
+          if (s.EqualsLiteral("rz-minmax") && i + 2 < n) {
+            const nsCSSValue& minV = arr->Item((PRUint16)(i + 1));
+            const nsCSSValue& maxV = arr->Item((PRUint16)(i + 2));
+            nscoord minB = -1, maxB = -1;
+            PRBool isFr = PR_FALSE;
+            if (!RZResolveGridIntrinsicLength(aPresContext, minV, minB)) {
+              if (minV.GetUnit() == eCSSUnit_Proportional ||
+                  minV.GetUnit() == eCSSUnit_Enumerated ||
+                  minV.GetUnit() == eCSSUnit_Percent) {
+                minB = -1;
+              } else {
+                return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+              }
+            }
+            if (!RZResolveGridIntrinsicLength(aPresContext, maxV, maxB)) {
+              if (maxV.GetUnit() == eCSSUnit_Proportional) {
+                isFr = PR_TRUE;
+                maxB = -1;
+              } else if (maxV.GetUnit() == eCSSUnit_Enumerated ||
+                         maxV.GetUnit() == eCSSUnit_Percent) {
+                maxB = -1;
+              } else {
+                return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+              }
+            }
+            if (minB >= 0 && maxB >= 0 && minB > maxB) {
+              maxB = minB;
+            }
+            trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+            trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+            trackBoundMin.AppendElement(NS_INT32_TO_PTR(minB));
+            trackBoundMax.AppendElement(NS_INT32_TO_PTR(maxB));
+            trackIsFr.AppendElement(NS_INT32_TO_PTR(isFr ? 1 : 0));
+            i += 2;
+            continue;
+          }
+          return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+        }
+        nscoord fixedLen = 0;
+        if (RZResolveGridIntrinsicLength(aPresContext, v, fixedLen)) {
+          trackAuto.AppendElement(NS_INT32_TO_PTR(0));
+          trackFixed.AppendElement(NS_INT32_TO_PTR(fixedLen));
+          trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+          trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+          trackIsFr.AppendElement(NS_INT32_TO_PTR(0));
+        } else if (v.GetUnit() == eCSSUnit_Proportional) {
+          trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+          trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+          trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+          trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+          trackIsFr.AppendElement(NS_INT32_TO_PTR(1));
+        } else if (v.GetUnit() == eCSSUnit_Enumerated ||
+                   v.GetUnit() == eCSSUnit_Percent) {
+          trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+          trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+          trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+          trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+          trackIsFr.AppendElement(NS_INT32_TO_PTR(0));
+        } else {
+          return RZProbeFrameIntrinsicISizes(aPresContext, aFrame, aParentReflowState);
+        }
+      }
+    }
+  }
+
+  PRBool autoFlowCol =
+    (posFG->mGridAutoFlow == NS_STYLE_GRID_AUTO_FLOW_COLUMN ||
+     posFG->mGridAutoFlow == NS_STYLE_GRID_AUTO_FLOW_COLUMN_DENSE);
+  PRInt32 colCount = trackAuto.Count();
+  if (colCount == 0 && !autoFlowCol) {
+    colCount = 1;
+    trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+    trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+    trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+    trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+    trackIsFr.AppendElement(NS_INT32_TO_PTR(0));
+  }
+
+  const nsCSSValue& colGapVal =
+    (posFG->mColumnGap.GetUnit() != eCSSUnit_Null) ? posFG->mColumnGap : posFG->mGap;
+  nscoord colGap = RZFlexResolveGap(aPresContext, colGapVal, 0, PR_FALSE);
+  if (colGap < 0) colGap = 0;
+
+  nsHTMLReflowState containerRS(aPresContext, aParentReflowState, aFrame,
+                                nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
+  nscoord containerBP = containerRS.mComputedBorderPadding.LeftRight();
+
+  nsVoidArray colMinW;
+  nsVoidArray colPrefW;
+  PRInt32 k;
+  for (k = 0; k < colCount; ++k) {
+    nscoord fixed = NS_PTR_TO_INT32(trackFixed.ElementAt(k));
+    colMinW.AppendElement(NS_INT32_TO_PTR(fixed));
+    colPrefW.AppendElement(NS_INT32_TO_PTR(fixed));
+  }
+
+  PRInt32 childIdx = 0;
+  RZLogicalChildIterator iter(aFrame, PR_TRUE, nsPoint(0, 0));
+  nsIFrame* child;
+  while ((child = iter.Next()) != nsnull) {
+    RZIntrinsicSizes csz = RZ_GetIntrinsicISizes(aPresContext, child, containerRS, aForceRefresh);
+    PRInt32 c;
+    if (colCount == 0) {
+      c = childIdx;
+      trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+      trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+      trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+      trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+      trackIsFr.AppendElement(NS_INT32_TO_PTR(0));
+      colMinW.AppendElement(NS_INT32_TO_PTR(0));
+      colPrefW.AppendElement(NS_INT32_TO_PTR(0));
+    } else if (autoFlowCol && !hasExplicitCols) {
+      c = childIdx;
+      if (c >= colMinW.Count()) {
+        trackAuto.AppendElement(NS_INT32_TO_PTR(1));
+        trackFixed.AppendElement(NS_INT32_TO_PTR(0));
+        trackBoundMin.AppendElement(NS_INT32_TO_PTR(-1));
+        trackBoundMax.AppendElement(NS_INT32_TO_PTR(-1));
+        trackIsFr.AppendElement(NS_INT32_TO_PTR(0));
+        colMinW.AppendElement(NS_INT32_TO_PTR(0));
+        colPrefW.AppendElement(NS_INT32_TO_PTR(0));
+      }
+    } else {
+      c = childIdx % colCount;
+    }
+
+    if (NS_PTR_TO_INT32(trackAuto.ElementAt(c)) != 0) {
+      nscoord curMin = NS_PTR_TO_INT32(colMinW.ElementAt(c));
+      nscoord curPref = NS_PTR_TO_INT32(colPrefW.ElementAt(c));
+      if (csz.minISize > curMin) {
+        colMinW.ReplaceElementAt(NS_INT32_TO_PTR(csz.minISize), c);
+      }
+      if (csz.prefISize > curPref) {
+        colPrefW.ReplaceElementAt(NS_INT32_TO_PTR(csz.prefISize), c);
+      }
+    }
+    ++childIdx;
+  }
+
+  PRInt32 finalCols = colMinW.Count();
+  nscoord sumMin = 0;
+  nscoord sumPref = 0;
+  for (k = 0; k < finalCols; ++k) {
+    nscoord cMin = NS_PTR_TO_INT32(colMinW.ElementAt(k));
+    nscoord cPref = NS_PTR_TO_INT32(colPrefW.ElementAt(k));
+    if (NS_PTR_TO_INT32(trackAuto.ElementAt(k)) != 0) {
+      nscoord bMin = NS_PTR_TO_INT32(trackBoundMin.ElementAt(k));
+      nscoord bMax = NS_PTR_TO_INT32(trackBoundMax.ElementAt(k));
+      PRBool isFr = (NS_PTR_TO_INT32(trackIsFr.ElementAt(k)) != 0);
+      if (bMin >= 0) {
+        if (cMin < bMin) cMin = bMin;
+        if (cPref < bMin) cPref = bMin;
+      }
+      if (!isFr && bMax >= 0) {
+        if (cPref > bMax) cPref = bMax;
+        if (cMin > bMax) cMin = bMax;
+      }
+    }
+    if (cPref < cMin) cPref = cMin;
+    sumMin += cMin;
+    sumPref += cPref;
+  }
+
+  RZIntrinsicSizes out;
+  nscoord totalGaps = (finalCols > 1) ? (finalCols - 1) * colGap : 0;
+  out.minISize = sumMin + totalGaps + containerBP;
+  out.prefISize = sumPref + totalGaps + containerBP;
+  RZ_ExtractAspectRatio(aFrame, out.aspectRatioNum, out.aspectRatioDen);
+  out.generation = aPresContext->GetIntrinsicCacheGeneration();
+
+  if (pos->mWidth.GetUnit() == eStyleUnit_Coord) {
+    nscoord specW = RZResolveFixedCoord(pos->mWidth, containerBP, pos->mBoxSizing, out.prefISize);
+    out.prefISize = specW;
+    if (aFrame->GetStyleDisplay()->mOverflowX != NS_STYLE_OVERFLOW_VISIBLE) {
+      out.minISize = specW;
+    } else if (specW < out.minISize) {
+      out.minISize = specW;
+    }
+  }
+  if (pos->mMinWidth.GetUnit() == eStyleUnit_Coord) {
+    nscoord minW = RZResolveFixedCoord(pos->mMinWidth, containerBP, pos->mBoxSizing, 0);
+    if (minW > out.minISize) out.minISize = minW;
+    if (minW > out.prefISize) out.prefISize = minW;
+  }
+  if (pos->mMaxWidth.GetUnit() == eStyleUnit_Coord) {
+    nscoord maxW = RZResolveFixedCoord(pos->mMaxWidth, containerBP, pos->mBoxSizing, NS_MAXSIZE);
+    if (out.prefISize > maxW) out.prefISize = maxW;
+    if (out.minISize > maxW) out.minISize = maxW;
+  }
+  if (out.prefISize < out.minISize) {
+    out.prefISize = out.minISize;
+  }
+  return out;
+}
+
 static RZIntrinsicSizes
 RZProbeFrameIntrinsicISizes(nsPresContext*           aPresContext,
                             nsIFrame*                aFrame,
@@ -617,6 +899,9 @@ RZ_GetIntrinsicISizes(nsPresContext*           aPresContext,
   if (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
       disp->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX) {
     out = RZComputeFlexIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
+  } else if (disp->mDisplay == NS_STYLE_DISPLAY_GRID ||
+             disp->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID) {
+    out = RZComputeGridIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
   } else if (aFrame->GetType() == nsLayoutAtoms::imageFrame) {
     nsCOMPtr<nsIImageFrame> imgFrame(do_QueryInterface(aFrame));
     nsSize imgSize(0, 0);

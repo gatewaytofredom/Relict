@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Deep Alternating Flex and Grid Reflow Performance</title>
+<style>
+  body { margin: 0; font: 14px/18px sans-serif; }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function logAssert(id, cond, msg) {
+    out.push((cond ? "PASS [" : "FAIL [") + id + "]: " + msg);
+  }
+
+  function buildAndMeasure(depth, useColumnFlex) {
+    var host = document.getElementById("host");
+    host.innerHTML = "";
+    var cur = host;
+    for (var d = 0; d < depth; d++) {
+      var el = document.createElement("div");
+      if (d % 2 === 0) {
+        el.style.display = "flex";
+        if (useColumnFlex) {
+          el.style.flexDirection = "column";
+          el.style.alignItems = "flex-start";
+        }
+      } else {
+        el.style.display = "grid";
+      }
+      el.style.padding = "1px";
+      cur.appendChild(el);
+      cur = el;
+    }
+    cur.textContent = "leaf";
+    var t0 = Date.now();
+    var r = cur.getBoundingClientRect();
+    var dt = Date.now() - t0;
+    return { dt: dt, rect: r };
+  }
+
+  var resRow = buildAndMeasure(50, false);
+  logAssert("deep-nest-no-hang", resRow.dt < 250,
+            "50-level alternating flex/grid layout took " + resRow.dt + "ms (<250ms)");
+  logAssert("deep-nest-leaf-rect", resRow.rect.width > 0 && resRow.rect.height > 0,
+            "50-level leaf rect non-empty (" + resRow.rect.width + "x" + resRow.rect.height + ")");
+
+  var resCol = buildAndMeasure(50, true);
+  logAssert("deep-nest-col-no-hang", resCol.dt < 250,
+            "50-level alternating column-flex/grid layout took " + resCol.dt + "ms (<250ms)");
+  logAssert("deep-nest-col-leaf-rect", resCol.rect.width > 0 && resCol.rect.height > 0,
+            "50-level column-flex leaf rect non-empty (" + resCol.rect.width + "x" + resCol.rect.height + ")");
+
+  document.getElementById("host").innerHTML = "";
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

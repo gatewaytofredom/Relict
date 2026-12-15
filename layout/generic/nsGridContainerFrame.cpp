@@ -1606,6 +1606,16 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
 
   /* Pass 1c: measure items and auto tracks using cached intrinsic sizes. */
+  PRBool hasRowFr = PR_FALSE;
+  if (heightDefinite && rowFr) {
+    PRInt32 rk;
+    for (rk = 0; rk < rowCount; rk++) {
+      if (rowFr[rk] > 0.0f) {
+        hasRowFr = PR_TRUE;
+        break;
+      }
+    }
+  }
   PRInt32 itemIdx;
   for (itemIdx = 0; itemIdx < items.Count(); itemIdx++) {
     RZGridItem* it = NS_STATIC_CAST(RZGridItem*, items.ElementAt(itemIdx));
@@ -1645,6 +1655,28 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     }
     it->metrics = childMetrics;
 
+    PRUint8 cDisp = child->GetStyleDisplay()->mDisplay;
+    PRBool isChildFlexOrGrid =
+      (cDisp == NS_STYLE_DISPLAY_FLEX || cDisp == NS_STYLE_DISPLAY_INLINE_FLEX ||
+       cDisp == NS_STYLE_DISPLAY_GRID || cDisp == NS_STYLE_DISPLAY_INLINE_GRID);
+    PRBool isChildWidthAuto =
+      (eStyleUnit_Auto == cpos->mWidth.GetUnit());
+    PRBool needPass1ColWidth = PR_FALSE;
+    if (it->colSpan > 1) {
+      needPass1ColWidth = PR_TRUE;
+    } else if (it->colSpan == 1 && it->colStart < colCount && colAuto[it->colStart]) {
+      PRInt32 cIdx = it->colStart;
+      if (colFr[cIdx] > 0.0f && widthDefinite) {
+        needPass1ColWidth = PR_FALSE;
+      } else if (colFr[cIdx] <= 0.0f &&
+                 (isChildFlexOrGrid || ((isChildWidthAuto || !widthDefinite) && it->prefISize > 0))) {
+        needPass1ColWidth = PR_FALSE;
+      } else {
+        needPass1ColWidth = PR_TRUE;
+      }
+    }
+    PRBool needPass1Reflow = needPass1ColWidth || hasRowFr;
+
     if (isIncremental && !childDirty) {
       /* Incremental reflow fast path (card 244): clean grid items reuse their
          cached size and overflow rect in Pass 1 instead of running a full
@@ -1654,6 +1686,13 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       childMetrics->width = prevSize.width;
       childMetrics->height = prevSize.height;
       childMetrics->mOverflowArea = child->GetOverflowRect();
+    } else if (!needPass1Reflow) {
+      /* Track width is already known or derived from cached intrinsic size,
+         and Pass 2 will reflow the item at its final column width and sync
+         auto row heights. Skip the redundant Pass 1 speculative reflow. */
+      it->reflowState = nsnull;
+      childMetrics->width = 0;
+      childMetrics->height = 0;
     } else {
       nscoord availForW = wAuto ? availW : w;
       nscoord availForH = hAuto ? NS_UNCONSTRAINEDSIZE : h;
@@ -1697,14 +1736,8 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       PRInt32 c = it->colStart;
       if (c < colCount && colAuto[c]) {
         nscoord trackNeed = childMetrics->width;
-        PRUint8 cDisp = child->GetStyleDisplay()->mDisplay;
-        PRBool isChildFlexOrGrid =
-          (cDisp == NS_STYLE_DISPLAY_FLEX || cDisp == NS_STYLE_DISPLAY_INLINE_FLEX ||
-           cDisp == NS_STYLE_DISPLAY_GRID || cDisp == NS_STYLE_DISPLAY_INLINE_GRID);
-        PRBool isChildWidthAuto =
-          (eStyleUnit_Auto == cpos->mWidth.GetUnit());
-        if (colFr[c] <= 0.0f && it->prefISize > 0 &&
-            (isChildFlexOrGrid || isChildWidthAuto || !widthDefinite)) {
+        if (colFr[c] <= 0.0f &&
+            (isChildFlexOrGrid || ((isChildWidthAuto || !widthDefinite) && it->prefISize > 0))) {
           trackNeed = it->prefISize;
           if (widthDefinite && trackNeed > availW) {
             trackNeed = PR_MAX(it->minISize, availW);
@@ -1892,13 +1925,16 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
         rsFinal.mComputedHeight = ch;
         rsFinal.availableHeight = h;
       }
-      it->frame->AddStateBits(NS_FRAME_IS_DIRTY);
-      nsReflowStatus childStatus = NS_FRAME_COMPLETE;
-      {
-        nsAutoSpaceManager itemSM(rsFinal);
-        itemSM.CreateSpaceManagerFor(aPresContext, it->frame);
-        ReflowChild(it->frame, aPresContext, *it->metrics, rsFinal, x, y,
-                    0, childStatus);
+      if (it->frame->GetStateBits() & NS_FRAME_FIRST_REFLOW) {
+        rsFinal.reason = eReflowReason_Initial;
+      }
+      if (it->reflowState &&
+          it->reflowState->mComputedWidth == rsFinal.mComputedWidth &&
+          it->reflowState->availableWidth == rsFinal.availableWidth &&
+          it->reflowState->mComputedHeight == rsFinal.mComputedHeight &&
+          it->reflowState->availableHeight == rsFinal.availableHeight &&
+          curSize.width == it->metrics->width &&
+          curSize.height == it->metrics->height) {
         nscoord alignedX = x;
         if (!wAuto && !willStretch) {
           nscoord freeW = w - it->metrics->width;
@@ -1910,8 +1946,34 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
             alignedX += freeW;
           }
         }
-        FinishReflowChild(it->frame, aPresContext, &rsFinal, *it->metrics,
-                          alignedX, y, 0);
+        nsPoint curPos = it->frame->GetPosition();
+        if (curPos.x != alignedX || curPos.y != y) {
+          it->frame->SetPosition(nsPoint(alignedX, y));
+          nsContainerFrame::PositionFrameView(it->frame);
+          nsContainerFrame::PositionChildViews(it->frame);
+        }
+      } else {
+        it->frame->AddStateBits(NS_FRAME_IS_DIRTY);
+        nsReflowStatus childStatus = NS_FRAME_COMPLETE;
+        {
+          nsAutoSpaceManager itemSM(rsFinal);
+          itemSM.CreateSpaceManagerFor(aPresContext, it->frame);
+          ReflowChild(it->frame, aPresContext, *it->metrics, rsFinal, x, y,
+                      0, childStatus);
+          nscoord alignedX = x;
+          if (!wAuto && !willStretch) {
+            nscoord freeW = w - it->metrics->width;
+            if (jAlign == NS_STYLE_JUSTIFY_SELF_CENTER) {
+              alignedX += freeW / 2;
+            } else if (jAlign == NS_STYLE_JUSTIFY_SELF_END ||
+                       jAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END ||
+                       jAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
+              alignedX += freeW;
+            }
+          }
+          FinishReflowChild(it->frame, aPresContext, &rsFinal, *it->metrics,
+                            alignedX, y, 0);
+        }
       }
     }
   }
