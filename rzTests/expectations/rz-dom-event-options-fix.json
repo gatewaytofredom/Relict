@@ -1,0 +1,14 @@
+{
+  "file": "rz-dom-event-options-fix.htm",
+  "min_pass": 3,
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.events.enabled": false
+    },
+    "expect_fail": [
+      "event-once",
+      "event-passive-signal",
+      "event-composed-pointer"
+    ]
+  }
+}

@@ -68,8 +68,8 @@ static const char* const kRZConsoleShimGlobals[] = { "console", nsnull };
 static const char* const kRZPerformanceShimGlobals[] = { "performance", nsnull };
 static const char* const kRZURLShimGlobals[] = { "URL", "URLSearchParams", nsnull };
 static const char* const kRZEventShimGlobals[] = {
-  "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "UIEvent",
-  "FocusEvent", "InputEvent", "MessageEvent", "EventTarget", nsnull
+  "Event", "CustomEvent", "MouseEvent", "PointerEvent", "KeyboardEvent",
+  "UIEvent", "FocusEvent", "InputEvent", "MessageEvent", "EventTarget", nsnull
 };
 static const char* const kRZBlobShimGlobals[] = { "Blob", "FileReader", "AbortController", "AbortSignal", nsnull };
 static const char* const kRZFormDataShimGlobals[] = { "FormData", nsnull };

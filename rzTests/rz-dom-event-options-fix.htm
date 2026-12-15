@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla DOM Event Options, Event.composed, and PointerEvent</title>
+</head>
+<body>
+<h1>DOM Event Options, Event.composed, and PointerEvent</h1>
+<div id="results">running...</div>
+<script type="text/javascript">
+  var failures = 0;
+  function check(id, name, cond) {
+    var div = document.getElementById('results');
+    var line = document.createElement('div');
+    line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+    div.appendChild(line);
+    if (!cond) failures++;
+  }
+  function section(id, name, fn) {
+    try {
+      fn();
+    } catch (ex) {
+      check(id, name + ' (exception: ' + ex + ')', false);
+    }
+  }
+
+  section('event-once', 'Element addEventListener {once: true} fires exactly once', function() {
+    var box = document.createElement('div');
+    var span = document.createElement('span');
+    box.appendChild(span);
+    document.body.appendChild(box);
+    var divCount = 0;
+    box.addEventListener('x-once', function() { divCount++; }, { once: true });
+    box.dispatchEvent(new Event('x-once'));
+    box.dispatchEvent(new Event('x-once'));
+    var spanCount = 0;
+    span.addEventListener('x-once-span', function() { spanCount++; }, { once: true });
+    span.dispatchEvent(new Event('x-once-span'));
+    span.dispatchEvent(new Event('x-once-span'));
+    document.body.removeChild(box);
+    check('event-once', 'element {once: true} invokes listener exactly once', divCount === 1 && spanCount === 1);
+  });
+
+  section('event-passive-signal', 'passive defaultPrevented===false and signal abort/pre-aborted', function() {
+    var box = document.createElement('div');
+    document.body.appendChild(box);
+
+    var passivePrevented = null;
+    box.addEventListener('x-passive', function(e) {
+      e.preventDefault();
+      passivePrevented = e.defaultPrevented;
+    }, { passive: true });
+    var pev = new Event('x-passive', { cancelable: true });
+    var dispRet = box.dispatchEvent(pev);
+
+    var activePrevented = null;
+    box.addEventListener('x-active', function(e) {
+      e.preventDefault();
+      activePrevented = e.defaultPrevented;
+    });
+    var aev = new Event('x-active', { cancelable: true });
+    var activeDispRet = box.dispatchEvent(aev);
+
+    var sigOk = false;
+    if (typeof AbortController === 'function') {
+      var ac = new AbortController();
+      var sigCount = 0;
+      box.addEventListener('x-sig', function() { sigCount++; }, { signal: ac.signal });
+      box.dispatchEvent(new Event('x-sig'));
+      ac.abort();
+      box.dispatchEvent(new Event('x-sig'));
+
+      var preCount = 0;
+      box.addEventListener('x-sig2', function() { preCount++; }, { signal: ac.signal });
+      box.dispatchEvent(new Event('x-sig2'));
+
+      var et = new EventTarget();
+      var etCount = 0;
+      var ac2 = new AbortController();
+      et.addEventListener('x-et-sig', function() { etCount++; }, { signal: ac2.signal });
+      et.dispatchEvent(new Event('x-et-sig'));
+      ac2.abort();
+      et.dispatchEvent(new Event('x-et-sig'));
+
+      sigOk = (sigCount === 1 && preCount === 0 && etCount === 1);
+    }
+
+    document.body.removeChild(box);
+    check('event-passive-signal', 'passive defaultPrevented===false and signal abort/pre-abort work',
+      passivePrevented === false && dispRet === true &&
+      activePrevented === true && activeDispRet === false && sigOk);
+  });
+
+  section('event-composed-pointer', 'Event.composed and PointerEvent constructor', function() {
+    var ev1 = new Event('x', { composed: true });
+    var ev2 = new Event('y');
+    var hasPE = (typeof PointerEvent === 'function');
+    var pev = hasPE ? new PointerEvent('pointerdown', {
+      pointerId: 7,
+      pointerType: 'touch',
+      pressure: 0.5,
+      clientX: 10,
+      isPrimary: true,
+      composed: true
+    }) : null;
+    check('event-composed-pointer', 'Event.composed and PointerEvent constructor work',
+      ev1.composed === true &&
+      ev2.composed === false &&
+      hasPE &&
+      pev.type === 'pointerdown' &&
+      pev.pointerId === 7 &&
+      pev.pointerType === 'touch' &&
+      pev.pressure === 0.5 &&
+      pev.clientX === 10 &&
+      pev.isPrimary === true &&
+      pev.composed === true);
+  });
+
+  var results = document.getElementById('results');
+  results.firstChild.nodeValue = failures === 0 ? 'ALL PASSED' : ('FAILURES: ' + failures);
+</script>
+</body>
+</html>
