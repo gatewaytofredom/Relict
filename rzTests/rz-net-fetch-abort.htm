@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla fetch() AbortController and AbortSignal Test</title>
+</head>
+<body>
+<h1>RetroZilla fetch() AbortController and AbortSignal Test</h1>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    return !!ok;
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;
+
+  var staticsOk = true;
+  var fetchOk = true;
+
+  /* 1. Sync AbortController.abort(reason), AbortSignal.abort, AbortSignal.any */
+  var ac = new AbortController();
+  staticsOk = check(ac.signal.aborted === false && typeof ac.signal.reason === "undefined",
+                    "signal-init", "initial signal.aborted=false, reason=undefined") && staticsOk;
+  ac.abort("custom-reason");
+  ac.abort("ignored-second");
+  staticsOk = check(ac.signal.aborted === true && ac.signal.reason === "custom-reason",
+                    "abort-custom-reason", "ac.abort(reason) sets signal.reason once") && staticsOk;
+
+  var acDef = new AbortController();
+  acDef.abort();
+  staticsOk = check(acDef.signal.aborted === true && acDef.signal.reason &&
+                    acDef.signal.reason.name === "AbortError",
+                    "abort-default-reason", "ac.abort() defaults to AbortError") && staticsOk;
+
+  var hasAbortStatic = typeof AbortSignal === "function" && typeof AbortSignal.abort === "function";
+  staticsOk = check(hasAbortStatic, "abortsignal-abort-exists", "AbortSignal.abort exists") && staticsOk;
+  if (hasAbortStatic) {
+    var sWhy = AbortSignal.abort("why");
+    staticsOk = check(sWhy.aborted === true && sWhy.reason === "why",
+                      "abortsignal-abort-custom", "AbortSignal.abort('why') reason='why'") && staticsOk;
+    var sDef = AbortSignal.abort();
+    staticsOk = check(sDef.aborted === true && sDef.reason && sDef.reason.name === "AbortError",
+                      "abortsignal-abort-default", "AbortSignal.abort() reason=AbortError") && staticsOk;
+    var sZero = AbortSignal.abort(0);
+    var sNull = AbortSignal.abort(null);
+    staticsOk = check(sZero.reason === 0 && sNull.reason === null,
+                      "abortsignal-abort-falsy", "AbortSignal.abort preserves falsy reasons") && staticsOk;
+  }
+
+  var hasAnyStatic = typeof AbortSignal === "function" && typeof AbortSignal.any === "function";
+  staticsOk = check(hasAnyStatic, "abortsignal-any-exists", "AbortSignal.any exists") && staticsOk;
+  if (hasAnyStatic && hasAbortStatic) {
+    var anyPre = AbortSignal.any([AbortSignal.abort("first"), AbortSignal.abort("second")]);
+    staticsOk = check(anyPre.aborted === true && anyPre.reason === "first",
+                      "abortsignal-any-preaborted", "AbortSignal.any uses first aborted reason") && staticsOk;
+    var anyEmpty = AbortSignal.any([]);
+    staticsOk = check(anyEmpty.aborted === false && typeof anyEmpty.reason === "undefined",
+                      "abortsignal-any-empty", "AbortSignal.any([]) is not aborted") && staticsOk;
+
+    var c1 = new AbortController();
+    var c2 = new AbortController();
+    var anyLive = AbortSignal.any([c1.signal, c2.signal]);
+    var anyFired = false;
+    anyLive.addEventListener("abort", function() { anyFired = true; });
+    c2.abort("from-c2");
+    staticsOk = check(anyLive.aborted === true && anyLive.reason === "from-c2" && anyFired,
+                      "abortsignal-any-live", "AbortSignal.any propagates live abort reason") && staticsOk;
+  }
+
+  /* 2. Async steps: AbortSignal.timeout + fetch() pre-aborted & in-flight abort */
+  var steps = [];
+  function run() {
+    if (!steps.length) {
+      check(staticsOk, "abortsignal-statics",
+            "AbortSignal.abort/any/timeout and signal.reason behave per spec");
+      check(fetchOk, "fetch-abort-inflight-pre",
+            "fetch() pre-aborted and in-flight abort reject with signal.reason");
+      emit("DONE");
+      return;
+    }
+    var s = steps.shift();
+    try { s(); } catch (e) { fetchOk = false; emit("FAIL [step]: " + e); run(); }
+  }
+
+  /* Step A: AbortSignal.timeout(ms) sets TimeoutError reason */
+  steps.push(function() {
+    var hasTimeout = typeof AbortSignal === "function" && typeof AbortSignal.timeout === "function";
+    staticsOk = check(hasTimeout, "abortsignal-timeout-exists", "AbortSignal.timeout exists") && staticsOk;
+    if (!hasTimeout) { run(); return; }
+    var sigT = AbortSignal.timeout(25);
+    staticsOk = check(sigT.aborted === false && typeof sigT.reason === "undefined",
+                      "abortsignal-timeout-init", "timeout signal initially not aborted") && staticsOk;
+    setTimeout(function() {
+      staticsOk = check(sigT.aborted === true && sigT.reason && sigT.reason.name === "TimeoutError",
+                        "abortsignal-timeout-reason",
+                        "timeout signal aborts with TimeoutError") && staticsOk;
+      run();
+    }, 150);
+  });
+
+  /* Step B: Pre-aborted fetch with custom reason */
+  steps.push(function() {
+    var preSig = AbortSignal.abort("pre-why");
+    fetch(origin + "/__rz/echo?__rz_token=" + token + "&pre=1", { signal: preSig }).then(
+      function() {
+        fetchOk = check(false, "fetch-preaborted-custom", "resolved instead of rejecting") && fetchOk;
+        run();
+      },
+      function(err) {
+        fetchOk = check(err === "pre-why", "fetch-preaborted-custom",
+                        "pre-aborted fetch rejected with custom reason: " + err) && fetchOk;
+        run();
+      }
+    );
+  });
+
+  /* Step C: Pre-aborted fetch with default AbortError */
+  steps.push(function() {
+    var c = new AbortController();
+    c.abort();
+    fetch(origin + "/__rz/echo?__rz_token=" + token + "&pre=2", { signal: c.signal }).then(
+      function() {
+        fetchOk = check(false, "fetch-preaborted-default", "resolved instead of rejecting") && fetchOk;
+        run();
+      },
+      function(err) {
+        fetchOk = check(err && err.name === "AbortError", "fetch-preaborted-default",
+                        "pre-aborted fetch rejected with AbortError") && fetchOk;
+        run();
+      }
+    );
+  });
+
+  /* Step D: In-flight fetch abort with custom reason */
+  steps.push(function() {
+    var c = new AbortController();
+    var p = fetch(origin + "/__rz/echo?__rz_token=" + token + "&inflight=1", { signal: c.signal });
+    c.abort("inflight-stop");
+    p.then(
+      function() {
+        fetchOk = check(false, "fetch-inflight-custom", "resolved instead of rejecting") && fetchOk;
+        run();
+      },
+      function(err) {
+        fetchOk = check(err === "inflight-stop", "fetch-inflight-custom",
+                        "in-flight aborted fetch rejected with reason: " + err) && fetchOk;
+        run();
+      }
+    );
+  });
+
+  /* Step E: In-flight fetch abort via AbortSignal.any */
+  steps.push(function() {
+    var c1 = new AbortController();
+    var c2 = new AbortController();
+    var combined = AbortSignal.any([c1.signal, c2.signal]);
+    var p = fetch(origin + "/__rz/echo?__rz_token=" + token + "&inflight=2", { signal: combined });
+    c1.abort("any-stop");
+    p.then(
+      function() {
+        fetchOk = check(false, "fetch-inflight-any", "resolved instead of rejecting") && fetchOk;
+        run();
+      },
+      function(err) {
+        fetchOk = check(err === "any-stop", "fetch-inflight-any",
+                        "in-flight AbortSignal.any fetch rejected with reason: " + err) && fetchOk;
+        run();
+      }
+    );
+  });
+
+  run();
+})();
+</script>
+</body>
+</html>
