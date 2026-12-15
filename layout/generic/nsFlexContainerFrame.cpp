@@ -270,39 +270,12 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         }
       }
     } else {
-      PRBool colSingleStretch = !isWrap && crossDefinite &&
-        (it->alignSelf == NS_STYLE_ALIGN_SELF_STRETCH) &&
-        !it->marginCrossStartAuto && !it->marginCrossEndAuto;
-      PRUint8 cDisp = child->GetStyleDisplay()->mDisplay;
-      PRBool isChildFlexOrGrid =
-        (cDisp == NS_STYLE_DISPLAY_FLEX || cDisp == NS_STYLE_DISPLAY_INLINE_FLEX ||
-         cDisp == NS_STYLE_DISPLAY_GRID || cDisp == NS_STYLE_DISPLAY_INLINE_GRID);
-
-      RZApplyBlockifiedInlineSize(child, *childRS, availW, widthDefinite,
-                                  availH, heightDefinite, PR_FALSE);
-      if (colFitMeasure && !colSingleStretch && isChildFlexOrGrid) {
-        csz = RZ_GetIntrinsicISizes(aPresContext, child, aReflowState);
-        nscoord minC = csz.minISize;
-        nscoord maxC = csz.prefISize;
-        if (maxC < minC) maxC = minC;
-        it->minCrossContent = minC;
-        it->maxCrossContent = maxC;
-        it->hasFitContentCross = PR_TRUE;
-        nscoord availCrossForItem = availW - it->marginCrossStart - it->marginCrossEnd;
-        if (availCrossForItem < 0) availCrossForItem = 0;
-        nscoord fitW = maxC;
-        if (fitW > availCrossForItem) {
-          fitW = PR_MAX(minC, availCrossForItem);
-        }
-        fitW = RZClampFlexCrossSize(it, fitW, PR_FALSE, crossAvail, crossDefinite);
-        nscoord fitCW = fitW - it->crossBP;
-        if (fitCW < 0) fitCW = 0;
-        childRS->mComputedWidth = fitCW;
-        childRS->availableWidth = fitW;
-      } else if (colFitMeasure) {
+      if (colFitMeasure) {
         childMetrics->mComputeMEW = PR_TRUE;
         childMetrics->mFlags |= NS_REFLOW_CALC_MAX_WIDTH;
       }
+      RZApplyBlockifiedInlineSize(child, *childRS, availW, widthDefinite,
+                                  availH, heightDefinite, PR_FALSE);
       nsReflowStatus childStatus = NS_FRAME_COMPLETE;
       child->AddStateBits(NS_FRAME_IS_DIRTY);
       {
@@ -311,7 +284,7 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         ReflowChild(child, aPresContext, *childMetrics, *childRS, 0, 0, 0, childStatus);
         FinishReflowChild(child, aPresContext, childRS, *childMetrics, 0, 0, NS_FRAME_NO_MOVE_FRAME);
       }
-      if (!it->hasFitContentCross && colFitMeasure &&
+      if (colFitMeasure &&
           (childMetrics->mMaximumWidth > 0 || childMetrics->mMaxElementWidth > 0 ||
            !child->GetFirstChild(nsnull))) {
         nscoord minC = childMetrics->mMaxElementWidth;
@@ -321,6 +294,9 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         it->maxCrossContent = maxC;
         it->hasFitContentCross = PR_TRUE;
 
+        PRBool colSingleStretch = !isWrap && crossDefinite &&
+          (it->alignSelf == NS_STYLE_ALIGN_SELF_STRETCH) &&
+          !it->marginCrossStartAuto && !it->marginCrossEndAuto;
         if (!colSingleStretch) {
           nscoord availCrossForItem = availW - it->marginCrossStart - it->marginCrossEnd;
           if (availCrossForItem < 0) availCrossForItem = 0;
