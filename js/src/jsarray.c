@@ -58,6 +58,7 @@
 #include "jslock.h"
 #include "jsnum.h"
 #include "jsobj.h"
+#include "jsproxy.h"
 #include "jsstr.h"
 
 extern JSClass js_SymbolClass;
@@ -2169,10 +2170,19 @@ static JSBool
 array_isArray(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
               jsval *rval)
 {
+    JSObject *target;
+
+    (void)obj;
     *rval = JSVAL_FALSE;
-    if (argc > 0 && JSVAL_IS_OBJECT(argv[0]) && !JSVAL_IS_NULL(argv[0]) &&
-        JS_IsArrayObject(cx, JSVAL_TO_OBJECT(argv[0])))
-        *rval = JSVAL_TRUE;
+    if (argc > 0 && JSVAL_IS_OBJECT(argv[0]) && !JSVAL_IS_NULL(argv[0])) {
+        target = JSVAL_TO_OBJECT(argv[0]);
+        while (js_IsProxyObject(cx, target)) {
+            if (!js_ProxyGetTarget(cx, target, &target))
+                return JS_FALSE;
+        }
+        if (JS_IsArrayObject(cx, target))
+            *rval = JSVAL_TRUE;
+    }
     return JS_TRUE;
 }
 

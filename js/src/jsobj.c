@@ -3252,11 +3252,59 @@ obj_seal(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     return JS_TRUE;
 }
 
+JSBool
+js_IsExtensibleObject(JSContext *cx, JSObject *obj)
+{
+    JSScope *scope;
+
+    (void)cx;
+    if (!obj || !OBJ_IS_NATIVE(obj))
+        return JS_TRUE;
+    scope = OBJ_SCOPE(obj);
+    return !(SCOPE_IS_SEALED(scope) || SCOPE_IS_NON_EXTENSIBLE(scope));
+}
+
+JSBool
+js_PreventExtensionsObject(JSContext *cx, JSObject *obj)
+{
+    JSScope *scope;
+
+    if (!obj || !OBJ_IS_NATIVE(obj))
+        return JS_TRUE;
+    JS_LOCK_OBJ(cx, obj);
+    scope = js_GetMutableScope(cx, obj);
+    if (scope)
+        SCOPE_SET_NON_EXTENSIBLE(scope);
+    JS_UNLOCK_OBJ(cx, obj);
+    return scope != NULL;
+}
+
 static JSBool
 obj_preventExtensions(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                       jsval *rval)
 {
-    *rval = argc >= 1 ? argv[0] : JSVAL_VOID;
+    JSObject *target;
+    JSBool ok;
+
+    (void)obj;
+    if (argc < 1 || JSVAL_IS_PRIMITIVE(argv[0])) {
+        *rval = argc >= 1 ? argv[0] : JSVAL_VOID;
+        return JS_TRUE;
+    }
+    target = JSVAL_TO_OBJECT(argv[0]);
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxyPreventExtensions(cx, target, &ok))
+            return JS_FALSE;
+        if (!ok) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_CANT_CONVERT_TO, "proxy",
+                                 "non-extensible");
+            return JS_FALSE;
+        }
+    } else if (!js_PreventExtensionsObject(cx, target)) {
+        return JS_FALSE;
+    }
+    *rval = argv[0];
     return JS_TRUE;
 }
 
@@ -3302,11 +3350,22 @@ static JSBool
 obj_isExtensible(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                  jsval *rval)
 {
+    JSObject *target;
+    JSBool extensible;
+
+    (void)obj;
     if (argc < 1 || JSVAL_IS_PRIMITIVE(argv[0])) {
         *rval = JSVAL_FALSE;
         return JS_TRUE;
     }
-    *rval = JSVAL_TRUE;
+    target = JSVAL_TO_OBJECT(argv[0]);
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxyIsExtensible(cx, target, &extensible))
+            return JS_FALSE;
+    } else {
+        extensible = js_IsExtensibleObject(cx, target);
+    }
+    *rval = BOOLEAN_TO_JSVAL(extensible);
     return JS_TRUE;
 }
 

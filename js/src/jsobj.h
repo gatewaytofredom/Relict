@@ -605,6 +605,12 @@ js_ComputeFilename(JSContext *cx, JSStackFrame *caller,
 JS_FRIEND_API(void)
 js_SetObjectWeakRoot(JSContext *cx, JSObject *obj);
 
+extern JSBool
+js_IsExtensibleObject(JSContext *cx, JSObject *obj);
+
+extern JSBool
+js_PreventExtensionsObject(JSContext *cx, JSObject *obj);
+
 JS_END_EXTERN_C
 
 #endif /* jsobj_h___ */

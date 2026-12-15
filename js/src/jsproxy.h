@@ -24,6 +24,17 @@ js_InitProxyClass(JSContext *cx, JSObject *obj);
 extern JSBool
 js_IsProxyObject(JSContext *cx, JSObject *obj);
 
+/* Unwrap a proxy to its target (throws TypeError if revoked). */
+extern JSBool
+js_ProxyGetTarget(JSContext *cx, JSObject *proxy, JSObject **targetp);
+
+/* isExtensible / preventExtensions trap entry points. */
+extern JSBool
+js_ProxyIsExtensible(JSContext *cx, JSObject *proxy, JSBool *extensiblep);
+
+extern JSBool
+js_ProxyPreventExtensions(JSContext *cx, JSObject *proxy, JSBool *okp);
+
 /* getPrototypeOf / setPrototypeOf trap entry points used by jsobj.c and
    jsapi.c where the engine reads the proto slot directly. */
 extern JSBool

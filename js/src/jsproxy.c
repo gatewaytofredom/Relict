@@ -20,11 +20,14 @@
 #include "jscntxt.h"
 #include "jsfun.h"
 #include "jsarray.h"
+#include "jsnum.h"
 #include "jsobj.h"
 #include "jsscope.h"
 #include "jsstr.h"
 #include "jsinterp.h"
 #include "jsproxy.h"
+
+extern JSClass js_SymbolClass;
 
 #define JSSLOT_PROXY_TARGET     3
 #define JSSLOT_PROXY_HANDLER    4
@@ -34,8 +37,43 @@
 static JSBool
 proxy_default_gopd(JSContext *cx, JSObject *target, jsid id, jsval *resp);
 
+static JSBool
+reflect_get_with_receiver(JSContext *cx, JSObject *target, jsid id,
+                          jsval receiver, jsval *vp);
+
 /* ------------------------------------------------------------------ */
 /* small helpers                                                       */
+
+static JSBool
+jsval_is_callable(JSContext *cx, jsval v);
+
+static JSBool
+proxy_report_type_error(JSContext *cx, const char *msg)
+{
+    JSObject *global;
+    jsval ctor, msgv, exn;
+    JSString *str;
+    JSTempValueRooter tvr;
+
+    global = JS_GetGlobalObject(cx);
+    if (global && JS_GetProperty(cx, global, "TypeError", &ctor) &&
+        jsval_is_callable(cx, ctor)) {
+        str = JS_NewStringCopyZ(cx, msg);
+        if (str) {
+            msgv = STRING_TO_JSVAL(str);
+            exn = JSVAL_VOID;
+            JS_PUSH_TEMP_ROOT(cx, 1, &msgv, &tvr);
+            if (JS_CallFunctionValue(cx, global, ctor, 1, &msgv, &exn)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                JS_SetPendingException(cx, exn);
+                return JS_FALSE;
+            }
+            JS_POP_TEMP_ROOT(cx, &tvr);
+        }
+    }
+    JS_ReportError(cx, "%s", msg);
+    return JS_FALSE;
+}
 
 static JSObject *
 proxy_target(JSContext *cx, JSObject *proxy)
@@ -52,8 +90,7 @@ proxy_is_revoked(JSContext *cx, JSObject *proxy)
 static JSBool
 proxy_report_revoked(JSContext *cx)
 {
-    JS_ReportError(cx, "proxy has been revoked");
-    return JS_FALSE;
+    return proxy_report_type_error(cx, "proxy has been revoked");
 }
 
 JSBool
@@ -62,13 +99,22 @@ js_IsProxyObject(JSContext *cx, JSObject *obj)
     return obj != NULL && OBJ_GET_CLASS(cx, obj) == &js_ProxyClass;
 }
 
+JSBool
+js_ProxyGetTarget(JSContext *cx, JSObject *proxy, JSObject **targetp)
+{
+    if (proxy_is_revoked(cx, proxy))
+        return proxy_report_revoked(cx);
+    *targetp = proxy_target(cx, proxy);
+    return JS_TRUE;
+}
+
 static JSBool
 jsval_is_callable(JSContext *cx, jsval v)
 {
     JSObject *obj;
     JSObjectOps *ops;
 
-    if (!JSVAL_IS_OBJECT(v))
+    if (!JSVAL_IS_OBJECT(v) || JSVAL_IS_NULL(v))
         return JS_FALSE;
     if (VALUE_IS_FUNCTION(cx, v))
         return JS_TRUE;
@@ -79,6 +125,42 @@ jsval_is_callable(JSContext *cx, jsval v)
     return (ops == &js_ObjectOps)
            ? OBJ_GET_CLASS(cx, obj)->call != NULL
            : ops->call != NULL;
+}
+
+static JSBool
+jsval_is_constructor(JSContext *cx, jsval v)
+{
+    JSObject *obj;
+
+    if (!JSVAL_IS_OBJECT(v) || JSVAL_IS_NULL(v))
+        return JS_FALSE;
+    if (VALUE_IS_FUNCTION(cx, v))
+        return JS_TRUE;
+    obj = JSVAL_TO_OBJECT(v);
+    return (obj->map->ops == &js_ObjectOps)
+           ? OBJ_GET_CLASS(cx, obj)->construct != NULL
+           : obj->map->ops->construct != NULL;
+}
+
+static JSBool
+proxy_same_value(jsval a, jsval b)
+{
+    jsdouble da, db;
+
+    if (a == b)
+        return JS_TRUE;
+    if (JSVAL_IS_NUMBER(a) && JSVAL_IS_NUMBER(b)) {
+        da = JSVAL_IS_INT(a) ? (jsdouble)JSVAL_TO_INT(a) : *JSVAL_TO_DOUBLE(a);
+        db = JSVAL_IS_INT(b) ? (jsdouble)JSVAL_TO_INT(b) : *JSVAL_TO_DOUBLE(b);
+        if (JSDOUBLE_IS_NaN(da) && JSDOUBLE_IS_NaN(db))
+            return JS_TRUE;
+        if (da == 0.0 && db == 0.0)
+            return JS_TRUE;
+        return da == db;
+    }
+    if (JSVAL_IS_STRING(a) && JSVAL_IS_STRING(b))
+        return js_CompareStrings(JSVAL_TO_STRING(a), JSVAL_TO_STRING(b)) == 0;
+    return JS_FALSE;
 }
 
 /* Call the named handler trap.  On success *handled says whether a trap
@@ -286,6 +368,55 @@ proxy_lookupProperty(JSContext *cx, JSObject *obj, jsid id, JSObject **objp,
     return ok;
 }
 
+static JSBool
+proxy_check_get_invariant(JSContext *cx, JSObject *target, jsid id, jsval res)
+{
+    JSObject *obj2;
+    JSProperty *prop;
+    JSScopeProperty *sprop;
+    jsval targetVal;
+    JSTempValueRooter tvr;
+
+    if (!OBJ_IS_NATIVE(target))
+        return JS_TRUE;
+    if (!js_LookupProperty(cx, target, id, &obj2, &prop))
+        return JS_FALSE;
+    if (!prop)
+        return JS_TRUE;
+    if (obj2 != target || !OBJ_IS_NATIVE(obj2)) {
+        OBJ_DROP_PROPERTY(cx, obj2, prop);
+        return JS_TRUE;
+    }
+    sprop = (JSScopeProperty *)prop;
+    if (!(sprop->attrs & JSPROP_PERMANENT)) {
+        JS_UNLOCK_OBJ(cx, obj2);
+        return JS_TRUE;
+    }
+    if ((sprop->attrs & JSPROP_GETTER) && !sprop->getter) {
+        JS_UNLOCK_OBJ(cx, obj2);
+        if (!JSVAL_IS_VOID(res))
+            return proxy_report_type_error(cx,
+                "'get' on proxy: property must be undefined");
+        return JS_TRUE;
+    }
+    if (!(sprop->attrs & (JSPROP_GETTER | JSPROP_SETTER)) &&
+        (sprop->attrs & JSPROP_READONLY)) {
+        JS_PUSH_TEMP_ROOT(cx, 1, &res, &tvr);
+        if (!js_NativeGet(cx, target, obj2, sprop, &targetVal)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        JS_UNLOCK_OBJ(cx, obj2);
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        if (!proxy_same_value(res, targetVal))
+            return proxy_report_type_error(cx,
+                "'get' on proxy: property is read-only and non-configurable");
+    } else {
+        JS_UNLOCK_OBJ(cx, obj2);
+    }
+    return JS_TRUE;
+}
+
 /* Shared get-trap dispatch; receiver is passed to the trap (ES6). */
 static JSBool
 proxy_get_dispatch(JSContext *cx, JSObject *proxy, jsid id, jsval receiver,
@@ -307,10 +438,14 @@ proxy_get_dispatch(JSContext *cx, JSObject *proxy, jsid id, jsval receiver,
     JS_PUSH_TEMP_ROOT(cx, 3, argv, &tvr);
     ok = proxy_call_trap(cx, proxy, "get", 3, argv, &res, &handled);
     if (ok) {
-        if (handled)
-            *vp = res;
-        else
-            ok = OBJ_GET_PROPERTY(cx, target, id, vp);
+        if (handled) {
+            if (!proxy_check_get_invariant(cx, target, id, res))
+                ok = JS_FALSE;
+            else
+                *vp = res;
+        } else {
+            ok = reflect_get_with_receiver(cx, target, id, receiver, vp);
+        }
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
     return ok;
@@ -323,35 +458,46 @@ proxy_getProperty(JSContext *cx, JSObject *obj, jsid id, jsval *vp)
 }
 
 static JSBool
-proxy_setProperty(JSContext *cx, JSObject *obj, jsid id, jsval *vp)
+proxy_set_dispatch(JSContext *cx, JSObject *proxy, jsid id, jsval *vp,
+                   jsval receiver, JSBool *trapokp)
 {
     JSObject *target;
     jsval argv[4], key, res;
     JSBool handled, ok;
     JSTempValueRooter tvr;
 
-    if (proxy_is_revoked(cx, obj))
+    *trapokp = JS_TRUE;
+    if (proxy_is_revoked(cx, proxy))
         return proxy_report_revoked(cx);
-    target = proxy_target(cx, obj);
+    target = proxy_target(cx, proxy);
     if (!JS_IdToValue(cx, id, &key))
         return JS_FALSE;
     argv[0] = OBJECT_TO_JSVAL(target);
     argv[1] = key;
     argv[2] = *vp;
-    argv[3] = OBJECT_TO_JSVAL(obj);
+    argv[3] = receiver;
     JS_PUSH_TEMP_ROOT(cx, 4, argv, &tvr);
-    ok = proxy_call_trap(cx, obj, "set", 4, argv, &res, &handled);
+    ok = proxy_call_trap(cx, proxy, "set", 4, argv, &res, &handled);
     if (ok) {
-        if (handled) {
-            if (!JSVAL_TO_BOOLEAN(res)) {
-                JS_ReportError(cx, "proxy set trap returned false");
-                ok = JS_FALSE;
-            }
-        } else {
+        if (handled)
+            *trapokp = JSVAL_TO_BOOLEAN(res);
+        else
             ok = OBJ_SET_PROPERTY(cx, target, id, vp);
-        }
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+static JSBool
+proxy_setProperty(JSContext *cx, JSObject *obj, jsid id, jsval *vp)
+{
+    JSBool trapok, ok;
+
+    ok = proxy_set_dispatch(cx, obj, id, vp, OBJECT_TO_JSVAL(obj), &trapok);
+    if (ok && !trapok) {
+        proxy_report_type_error(cx, "proxy set trap returned false");
+        ok = JS_FALSE;
+    }
     return ok;
 }
 
@@ -430,7 +576,7 @@ proxy_defineProperty(JSContext *cx, JSObject *obj, jsid id, jsval value,
     ok = proxy_define_common(cx, obj, id, value, getter, setter, attrs,
                              &trapok);
     if (ok && !trapok) {
-        JS_ReportError(cx, "proxy defineProperty trap returned false");
+        proxy_report_type_error(cx, "proxy defineProperty trap returned false");
         ok = JS_FALSE;
     }
     return ok;
@@ -489,9 +635,8 @@ proxy_getAttributes(JSContext *cx, JSObject *obj, jsid id, JSProperty *prop,
         return JS_TRUE;
     }
     if (!JSVAL_IS_OBJECT(res)) {
-        JS_ReportError(cx, "proxy getOwnPropertyDescriptor trap must return "
-                         "an object or undefined");
-        return JS_FALSE;
+        return proxy_report_type_error(cx,
+            "proxy getOwnPropertyDescriptor trap must return an object or undefined");
     }
     desc = JSVAL_TO_OBJECT(res);
     attrs = 0;
@@ -581,8 +726,8 @@ proxy_enumerate(JSContext *cx, JSObject *obj, JSIterateOp enum_op,
             len = (jsuint)ida->length;
         } else {
             if (JSVAL_IS_PRIMITIVE(res)) {
-                JS_ReportError(cx, "proxy ownKeys trap must return an array");
-                return JS_FALSE;
+                return proxy_report_type_error(cx,
+                    "proxy ownKeys trap must return an object");
             }
             arr = JSVAL_TO_OBJECT(res);
             JS_PUSH_TEMP_ROOT(cx, 1, &res, &tvr);
@@ -702,16 +847,14 @@ proxy_call(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 }
 
 static JSBool
-proxy_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
-                jsval *rval)
+proxy_construct_with_newtarget(JSContext *cx, JSObject *proxy, uintN argc,
+                               jsval *argv, JSObject *newTarget, jsval *rval)
 {
-    JSObject *proxy, *target, *args;
-    jsval argv2[3], res;
+    JSObject *target, *args, *proto, *newobj;
+    jsval argv2[3], res, protov;
     JSBool handled, ok;
     JSTempValueRooter tvr;
 
-    /* The callee is argv[-2]; obj is the this value. */
-    proxy = JSVAL_TO_OBJECT(argv[-2]);
     if (proxy_is_revoked(cx, proxy))
         return proxy_report_revoked(cx);
     target = proxy_target(cx, proxy);
@@ -720,17 +863,39 @@ proxy_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     argv2[0] = OBJECT_TO_JSVAL(target);
     argv2[1] = OBJECT_TO_JSVAL(args);
-    argv2[2] = OBJECT_TO_JSVAL(proxy); /* newTarget */
+    argv2[2] = OBJECT_TO_JSVAL(newTarget);
     JS_PUSH_TEMP_ROOT(cx, 3, argv2, &tvr);
     ok = proxy_call_trap(cx, proxy, "construct", 3, argv2, &res, &handled);
     if (ok) {
         if (handled) {
-            if (!JSVAL_IS_OBJECT(res)) {
-                JS_ReportError(cx, "proxy construct trap must return an "
-                                 "object");
+            if (!JSVAL_IS_OBJECT(res) || JSVAL_IS_NULL(res)) {
+                proxy_report_type_error(cx,
+                    "proxy construct trap must return an object");
                 ok = JS_FALSE;
             } else {
                 *rval = res;
+            }
+        } else if (js_IsProxyObject(cx, target)) {
+            ok = proxy_construct_with_newtarget(cx, target, argc, argv,
+                                                newTarget, rval);
+        } else if (newTarget != target) {
+            proto = NULL;
+            if (!JS_GetProperty(cx, newTarget, "prototype", &protov)) {
+                ok = JS_FALSE;
+            } else {
+                if (JSVAL_IS_OBJECT(protov) && !JSVAL_IS_NULL(protov))
+                    proto = JSVAL_TO_OBJECT(protov);
+                newobj = js_NewObject(cx, &js_ObjectClass, proto,
+                                      JS_GetGlobalObject(cx));
+                if (!newobj) {
+                    ok = JS_FALSE;
+                } else {
+                    ok = js_InternalConstruct(cx, newobj,
+                                              OBJECT_TO_JSVAL(target),
+                                              argc, argv, rval);
+                    if (ok && JSVAL_IS_PRIMITIVE(*rval))
+                        *rval = OBJECT_TO_JSVAL(newobj);
+                }
             }
         } else {
             ok = js_InternalConstruct(cx, target, OBJECT_TO_JSVAL(target),
@@ -738,8 +903,19 @@ proxy_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         }
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
-    (void)obj;
     return ok;
+}
+
+static JSBool
+proxy_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    JSObject *proxy;
+
+    (void)obj;
+    /* The callee is argv[-2]; obj is the this value. */
+    proxy = JSVAL_TO_OBJECT(argv[-2]);
+    return proxy_construct_with_newtarget(cx, proxy, argc, argv, proxy, rval);
 }
 
 static JSBool
@@ -763,7 +939,8 @@ proxy_setProto(JSContext *cx, JSObject *obj, uintN slot, JSObject *proto)
             if (JSVAL_TO_BOOLEAN(res))
                 ok = JS_TRUE;
             else {
-                JS_ReportError(cx, "proxy setPrototypeOf trap returned false");
+                proxy_report_type_error(cx,
+                    "proxy setPrototypeOf trap returned false");
                 ok = JS_FALSE;
             }
         } else {
@@ -934,8 +1111,8 @@ js_ProxyGetPrototypeOf(JSContext *cx, JSObject *proxy, JSObject **protop)
             } else if (JSVAL_IS_OBJECT(res)) {
                 *protop = JSVAL_TO_OBJECT(res);
             } else {
-                JS_ReportError(cx, "proxy getPrototypeOf trap must return "
-                                 "an object or null");
+                proxy_report_type_error(cx,
+                    "proxy getPrototypeOf trap must return an object or null");
                 ok = JS_FALSE;
             }
         } else {
@@ -965,9 +1142,96 @@ js_ProxyTypeOf(JSContext *cx, JSObject *proxy)
     jsval tv;
 
     tv = OBJ_GET_SLOT(cx, proxy, JSSLOT_PROXY_TARGET);
-    if (JSVAL_IS_OBJECT(tv) && jsval_is_callable(cx, tv))
+    if (JSVAL_IS_OBJECT(tv) && !JSVAL_IS_NULL(tv) && jsval_is_callable(cx, tv))
         return JSTYPE_FUNCTION;
     return JSTYPE_OBJECT;
+}
+
+JSBool
+js_ProxyIsExtensible(JSContext *cx, JSObject *proxy, JSBool *extensiblep)
+{
+    JSObject *target;
+    jsval argv[1], res;
+    JSBool handled, ok, trapRes, targetRes;
+    JSTempValueRooter tvr;
+
+    *extensiblep = JS_TRUE;
+    if (proxy_is_revoked(cx, proxy))
+        return proxy_report_revoked(cx);
+    target = proxy_target(cx, proxy);
+    argv[0] = OBJECT_TO_JSVAL(target);
+    JS_PUSH_TEMP_ROOT(cx, 1, argv, &tvr);
+    ok = proxy_call_trap(cx, proxy, "isExtensible", 1, argv, &res, &handled);
+    if (ok) {
+        if (handled) {
+            trapRes = JSVAL_TO_BOOLEAN(res);
+            if (js_IsProxyObject(cx, target)) {
+                if (!js_ProxyIsExtensible(cx, target, &targetRes))
+                    ok = JS_FALSE;
+            } else {
+                targetRes = js_IsExtensibleObject(cx, target);
+            }
+            if (ok && trapRes != targetRes) {
+                proxy_report_type_error(cx,
+                    "'isExtensible' on proxy: trap result does not reflect extensibility of proxy target");
+                ok = JS_FALSE;
+            }
+            if (ok)
+                *extensiblep = trapRes;
+        } else if (js_IsProxyObject(cx, target)) {
+            ok = js_ProxyIsExtensible(cx, target, extensiblep);
+        } else {
+            *extensiblep = js_IsExtensibleObject(cx, target);
+        }
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+JSBool
+js_ProxyPreventExtensions(JSContext *cx, JSObject *proxy, JSBool *okp)
+{
+    JSObject *target;
+    jsval argv[1], res;
+    JSBool handled, ok, trapRes, targetExt;
+    JSTempValueRooter tvr;
+
+    *okp = JS_TRUE;
+    if (proxy_is_revoked(cx, proxy))
+        return proxy_report_revoked(cx);
+    target = proxy_target(cx, proxy);
+    argv[0] = OBJECT_TO_JSVAL(target);
+    JS_PUSH_TEMP_ROOT(cx, 1, argv, &tvr);
+    ok = proxy_call_trap(cx, proxy, "preventExtensions", 1, argv, &res,
+                         &handled);
+    if (ok) {
+        if (handled) {
+            trapRes = JSVAL_TO_BOOLEAN(res);
+            if (trapRes) {
+                if (js_IsProxyObject(cx, target)) {
+                    if (!js_ProxyIsExtensible(cx, target, &targetExt))
+                        ok = JS_FALSE;
+                } else {
+                    targetExt = js_IsExtensibleObject(cx, target);
+                }
+                if (ok && targetExt) {
+                    proxy_report_type_error(cx,
+                        "'preventExtensions' on proxy: trap returned truthy but proxy target is extensible");
+                    ok = JS_FALSE;
+                }
+            }
+            if (ok)
+                *okp = trapRes;
+        } else if (js_IsProxyObject(cx, target)) {
+            ok = js_ProxyPreventExtensions(cx, target, okp);
+        } else {
+            ok = js_PreventExtensionsObject(cx, target);
+            if (ok)
+                *okp = JS_TRUE;
+        }
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -980,7 +1244,7 @@ proxy_create(JSContext *cx, JSObject *parent, uintN argc, jsval *argv)
 
     if (argc < 2 || !JSVAL_IS_OBJECT(argv[0]) || JSVAL_IS_NULL(argv[0]) ||
         !JSVAL_IS_OBJECT(argv[1]) || JSVAL_IS_NULL(argv[1])) {
-        JS_ReportError(cx, "Proxy requires (target, handler) objects");
+        proxy_report_type_error(cx, "Proxy requires (target, handler) objects");
         return NULL;
     }
     proxy = js_NewObject(cx, &js_ProxyClass, NULL, parent);
@@ -1012,12 +1276,17 @@ proxy_constructor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 static JSBool
 revoke_call(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
+    jsval pv;
     JSObject *proxy;
 
     (void)argc;
     (void)argv;
-    proxy = JSVAL_TO_OBJECT(OBJ_GET_SLOT(cx, obj, JSSLOT_REVOKE_PROXY));
-    OBJ_SET_SLOT(cx, proxy, JSSLOT_PROXY_REVOKED, JSVAL_TRUE);
+    pv = OBJ_GET_SLOT(cx, obj, JSSLOT_REVOKE_PROXY);
+    if (JSVAL_IS_OBJECT(pv) && !JSVAL_IS_NULL(pv)) {
+        proxy = JSVAL_TO_OBJECT(pv);
+        OBJ_SET_SLOT(cx, proxy, JSSLOT_PROXY_REVOKED, JSVAL_TRUE);
+        OBJ_SET_SLOT(cx, obj, JSSLOT_REVOKE_PROXY, JSVAL_NULL);
+    }
     *rval = JSVAL_VOID;
     return JS_TRUE;
 }
@@ -1035,7 +1304,7 @@ static JSClass js_RevokeClass = {
     JS_FinalizeStub,        /* finalize */
     NULL,                   /* getObjectOps (native map) */
     NULL,                   /* checkAccess */
-    revoke_call,            /* call */
+    NULL,                   /* call */
     NULL,                   /* construct */
     NULL,                   /* xdrObject */
     NULL,                   /* hasInstance */
@@ -1047,27 +1316,44 @@ static JSBool
 proxy_revocable(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                 jsval *rval)
 {
-    JSObject *proxy, *result, *revoke;
-    jsval pv, rv;
+    JSObject *proxy, *result, *revokeObj;
+    JSFunction *revokeFn;
+    jsval roots[4];
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     (void)obj;
     proxy = proxy_create(cx, JS_GetGlobalObject(cx), argc, argv);
     if (!proxy)
         return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(proxy);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 4, roots, &tvr);
+
+    ok = JS_FALSE;
     result = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
-    if (!result)
-        return JS_FALSE;
-    revoke = js_NewObject(cx, &js_RevokeClass, NULL, NULL);
-    if (!revoke)
-        return JS_FALSE;
-    OBJ_SET_SLOT(cx, revoke, JSSLOT_REVOKE_PROXY, OBJECT_TO_JSVAL(proxy));
-    pv = OBJECT_TO_JSVAL(proxy);
-    rv = OBJECT_TO_JSVAL(revoke);
-    if (!JS_SetProperty(cx, result, "proxy", &pv) ||
-        !JS_SetProperty(cx, result, "revoke", &rv))
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(result);
-    return JS_TRUE;
+    if (result) {
+        roots[1] = OBJECT_TO_JSVAL(result);
+        revokeObj = js_NewObject(cx, &js_RevokeClass, NULL, NULL);
+        if (revokeObj) {
+            roots[2] = OBJECT_TO_JSVAL(revokeObj);
+            OBJ_SET_SLOT(cx, revokeObj, JSSLOT_REVOKE_PROXY, roots[0]);
+            revokeFn = JS_NewFunction(cx, revoke_call, 0, JSFUN_BOUND_METHOD,
+                                      revokeObj, NULL);
+            if (revokeFn) {
+                roots[3] = OBJECT_TO_JSVAL(JS_GetFunctionObject(revokeFn));
+                if (JS_SetProperty(cx, result, "proxy", &roots[0]) &&
+                    JS_SetProperty(cx, result, "revoke", &roots[3])) {
+                    *rval = roots[1];
+                    ok = JS_TRUE;
+                }
+            }
+        }
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1077,11 +1363,51 @@ static JSBool
 reflect_require_target(JSContext *cx, uintN argc, jsval *argv,
                        JSObject **targetp, const char *method)
 {
-    if (argc < 1 || !JSVAL_IS_OBJECT(argv[0])) {
-        JS_ReportError(cx, "%s target must be an object", method);
-        return JS_FALSE;
-    }
+    (void)method;
+    if (argc < 1 || !JSVAL_IS_OBJECT(argv[0]) || JSVAL_IS_NULL(argv[0]))
+        return proxy_report_type_error(cx, "Reflect target must be an object");
     *targetp = JSVAL_TO_OBJECT(argv[0]);
+    return JS_TRUE;
+}
+
+static JSBool
+reflect_get_with_receiver(JSContext *cx, JSObject *target, jsid id,
+                          jsval receiver, jsval *vp)
+{
+    JSObject *obj2, *recvObj;
+    JSProperty *prop;
+    JSScopeProperty *sprop;
+    jsval getterVal;
+
+    if (js_IsProxyObject(cx, target))
+        return proxy_get_dispatch(cx, target, id, receiver, vp);
+
+    if (!js_LookupProperty(cx, target, id, &obj2, &prop))
+        return JS_FALSE;
+    if (!prop)
+        return js_GetProperty(cx, target, id, vp);
+    if (!OBJ_IS_NATIVE(obj2)) {
+        OBJ_DROP_PROPERTY(cx, obj2, prop);
+        if (js_IsProxyObject(cx, obj2))
+            return proxy_get_dispatch(cx, obj2, id, receiver, vp);
+        return OBJ_GET_PROPERTY(cx, obj2, id, vp);
+    }
+    sprop = (JSScopeProperty *)prop;
+    if ((sprop->attrs & JSPROP_GETTER) && sprop->getter) {
+        getterVal = (jsval)sprop->getter;
+        JS_UNLOCK_OBJ(cx, obj2);
+        if (JSVAL_IS_OBJECT(receiver) && !JSVAL_IS_NULL(receiver)) {
+            recvObj = JSVAL_TO_OBJECT(receiver);
+        } else if (JSVAL_IS_NULL(receiver) || JSVAL_IS_VOID(receiver)) {
+            recvObj = JS_GetGlobalObject(cx);
+        } else if (!js_ValueToObject(cx, receiver, &recvObj)) {
+            return JS_FALSE;
+        }
+        return JS_CallFunctionValue(cx, recvObj, getterVal, 0, NULL, vp);
+    }
+    if (!js_NativeGet(cx, target, obj2, sprop, vp))
+        return JS_FALSE;
+    JS_UNLOCK_OBJ(cx, obj2);
     return JS_TRUE;
 }
 
@@ -1090,24 +1416,26 @@ reflect_get(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSObject *target;
     jsid id;
+    jsval receiver;
 
     (void)obj;
     if (!reflect_require_target(cx, argc, argv, &target, "Reflect.get"))
         return JS_FALSE;
-    if (argc < 2 || !JS_ValueToId(cx, argv[1], &id))
+    if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
         return JS_FALSE;
-    if (js_IsProxyObject(cx, target) && argc >= 3)
-        return proxy_get_dispatch(cx, target, id, argv[2], rval);
-    return js_GetProperty(cx, target, id, rval);
+    receiver = argc >= 3 ? argv[2] : OBJECT_TO_JSVAL(target);
+    return reflect_get_with_receiver(cx, target, id, receiver, rval);
 }
 
 static JSBool
 reflect_set(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
-    JSObject *target;
+    JSObject *target, *obj2, *recvObj;
+    JSProperty *prop;
+    JSScopeProperty *sprop;
     jsid id;
-    jsval v;
-    JSBool ok;
+    jsval v, receiver, setterVal, ignored;
+    JSBool ok, trapok;
 
     (void)obj;
     if (!reflect_require_target(cx, argc, argv, &target, "Reflect.set"))
@@ -1115,6 +1443,42 @@ reflect_set(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
         return JS_FALSE;
     v = argc >= 3 ? argv[2] : JSVAL_VOID;
+    receiver = argc >= 4 ? argv[3] : OBJECT_TO_JSVAL(target);
+    if (js_IsProxyObject(cx, target)) {
+        ok = proxy_set_dispatch(cx, target, id, &v, receiver, &trapok);
+        if (ok)
+            *rval = BOOLEAN_TO_JSVAL(trapok);
+        return ok;
+    }
+    if (argc >= 4) {
+        if (!js_LookupProperty(cx, target, id, &obj2, &prop))
+            return JS_FALSE;
+        if (prop) {
+            if (OBJ_IS_NATIVE(obj2)) {
+                sprop = (JSScopeProperty *)prop;
+                if ((sprop->attrs & JSPROP_SETTER) && sprop->setter) {
+                    setterVal = (jsval)sprop->setter;
+                    JS_UNLOCK_OBJ(cx, obj2);
+                    if (JSVAL_IS_OBJECT(receiver) && !JSVAL_IS_NULL(receiver)) {
+                        recvObj = JSVAL_TO_OBJECT(receiver);
+                    } else if (JSVAL_IS_NULL(receiver) || JSVAL_IS_VOID(receiver)) {
+                        recvObj = JS_GetGlobalObject(cx);
+                    } else if (!js_ValueToObject(cx, receiver, &recvObj)) {
+                        return JS_FALSE;
+                    }
+                    ignored = JSVAL_VOID;
+                    ok = JS_CallFunctionValue(cx, recvObj, setterVal, 1, &v,
+                                              &ignored);
+                    if (ok)
+                        *rval = JSVAL_TRUE;
+                    return ok;
+                }
+                JS_UNLOCK_OBJ(cx, obj2);
+            } else {
+                OBJ_DROP_PROPERTY(cx, obj2, prop);
+            }
+        }
+    }
     ok = OBJ_SET_PROPERTY(cx, target, id, &v);
     if (ok)
         *rval = JSVAL_TRUE;
@@ -1158,9 +1522,9 @@ reflect_build_args(JSContext *cx, jsval argsv, jsval **argvp, uintN *argcp)
     *argcp = 0;
     if (JSVAL_IS_VOID(argsv) || JSVAL_IS_NULL(argsv))
         return JS_TRUE;
-    if (!JSVAL_IS_OBJECT(argsv)) {
-        JS_ReportError(cx, "Reflect arguments list must be an object");
-        return JS_FALSE;
+    if (!JSVAL_IS_OBJECT(argsv) || JSVAL_IS_NULL(argsv)) {
+        return proxy_report_type_error(cx,
+            "Reflect arguments list must be an object");
     }
     arr = JSVAL_TO_OBJECT(argsv);
     if (!js_GetLengthProperty(cx, arr, &len))
@@ -1224,7 +1588,7 @@ static JSBool
 reflect_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                   jsval *rval)
 {
-    JSObject *target, *newobj, *proto;
+    JSObject *target, *newTargetObj, *newobj, *proto;
     jsval *cargv, fval, protov;
     uintN cargc;
     JSBool ok;
@@ -1234,13 +1598,21 @@ reflect_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!reflect_require_target(cx, argc, argv, &target, "Reflect.construct"))
         return JS_FALSE;
     fval = OBJECT_TO_JSVAL(target);
-    if (!(VALUE_IS_FUNCTION(cx, fval) ||
-          ((target->map->ops == &js_ObjectOps)
-           ? OBJ_GET_CLASS(cx, target)->construct != NULL
-           : target->map->ops->construct != NULL))) {
+    if (!jsval_is_constructor(cx, fval)) {
         JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
                              JSMSG_NOT_CONSTRUCTOR, "Reflect.construct target");
         return JS_FALSE;
+    }
+    if (argc >= 3) {
+        if (!jsval_is_constructor(cx, argv[2])) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_NOT_CONSTRUCTOR,
+                                 "Reflect.construct newTarget");
+            return JS_FALSE;
+        }
+        newTargetObj = JSVAL_TO_OBJECT(argv[2]);
+    } else {
+        newTargetObj = target;
     }
     if (!reflect_build_args(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &cargv,
                             &cargc))
@@ -1248,16 +1620,14 @@ reflect_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (cargv)
         JS_PUSH_TEMP_ROOT(cx, cargc, cargv, &tvr);
     if (js_IsProxyObject(cx, target)) {
-        /* The construct trap receives the arguments and returns the result. */
-        ok = js_InternalConstruct(cx, target, fval, cargc, cargv, rval);
+        ok = proxy_construct_with_newtarget(cx, target, cargc, cargv,
+                                            newTargetObj, rval);
     } else {
-        /* Like js_InvokeConstructor: create the new object with the
-           constructor's "prototype" property as its [[Prototype]]. */
         proto = NULL;
-        if (!JS_GetProperty(cx, target, "prototype", &protov))
+        if (!JS_GetProperty(cx, newTargetObj, "prototype", &protov)) {
             ok = JS_FALSE;
-        else {
-            if (JSVAL_IS_OBJECT(protov))
+        } else {
+            if (JSVAL_IS_OBJECT(protov) && !JSVAL_IS_NULL(protov))
                 proto = JSVAL_TO_OBJECT(protov);
             newobj = js_NewObject(cx, &js_ObjectClass, proto,
                                   JS_GetGlobalObject(cx));
@@ -1279,39 +1649,300 @@ reflect_construct(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 }
 
 static JSBool
-reflect_ownKeys(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
-                jsval *rval)
+proxy_str_to_index(const jschar *chars, uintN len, uint32 *idxp)
 {
-    JSObject *target, *arr;
+    uintN i;
+    uint32 val, d;
+
+    if (len == 0)
+        return JS_FALSE;
+    if (len == 1 && chars[0] == '0') {
+        *idxp = 0;
+        return JS_TRUE;
+    }
+    if (chars[0] < '1' || chars[0] > '9')
+        return JS_FALSE;
+    val = 0;
+    for (i = 0; i < len; i++) {
+        if (chars[i] < '0' || chars[i] > '9')
+            return JS_FALSE;
+        d = (uint32)(chars[i] - '0');
+        if (val > (0xfffffffeU - d) / 10U)
+            return JS_FALSE;
+        val = val * 10U + d;
+    }
+    *idxp = val;
+    return JS_TRUE;
+}
+
+static JSBool
+reflect_ownKeys_native(JSContext *cx, JSObject *target, jsval *rval)
+{
+    JSClass *clasp;
+    JSScope *scope;
+    JSScopeProperty *sprop;
     JSIdArray *ida;
+    jsid *ids;
+    uint32 *idxArr;
+    jsval *strKeys, *symKeys;
+    jsint n, i, j, pos, nIdx, nStr, nSym, outIdx;
+    jsuint u;
+    JSString *s;
+    JSObject *arr, *ko;
     jsval v;
-    jsint i;
     JSTempValueRooter tvr;
 
-    (void)obj;
-    if (!reflect_require_target(cx, argc, argv, &target, "Reflect.ownKeys"))
-        return JS_FALSE;
-    ida = JS_Enumerate(cx, target);
-    if (!ida)
-        return JS_FALSE;
-    arr = JS_NewArrayObject(cx, 0, NULL);
-    if (!arr) {
+    clasp = OBJ_GET_CLASS(cx, target);
+    if (!(clasp->flags & JSCLASS_NEW_ENUMERATE)) {
+        if (!clasp->enumerate(cx, target))
+            return JS_FALSE;
+    }
+
+    if (!OBJ_IS_NATIVE(target)) {
+        ida = JS_Enumerate(cx, target);
+        if (!ida)
+            return JS_FALSE;
+        arr = JS_NewArrayObject(cx, 0, NULL);
+        if (!arr) {
+            JS_DestroyIdArray(cx, ida);
+            return JS_FALSE;
+        }
+        JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvr);
+        for (i = 0; i < ida->length; i++) {
+            if (!JS_IdToValue(cx, ida->vector[i], &v)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                JS_DestroyIdArray(cx, ida);
+                return JS_FALSE;
+            }
+            if (JSVAL_IS_INT(v)) {
+                s = js_NumberToString(cx, (jsdouble)JSVAL_TO_INT(v));
+                if (!s) {
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    JS_DestroyIdArray(cx, ida);
+                    return JS_FALSE;
+                }
+                v = STRING_TO_JSVAL(s);
+            }
+            if (!JS_SetElement(cx, arr, i, &v)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                JS_DestroyIdArray(cx, ida);
+                return JS_FALSE;
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
         JS_DestroyIdArray(cx, ida);
+        *rval = OBJECT_TO_JSVAL(arr);
+        return JS_TRUE;
+    }
+
+    JS_LOCK_OBJ(cx, target);
+    scope = OBJ_SCOPE(target);
+    n = 0;
+    for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+        if (!(sprop->flags & SPROP_IS_ALIAS) &&
+            (!SCOPE_HAD_MIDDLE_DELETE(scope) ||
+             SCOPE_HAS_PROPERTY(scope, sprop))) {
+            n++;
+        }
+    }
+    if (n == 0) {
+        JS_UNLOCK_OBJ(cx, target);
+        arr = JS_NewArrayObject(cx, 0, NULL);
+        if (!arr)
+            return JS_FALSE;
+        *rval = OBJECT_TO_JSVAL(arr);
+        return JS_TRUE;
+    }
+    ids = (jsid *)JS_malloc(cx, (size_t)n * sizeof(jsid));
+    if (!ids) {
+        JS_UNLOCK_OBJ(cx, target);
         return JS_FALSE;
     }
+    pos = n;
+    for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+        if (!(sprop->flags & SPROP_IS_ALIAS) &&
+            (!SCOPE_HAD_MIDDLE_DELETE(scope) ||
+             SCOPE_HAS_PROPERTY(scope, sprop))) {
+            ids[--pos] = sprop->id;
+        }
+    }
+    JS_UNLOCK_OBJ(cx, target);
+
+    idxArr = (uint32 *)JS_malloc(cx, (size_t)n * sizeof(uint32));
+    strKeys = (jsval *)JS_malloc(cx, (size_t)n * sizeof(jsval));
+    symKeys = (jsval *)JS_malloc(cx, (size_t)n * sizeof(jsval));
+    if (!idxArr || !strKeys || !symKeys) {
+        JS_free(cx, ids);
+        if (idxArr)
+            JS_free(cx, idxArr);
+        if (strKeys)
+            JS_free(cx, strKeys);
+        if (symKeys)
+            JS_free(cx, symKeys);
+        return JS_FALSE;
+    }
+
+    nIdx = 0;
+    nStr = 0;
+    nSym = 0;
+    for (i = 0; i < n; i++) {
+        if (JSID_IS_INT(ids[i])) {
+            jsint iv = JSID_TO_INT(ids[i]);
+            if (iv >= 0) {
+                idxArr[nIdx++] = (uint32)iv;
+            } else {
+                s = js_NumberToString(cx, (jsdouble)iv);
+                if (!s)
+                    goto fail_alloc;
+                strKeys[nStr++] = STRING_TO_JSVAL(s);
+            }
+        } else if (JSID_IS_ATOM(ids[i])) {
+            s = ATOM_TO_STRING(JSID_TO_ATOM(ids[i]));
+            if (proxy_str_to_index(JSSTRING_CHARS(s), JSSTRING_LENGTH(s), &u)) {
+                idxArr[nIdx++] = u;
+            } else {
+                strKeys[nStr++] = STRING_TO_JSVAL(s);
+            }
+        } else if (JSID_IS_OBJECT(ids[i])) {
+            ko = JSID_TO_OBJECT(ids[i]);
+            if (ko && OBJ_GET_CLASS(cx, ko) == &js_SymbolClass)
+                symKeys[nSym++] = OBJECT_TO_JSVAL(ko);
+        }
+    }
+
+    for (i = 1; i < nIdx; i++) {
+        uint32 key = idxArr[i];
+        j = i - 1;
+        while (j >= 0 && idxArr[j] > key) {
+            idxArr[j + 1] = idxArr[j];
+            j--;
+        }
+        idxArr[j + 1] = key;
+    }
+
+    arr = JS_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        goto fail_alloc;
     JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvr);
-    for (i = 0; i < ida->length; i++) {
-        if (!JS_IdToValue(cx, ida->vector[i], &v) ||
-            !JS_SetElement(cx, arr, i, &v)) {
+
+    outIdx = 0;
+    for (i = 0; i < nIdx; i++) {
+        s = js_NumberToString(cx, (jsdouble)idxArr[i]);
+        if (!s) {
             JS_POP_TEMP_ROOT(cx, &tvr);
-            JS_DestroyIdArray(cx, ida);
+            goto fail_alloc;
+        }
+        v = STRING_TO_JSVAL(s);
+        if (!JS_SetElement(cx, arr, outIdx++, &v)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            goto fail_alloc;
+        }
+    }
+    for (i = 0; i < nStr; i++) {
+        if (!JS_SetElement(cx, arr, outIdx++, &strKeys[i])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            goto fail_alloc;
+        }
+    }
+    for (i = 0; i < nSym; i++) {
+        if (!JS_SetElement(cx, arr, outIdx++, &symKeys[i])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            goto fail_alloc;
+        }
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    JS_free(cx, ids);
+    JS_free(cx, idxArr);
+    JS_free(cx, strKeys);
+    JS_free(cx, symKeys);
+    *rval = OBJECT_TO_JSVAL(arr);
+    return JS_TRUE;
+
+  fail_alloc:
+    JS_free(cx, ids);
+    JS_free(cx, idxArr);
+    JS_free(cx, strKeys);
+    JS_free(cx, symKeys);
+    return JS_FALSE;
+}
+
+static JSBool
+proxy_ownKeys_array(JSContext *cx, JSObject *proxy, jsval *rval)
+{
+    JSObject *target, *trapArr, *outArr;
+    jsval argv[1], res, v, roots[2];
+    JSBool handled, ok;
+    jsuint len, i;
+    JSTempValueRooter tvr;
+
+    if (proxy_is_revoked(cx, proxy))
+        return proxy_report_revoked(cx);
+    target = proxy_target(cx, proxy);
+    argv[0] = OBJECT_TO_JSVAL(target);
+    res = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 1, argv, &tvr);
+    ok = proxy_call_trap(cx, proxy, "ownKeys", 1, argv, &res, &handled);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    if (!ok)
+        return JS_FALSE;
+    if (!handled) {
+        if (js_IsProxyObject(cx, target))
+            return proxy_ownKeys_array(cx, target, rval);
+        return reflect_ownKeys_native(cx, target, rval);
+    }
+    if (!JSVAL_IS_OBJECT(res) || JSVAL_IS_NULL(res)) {
+        return proxy_report_type_error(cx,
+            "proxy ownKeys trap must return an object");
+    }
+    trapArr = JSVAL_TO_OBJECT(res);
+    roots[0] = res;
+    roots[1] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    if (!js_GetLengthProperty(cx, trapArr, &len)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    outArr = JS_NewArrayObject(cx, 0, NULL);
+    if (!outArr) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    roots[1] = OBJECT_TO_JSVAL(outArr);
+    for (i = 0; i < len; i++) {
+        if (!JS_GetElement(cx, trapArr, (jsint)i, &v)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        if (!(JSVAL_IS_STRING(v) ||
+              (JSVAL_IS_OBJECT(v) && !JSVAL_IS_NULL(v) &&
+               OBJ_GET_CLASS(cx, JSVAL_TO_OBJECT(v)) == &js_SymbolClass))) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return proxy_report_type_error(cx,
+                "proxy ownKeys trap element must be a string or symbol");
+        }
+        if (!JS_SetElement(cx, outArr, (jsint)i, &v)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
         }
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
-    JS_DestroyIdArray(cx, ida);
-    *rval = OBJECT_TO_JSVAL(arr);
+    *rval = OBJECT_TO_JSVAL(outArr);
     return JS_TRUE;
+}
+
+static JSBool
+reflect_ownKeys(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                jsval *rval)
+{
+    JSObject *target;
+
+    (void)obj;
+    if (!reflect_require_target(cx, argc, argv, &target, "Reflect.ownKeys"))
+        return JS_FALSE;
+    if (js_IsProxyObject(cx, target))
+        return proxy_ownKeys_array(cx, target, rval);
+    return reflect_ownKeys_native(cx, target, rval);
 }
 
 static JSBool
@@ -1329,10 +1960,9 @@ reflect_defineProperty(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!reflect_require_target(cx, argc, argv, &target,
                                 "Reflect.defineProperty"))
         return JS_FALSE;
-    if (argc < 3 || !JSVAL_IS_OBJECT(argv[2])) {
-        JS_ReportError(cx, "Reflect.defineProperty descriptor must be an "
-                     "object");
-        return JS_FALSE;
+    if (argc < 3 || !JSVAL_IS_OBJECT(argv[2]) || JSVAL_IS_NULL(argv[2])) {
+        return proxy_report_type_error(cx,
+            "Reflect.defineProperty descriptor must be an object");
     }
     desc = JSVAL_TO_OBJECT(argv[2]);
     if (!JS_ValueToId(cx, argc >= 2 ? argv[1] : JSVAL_VOID, &id))
@@ -1413,15 +2043,58 @@ reflect_setPrototypeOf(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                                 "Reflect.setPrototypeOf"))
         return JS_FALSE;
     if (argc < 2 || (!JSVAL_IS_NULL(argv[1]) && !JSVAL_IS_OBJECT(argv[1]))) {
-        JS_ReportError(cx, "Reflect.setPrototypeOf prototype must be an "
-                     "object or null");
-        return JS_FALSE;
+        return proxy_report_type_error(cx,
+            "Reflect.setPrototypeOf prototype must be an object or null");
     }
     proto = JSVAL_IS_NULL(argv[1]) ? NULL : JSVAL_TO_OBJECT(argv[1]);
     ok = JS_SetPrototype(cx, target, proto);
     if (ok)
         *rval = JSVAL_TRUE;
     return ok;
+}
+
+static JSBool
+reflect_isExtensible(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                     jsval *rval)
+{
+    JSObject *target;
+    JSBool extensible;
+
+    (void)obj;
+    if (!reflect_require_target(cx, argc, argv, &target,
+                                "Reflect.isExtensible"))
+        return JS_FALSE;
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxyIsExtensible(cx, target, &extensible))
+            return JS_FALSE;
+    } else {
+        extensible = js_IsExtensibleObject(cx, target);
+    }
+    *rval = BOOLEAN_TO_JSVAL(extensible);
+    return JS_TRUE;
+}
+
+static JSBool
+reflect_preventExtensions(JSContext *cx, JSObject *obj, uintN argc,
+                          jsval *argv, jsval *rval)
+{
+    JSObject *target;
+    JSBool ok;
+
+    (void)obj;
+    if (!reflect_require_target(cx, argc, argv, &target,
+                                "Reflect.preventExtensions"))
+        return JS_FALSE;
+    if (js_IsProxyObject(cx, target)) {
+        if (!js_ProxyPreventExtensions(cx, target, &ok))
+            return JS_FALSE;
+        *rval = BOOLEAN_TO_JSVAL(ok);
+        return JS_TRUE;
+    }
+    if (!js_PreventExtensionsObject(cx, target))
+        return JS_FALSE;
+    *rval = JSVAL_TRUE;
+    return JS_TRUE;
 }
 
 static JSFunctionSpec reflect_functions[] = {
@@ -1436,6 +2109,8 @@ static JSFunctionSpec reflect_functions[] = {
     {"getOwnPropertyDescriptor", reflect_getOwnPropertyDescriptor, 2, 0, 0},
     {"getPrototypeOf",          reflect_getPrototypeOf,           1, 0, 0},
     {"setPrototypeOf",          reflect_setPrototypeOf,           2, 0, 0},
+    {"isExtensible",            reflect_isExtensible,             1, 0, 0},
+    {"preventExtensions",       reflect_preventExtensions,        1, 0, 0},
     {0, 0, 0, 0, 0}
 };
 
