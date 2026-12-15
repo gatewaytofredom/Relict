@@ -712,17 +712,24 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 /* Parse a class method as a function expression node, mirroring the core of
    FunctionDef (formals incl. destructuring/rest/defaults, then body).  The
    current token must be '('. */
+extern JSParseNode *
+MakeAsyncBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+              JSParseNode *genFnNode);
+
 static JSParseNode *
 ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
-                    JSAtom *funAtom, JSBool isGenerator)
+                    JSAtom *funAtom, JSBool isGenerator, JSBool isAsync,
+                    JSParseNode **innerBodyOut)
 {
     JSParseNode *pn, *body, *item, *list = NULL;
     JSTreeContext funtc;
-    JSFunction *fun;
+    JSFunction *fun, *outerFun;
     JSObject *varobj;
-    JSAtom *objAtom;
+    JSAtom *objAtom, *outerObjAtom;
     JSTokenType tt;
 
+    outerFun = NULL;
+    outerObjAtom = NULL;
     varobj = cx->fp->varobj;
     fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, funAtom);
     if (!fun)
@@ -735,6 +742,21 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (isGenerator)
         funtc.flags |= TCF_FUN_IS_GENERATOR;
 #endif
+    if (isAsync) {
+        outerFun = fun;
+        outerObjAtom = objAtom;
+        fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
+        if (!fun)
+            return NULL;
+        objAtom = js_AtomizeObject(cx, fun->object, 0);
+        if (!objAtom)
+            return NULL;
+        isGenerator = JS_TRUE;
+#if JS_HAS_GENERATORS
+        funtc.flags |= TCF_FUN_IS_GENERATOR;
+#endif
+        funtc.flags |= TCF_FUN_IS_ASYNC;
+    }
     pn = NewParseNode(cx, ts, PN_FUNC, tc);
     if (!pn)
         return NULL;
@@ -1046,8 +1068,41 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     }
 #endif
 
-    if (funtc.flags & TCF_FUN_HEAVYWEIGHT)
+    if (funtc.flags & TCF_FUN_HEAVYWEIGHT) {
         fun->flags |= JSFUN_HEAVYWEIGHT;
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
+
+    if (innerBodyOut)
+        *innerBodyOut = body;
+
+    if (isAsync) {
+        JSParseNode *genFnNode;
+        JSTreeContext outertc;
+
+        genFnNode = NewParseNode(cx, ts, PN_FUNC, tc);
+        if (!genFnNode)
+            return NULL;
+        genFnNode->pn_type = TOK_FUNCTION;
+        genFnNode->pn_op = JSOP_ANONFUNOBJ;
+        genFnNode->pn_funAtom = objAtom;
+        genFnNode->pn_body = body;
+        genFnNode->pn_flags = funtc.flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS);
+        genFnNode->pn_tryCount = funtc.tryCount;
+        TREE_CONTEXT_FINISH(&funtc);
+
+        outerFun->nargs = fun->nargs;
+        outerFun->flags |= JSFUN_INTERPRETED | JSFUN_HEAVYWEIGHT;
+        fun = outerFun;
+        objAtom = outerObjAtom;
+        TREE_CONTEXT_INIT(&outertc);
+        outertc.flags |= TCF_IN_FUNCTION | TCF_FUN_HEAVYWEIGHT;
+        body = MakeAsyncBody(cx, ts, &outertc, genFnNode);
+        if (!body)
+            return NULL;
+        funtc = outertc;
+        tc->flags |= TCF_FUN_HEAVYWEIGHT;
+    }
 
     pn->pn_funAtom = objAtom;
     pn->pn_op = funAtom ? JSOP_NAMEDFUNOBJ : JSOP_ANONFUNOBJ;
@@ -1147,7 +1202,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 {
     JSAtom *extendsAtom, *staticAtom, *ctorAtom, *superAtom, *prototypeAtom;
     JSAtom *protoAtom, *callAtom, *applyAtom, *argumentsAtom, *nameAtom;
-    JSAtom *getAtom, *setAtom, *defGetterAtom, *defSetterAtom;
+    JSAtom *getAtom, *setAtom, *defGetterAtom, *defSetterAtom, *asyncAtom;
     JSParseNode *superExpr, *members, *block, *ctorFn, *pn, *k;
     JSParseNode *instFields, *staticFields;
     JSTokenType tt;
@@ -1169,9 +1224,11 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     setAtom = js_Atomize(cx, "set", 3, 0);
     defGetterAtom = js_Atomize(cx, "__defineGetter__", 16, 0);
     defSetterAtom = js_Atomize(cx, "__defineSetter__", 16, 0);
+    asyncAtom = js_Atomize(cx, "async", 5, 0);
     if (!extendsAtom || !staticAtom || !ctorAtom || !superAtom ||
         !prototypeAtom || !callAtom || !applyAtom || !argumentsAtom ||
-        !getAtom || !setAtom || !defGetterAtom || !defSetterAtom)
+        !getAtom || !setAtom || !defGetterAtom || !defSetterAtom ||
+        !asyncAtom)
         return NULL;
 
     /* Optional class name; anonymous classes only in expression context. */
@@ -1220,12 +1277,14 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
     for (;;) {
         JSAtom *methodAtom;
-        JSParseNode *methodFn, *nameNode, *base, *lhs, *assign, *semi;
+        JSParseNode *methodFn, *innerBody, *nameNode, *base, *lhs, *assign, *semi;
         JSParseNode *nameExpr;
-        JSBool isGenerator;
+        JSBool isGenerator, isAsync;
 
         nameExpr = NULL;
+        innerBody = NULL;
         isGenerator = JS_FALSE;
+        isAsync = JS_FALSE;
         tt = js_GetToken(cx, ts);
         if (tt == TOK_RC)
             break;
@@ -1239,6 +1298,28 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             tt = js_GetToken(cx, ts);
             if (tt == TOK_ERROR)
                 return NULL;
+        }
+        /* Class async method: async m() {}, static async m() {},
+           async [k]() {}, while keeping async() {} / async = 1 as plain
+           members named "async". */
+        if (tt == TOK_NAME && CURRENT_TOKEN(ts).t_atom == asyncAtom) {
+            JSTokenType ptt;
+
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            ptt = js_PeekToken(cx, ts);
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            if (ptt == TOK_NAME || ptt == TOK_STRING || ptt == TOK_LB
+#if JS_HAS_GENERATORS
+                || ptt == TOK_STAR
+#endif
+                ) {
+                isAsync = JS_TRUE;
+                ts->flags |= TSF_KEYWORD_IS_NAME;
+                tt = js_GetToken(cx, ts);
+                ts->flags &= ~TSF_KEYWORD_IS_NAME;
+                if (tt == TOK_ERROR)
+                    return NULL;
+            }
         }
 #if JS_HAS_GENERATORS
         if (tt == TOK_STAR) {
@@ -1267,7 +1348,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             methodAtom = CURRENT_TOKEN(ts).t_atom;
         }
         accKind = 0;
-        if (!isGenerator && tt == TOK_NAME &&
+        if (!isGenerator && !isAsync && tt == TOK_NAME &&
             (methodAtom == getAtom || methodAtom == setAtom) &&
             js_PeekToken(cx, ts) != TOK_LP) {
             JSTokenType ptt;
@@ -1307,7 +1388,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
          * on the class object after the class definition.
          */
         {
-            JSTokenType ftt = (!isGenerator && accKind == 0)
+            JSTokenType ftt = (!isGenerator && !isAsync && accKind == 0)
                               ? js_PeekToken(cx, ts) : TOK_ERROR;
             if (ftt == TOK_ASSIGN || ftt == TOK_SEMI || ftt == TOK_RC) {
             JSParseNode *init, *field, **listp;
@@ -1346,14 +1427,16 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             continue;
             }
         }
-        if (!isStatic && isGenerator && !nameExpr && methodAtom == ctorAtom) {
+        if (!isStatic && (isGenerator || isAsync) && !nameExpr &&
+            methodAtom == ctorAtom) {
             js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
                                         JSMSG_BAD_PROP_ID);
             return NULL;
         }
-        isCtor = (!isStatic && !isGenerator && !accKind && !nameExpr &&
-                  methodAtom == ctorAtom);
-        methodFn = ParseMethodFunction(cx, ts, tc, methodAtom, isGenerator);
+        isCtor = (!isStatic && !isGenerator && !isAsync && !accKind &&
+                  !nameExpr && methodAtom == ctorAtom);
+        methodFn = ParseMethodFunction(cx, ts, tc, methodAtom, isGenerator,
+                                       isAsync, &innerBody);
         if (!methodFn)
             return NULL;
         if (superExpr) {
@@ -1366,7 +1449,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 rwThisSlot = ctorThisSlot;
                 rwSupSlot = ctorSupSlot;
             }
-            if (!RewriteSuperTree(cx, ts, tc, methodFn->pn_body, superExpr,
+            if (!RewriteSuperTree(cx, ts, tc, innerBody, superExpr,
                                   superAtom, prototypeAtom, callAtom, applyAtom,
                                   protoAtom, rwThisSlot, rwSupSlot))
                 return NULL;

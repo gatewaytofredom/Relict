@@ -999,7 +999,7 @@ BindDestructuringArg(JSContext *cx, BindData *data, JSAtom *atom,
 }
 #endif /* JS_HAS_DESTRUCTURING */
 
-static JSParseNode *
+JSParseNode *
 MakeAsyncBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSParseNode *genFnNode)
 {
