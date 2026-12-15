@@ -33,7 +33,7 @@ function check(id, cond, msg) {
 
   var syntaxErr = false;
   try {
-    new Function("return new.target;");
+    eval("new.target;");
   } catch (e) {
     syntaxErr = (e && e.name === "SyntaxError");
   }
