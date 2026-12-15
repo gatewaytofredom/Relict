@@ -978,6 +978,36 @@ nsLocation::ToString(nsAString& aReturn)
   return GetHref(aReturn);
 }
 
+NS_IMETHODIMP
+nsLocation::GetOrigin(nsAString& aOrigin)
+{
+  aOrigin.Truncate();
+
+  nsCOMPtr<nsIURI> uri;
+  nsresult result = GetURI(getter_AddRefs(uri), PR_TRUE);
+
+  if (uri) {
+    nsCAutoString scheme;
+    result = uri->GetScheme(scheme);
+
+    if (NS_SUCCEEDED(result)) {
+      nsCAutoString hostport;
+      nsresult hpResult = uri->GetHostPort(hostport);
+
+      if (NS_SUCCEEDED(hpResult) && !hostport.IsEmpty() &&
+          !scheme.EqualsLiteral("file")) {
+        nsCAutoString origin;
+        origin = scheme + NS_LITERAL_CSTRING("://") + hostport;
+        AppendUTF8toUTF16(origin, aOrigin);
+      } else {
+        aOrigin.Assign(NS_LITERAL_STRING("null"));
+      }
+    }
+  }
+
+  return result;
+}
+
 nsresult
 nsLocation::GetSourceDocument(JSContext* cx, nsIDocument** aDocument)
 {

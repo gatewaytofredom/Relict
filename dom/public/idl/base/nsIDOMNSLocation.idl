@@ -42,4 +42,5 @@
 interface nsIDOMNSLocation : nsISupports
 {
   void                      reload(/* ... */);
+  readonly attribute DOMString origin;
 };

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla window.location.origin and iframe postMessage test</title>
+</head>
+<body>
+<h1>RetroZilla window.location.origin and iframe postMessage test</h1>
+<div id="results">running...</div>
+<script type="text/javascript">
+(function() {
+  var failures = 0;
+  function check(id, name, cond) {
+    var div = document.getElementById('results');
+    var line = document.createElement('div');
+    line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+    div.appendChild(line);
+    if (!cond) failures++;
+  }
+
+  // 1. window.location.origin
+  var expectedOrigin = (location.protocol === 'file:' || !location.host)
+    ? 'null'
+    : (location.protocol + '//' + location.host);
+  var locOrigin = window.location.origin;
+  var docLocOrigin = document.location.origin;
+  check('location-origin',
+    'window.location.origin=' + locOrigin + ' expected=' + expectedOrigin,
+    typeof locOrigin === 'string' &&
+    locOrigin === expectedOrigin &&
+    docLocOrigin === expectedOrigin);
+
+  // 2. parent <-> iframe postMessage and e.source === iframe.contentWindow
+  var done = false;
+  var ifr = document.createElement('iframe');
+  document.body.appendChild(ifr);
+
+  var childDoc = ifr.contentDocument || ifr.contentWindow.document;
+  childDoc.open();
+  childDoc.write(
+    '<!DOCTYPE html><html><body><script>' +
+    'window.addEventListener("message", function(ev) {' +
+    '  ev.source.postMessage({' +
+    '    echoMsg: ev.data && ev.data.msg,' +
+    '    isDate: !!(ev.data && ev.data.d instanceof Date),' +
+    '    time: (ev.data && ev.data.d && ev.data.d.getTime) ? ev.data.d.getTime() : 0,' +
+    '    parentMatch: ev.source === window.parent' +
+    '  }, "*");' +
+    '}, false);' +
+    '<\/script></body></html>'
+  );
+  childDoc.close();
+
+  function finish() {
+    var summary = document.createElement('div');
+    summary.appendChild(document.createTextNode(failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'));
+    document.getElementById('results').appendChild(summary);
+  }
+
+  window.addEventListener('message', function(e) {
+    if (done) return;
+    if (e.data && e.data.echoMsg === 'hello-iframe') {
+      done = true;
+      check('iframe-postmessage',
+        'e.source===ifr.contentWindow=' + (e.source === ifr.contentWindow) +
+        ' parentMatch=' + e.data.parentMatch +
+        ' isDate=' + e.data.isDate +
+        ' time=' + e.data.time,
+        e.source === ifr.contentWindow &&
+        e.data.parentMatch === true &&
+        e.data.isDate === true &&
+        e.data.time === 1700000000000);
+      finish();
+    }
+  }, false);
+
+  ifr.contentWindow.postMessage({ msg: 'hello-iframe', d: new Date(1700000000000) }, '*');
+
+  setTimeout(function() {
+    if (!done) {
+      done = true;
+      check('iframe-postmessage', 'timed out waiting for iframe reply', false);
+      finish();
+    }
+  }, 1500);
+})();
+</script>
+</body>
+</html>

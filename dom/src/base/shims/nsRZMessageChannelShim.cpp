@@ -39,6 +39,17 @@
 
 #include "nsGlobalWindow.h"
 #include "nsContentUtils.h"
+#include "nsIScriptGlobalObject.h"
+#include "nsIScriptContext.h"
+#include "nsIScriptObjectPrincipal.h"
+#include "nsIPrincipal.h"
+#include "nsIURI.h"
+#include "nsIJARURI.h"
+#include "nsJSUtils.h"
+#include "nsIDOMWindow.h"
+#include "nsPIDOMWindow.h"
+#include "nsIXPConnect.h"
+#include "jsdbgapi.h"
 
 /* RetroZilla: window.postMessage, MessageChannel and MessagePort.
    Gecko 1.8 has none of these, so this lazy shim installs:
@@ -67,6 +78,99 @@ RZMessagingShimPrefEnabled(void)
   return nsContentUtils::GetBoolPref(RZ_MESSAGING_SHIM_PREF, PR_TRUE);
 }
 
+/* Return { source: <caller outer Window>, origin: <caller origin> } by
+   walking past postMessage's own JS frame to the caller's scripted frame. */
+static JSBool
+RZGetCallerInfo(JSContext* cx, JSObject* obj, uintN argc,
+                jsval* argv, jsval* rval)
+{
+  JSStackFrame* fp = nsnull;
+  JSStackFrame* firstScripted = nsnull;
+  JSStackFrame* callerScripted = nsnull;
+  while ((fp = ::JS_FrameIterator(cx, &fp)) != nsnull) {
+    if (!::JS_GetFrameScript(cx, fp)) {
+      continue;
+    }
+    if (!firstScripted) {
+      firstScripted = fp;
+    } else {
+      callerScripted = fp;
+      break;
+    }
+  }
+
+  JSStackFrame* targetFrame = callerScripted ? callerScripted : firstScripted;
+  nsIScriptGlobalObject* sgo = nsnull;
+  if (targetFrame) {
+    JSObject* scope = ::JS_GetFrameScopeChain(cx, targetFrame);
+    if (scope) {
+      sgo = nsJSUtils::GetStaticScriptGlobal(cx, scope);
+    }
+  }
+  if (!sgo) {
+    sgo = nsJSUtils::GetDynamicScriptGlobal(cx);
+  }
+
+  JSObject* res = ::JS_NewObject(cx, nsnull, nsnull, nsnull);
+  if (!res) {
+    return JS_FALSE;
+  }
+  *rval = OBJECT_TO_JSVAL(res);
+
+  nsCAutoString originStr;
+  originStr.AssignLiteral("null");
+
+  if (sgo) {
+    nsCOMPtr<nsPIDOMWindow> pwin = do_QueryInterface(sgo);
+    nsIDOMWindow* outerWin = pwin ? pwin->GetOuterWindow() : nsnull;
+    if (outerWin) {
+      nsCOMPtr<nsIXPConnectJSObjectHolder> holder;
+      nsresult rv = nsContentUtils::XPConnect()->WrapNative(
+        cx, obj, outerWin, NS_GET_IID(nsIDOMWindow), getter_AddRefs(holder));
+      if (NS_SUCCEEDED(rv) && holder) {
+        JSObject* winObj = nsnull;
+        holder->GetJSObject(&winObj);
+        if (winObj) {
+          jsval srcVal = OBJECT_TO_JSVAL(winObj);
+          ::JS_SetProperty(cx, res, "source", &srcVal);
+        }
+      }
+    }
+
+    nsCOMPtr<nsIScriptObjectPrincipal> sop = do_QueryInterface(sgo);
+    nsIPrincipal* prin = sop ? sop->GetPrincipal() : nsnull;
+    if (prin) {
+      nsCOMPtr<nsIURI> uri;
+      prin->GetURI(getter_AddRefs(uri));
+      if (uri) {
+        nsCOMPtr<nsIJARURI> jarURI = do_QueryInterface(uri);
+        if (jarURI) {
+          nsCOMPtr<nsIURI> inner;
+          if (NS_SUCCEEDED(jarURI->GetJARFile(getter_AddRefs(inner))) && inner) {
+            uri = inner;
+          }
+        }
+        nsCAutoString scheme, hostPort;
+        if (NS_SUCCEEDED(uri->GetScheme(scheme)) &&
+            NS_SUCCEEDED(uri->GetHostPort(hostPort)) &&
+            !hostPort.IsEmpty() &&
+            !scheme.EqualsLiteral("file")) {
+          originStr = scheme + NS_LITERAL_CSTRING("://") + hostPort;
+        }
+      }
+    }
+  }
+
+  JSString* originJSStr =
+    ::JS_NewStringCopyN(cx, originStr.get(), originStr.Length());
+  if (!originJSStr) {
+    return JS_FALSE;
+  }
+  jsval originVal = STRING_TO_JSVAL(originJSStr);
+  ::JS_SetProperty(cx, res, "origin", &originVal);
+  return JS_TRUE;
+}
+
 static const char* const kRZMessagingShimChunks[] = {
   "(function(win){\n",
   "  if (!win || win.__rzMessagingInstalled) return;\n",
@@ -75,10 +179,46 @@ static const char* const kRZMessagingShimChunks[] = {
   "  function ownOrigin(){\n",
   "    try {\n",
   "      var l = win.location;\n",
+  "      if (l.origin) return l.origin;\n",
+  "      if (!l.host) return 'null';\n",
   "      return l.protocol + '//' + l.host;\n",
-  "    } catch (e) { return ''; }\n",
+  "    } catch (e) { return 'null'; }\n",
   "  }\n",
-  "  function makeMsgEvent(data, origin, source){\n",
+  "  function cloneForTarget(val, seen){\n",
+  "    if (val === null || val === undefined) return val;\n",
+  "    var t = typeof val;\n",
+  "    if (t !== 'object') return val;\n",
+  "    var tag = '';\n",
+  "    try { tag = Object.prototype.toString.call(val); } catch (e) {}\n",
+  "    if (tag === '[object Date]'){\n",
+  "      return new win.Date(val.getTime());\n",
+  "    }\n",
+  "    if (tag === '[object RegExp]'){\n",
+  "      var fl = (val.global ? 'g' : '') +\n",
+  "        (val.ignoreCase ? 'i' : '') + (val.multiline ? 'm' : '');\n",
+  "      return new win.RegExp(val.source, fl);\n",
+  "    }\n",
+  "    for (var i = 0; i < seen.length; i++){\n",
+  "      if (seen[i].src === val) return seen[i].dst;\n",
+  "    }\n",
+  "    if (tag === '[object Array]'){\n",
+  "      var arr = new win.Array();\n",
+  "      seen.push({ src: val, dst: arr });\n",
+  "      for (var j = 0; j < val.length; j++){\n",
+  "        arr[j] = cloneForTarget(val[j], seen);\n",
+  "      }\n",
+  "      return arr;\n",
+  "    }\n",
+  "    var out = new win.Object();\n",
+  "    seen.push({ src: val, dst: out });\n",
+  "    for (var k in val){\n",
+  "      if (Object.prototype.hasOwnProperty.call(val, k)){\n",
+  "        out[k] = cloneForTarget(val[k], seen);\n",
+  "      }\n",
+  "    }\n",
+  "    return out;\n",
+  "  }\n",
+  "  function makeMsgEvent(data, origin, source, ports){\n",
   "    var e;\n",
   "    try {\n",
   "      e = doc.createEvent('Events');\n",
@@ -90,28 +230,47 @@ static const char* const kRZMessagingShimChunks[] = {
   "    try { e.origin = origin; } catch (x2) {}\n",
   "    try { e.source = source; } catch (x3) {}\n",
   "    try { e.lastEventId = ''; } catch (x4) {}\n",
+  "    try { e.ports = ports || []; } catch (x5) {}\n",
   "    return e;\n",
   "  }\n",
-  "  function deliverToWindow(data, origin, source){\n",
-  "    var ev = makeMsgEvent(data, origin, source);\n",
+  "  function deliverToWindow(data, origin, source, ports){\n",
+  "    var ev = makeMsgEvent(data, origin, source, ports);\n",
   "    try { win.dispatchEvent(ev); } catch (ex) {}\n",
   "    if (typeof win.onmessage === 'function'){\n",
   "      try { win.onmessage.call(win, ev); } catch (ex2) {}\n",
   "    }\n",
   "  }\n",
-  "  win.postMessage = function(message, targetOrigin){\n",
-  "    var origin = ownOrigin();\n",
+  "  win.postMessage = function(message, targetOrigin, transfer){\n",
+  "    var info = win.__rzCallerInfo ? win.__rzCallerInfo() : null;\n",
+  "    var recipientOrigin = ownOrigin();\n",
+  "    var callerOrigin = (info && info.origin) ? info.origin : recipientOrigin;\n",
+  "    var callerSource = (info && info.source) ? info.source : win;\n",
   "    var to = (targetOrigin === undefined || targetOrigin === null)\n",
   "      ? '*' : String(targetOrigin);\n",
-  "    if (to !== '*' && to !== '/' && to !== origin){\n",
+  "    if (to === '/'){\n",
+  "      if (callerOrigin !== recipientOrigin){\n",
+  "        var errS = new Error(\"Failed to execute 'postMessage': \" +\n",
+  "          \"target origin '/' does not match recipient origin '\" +\n",
+  "          recipientOrigin + \"'\");\n",
+  "        errS.name = 'SyntaxError';\n",
+  "        throw errS;\n",
+  "      }\n",
+  "    } else if (to !== '*' && to !== recipientOrigin){\n",
   "      var err = new Error(\"Failed to execute 'postMessage': \" +\n",
   "        \"target origin '\" + to + \"' does not match recipient origin '\" +\n",
-  "        origin + \"'\");\n",
+  "        recipientOrigin + \"'\");\n",
   "      err.name = 'SyntaxError';\n",
   "      throw err;\n",
   "    }\n",
+  "    var cloned = cloneForTarget(message, []);\n",
+  "    var ports = new win.Array();\n",
+  "    if (transfer && typeof transfer.length === 'number'){\n",
+  "      for (var i = 0; i < transfer.length; i++){\n",
+  "        ports.push(transfer[i]);\n",
+  "      }\n",
+  "    }\n",
   "    win.setTimeout(function(){\n",
-  "      deliverToWindow(message, origin, win);\n",
+  "      deliverToWindow(cloned, callerOrigin, callerSource, ports);\n",
   "    }, 0);\n",
   "  };\n",
   "  function RZMessagePort(){\n",
@@ -202,6 +361,14 @@ RZInstallMessagingShim(nsGlobalWindow* aWin, JSObject* aGlobal)
 {
   if (!RZMessagingShimPrefEnabled()) {
     return PR_FALSE;
+  }
+  if (!aWin || !aGlobal) {
+    return PR_FALSE;
+  }
+  nsIScriptContext* scx = aWin->GetContextInternal();
+  if (scx && scx->GetNativeContext()) {
+    JSContext* cx = (JSContext*)scx->GetNativeContext();
+    ::JS_DefineFunction(cx, aGlobal, "__rzCallerInfo", RZGetCallerInfo, 0, 0);
   }
   return RZRunShimDescriptor(aWin, aGlobal, &gRZMessagingShimDescriptor);
 }
