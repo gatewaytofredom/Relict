@@ -165,12 +165,15 @@ nsHTMLContainerFrame::GetTextDecorations(nsPresContext* aPresContext,
                       NS_STYLE_TEXT_DECORATION_LINE_THROUGH; 
 
   if (!aIsBlock) {
-    aDecorations = GetStyleTextReset()->mTextDecoration  & decorMask;
+    const nsStyleTextReset* styleText = GetStyleTextReset();
+    aDecorations = styleText->mTextDecoration & decorMask;
     if (aDecorations) {
-      const nsStyleColor* styleColor = GetStyleColor();
-      aUnderColor = styleColor->mColor;
-      aOverColor = styleColor->mColor;
-      aStrikeColor = styleColor->mColor;
+      nscolor color = styleText->mHasTextDecorationColor
+                        ? styleText->mTextDecorationColor
+                        : GetStyleColor()->mColor;
+      aUnderColor = color;
+      aOverColor = color;
+      aStrikeColor = color;
     }
   }
   else {
@@ -192,7 +195,9 @@ nsHTMLContainerFrame::GetTextDecorations(nsPresContext* aPresContext,
       PRUint8 decors = decorMask & styleText->mTextDecoration;
       if (decors) {
         // A *new* text-decoration is found.
-        nscolor color = styleContext->GetStyleColor()->mColor;
+        nscolor color = styleText->mHasTextDecorationColor
+                          ? styleText->mTextDecorationColor
+                          : styleContext->GetStyleColor()->mColor;
 
         if (NS_STYLE_TEXT_DECORATION_UNDERLINE & decors) {
           aUnderColor = color;
@@ -281,6 +286,9 @@ nsHTMLContainerFrame::PaintTextDecorations(
                             PRUint8 aDecoration,
                             nscolor aColor)
 {
+  if (NS_GET_A(aColor) == 0) {
+    return;
+  }
   nscoord ascent, offset, size;
   aFontMetrics->GetMaxAscent(ascent);
   if (aDecoration & 

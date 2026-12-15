@@ -254,7 +254,8 @@ nsCSSText::nsCSSText(const nsCSSText& aCopy)
     mOverflowWrap(aCopy.mOverflowWrap),
     mWebkitTextFillColor(aCopy.mWebkitTextFillColor),
     mTextOverflow(aCopy.mTextOverflow),
-    mWebkitLineClamp(aCopy.mWebkitLineClamp)
+    mWebkitLineClamp(aCopy.mWebkitLineClamp),
+    mTextDecorationColor(aCopy.mTextDecorationColor)
 {
   MOZ_COUNT_CTOR(nsCSSText);
 }
@@ -300,6 +301,7 @@ void nsCSSText::List(FILE* out, PRInt32 aIndent) const
   mWhiteSpace.AppendToString(buffer, eCSSProperty_white_space);
   mTextOverflow.AppendToString(buffer, eCSSProperty_text_overflow);
   mWebkitLineClamp.AppendToString(buffer, eCSSProperty__webkit_line_clamp);
+  mTextDecorationColor.AppendToString(buffer, eCSSProperty_text_decoration_color);
   fputs(NS_LossyConvertUCS2toASCII(buffer).get(), out);
 }
 #endif

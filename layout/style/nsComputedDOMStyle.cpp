@@ -567,6 +567,37 @@ nsComputedDOMStyle::GetWebkitTextFillColor(nsIFrame *aFrame,
 }
 
 nsresult
+nsComputedDOMStyle::GetTextDecorationColor(nsIFrame *aFrame,
+                                           nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+
+  const nsStyleTextReset* textReset = nsnull;
+  GetStyleData(eStyleStruct_TextReset, (const nsStyleStruct*&)textReset, aFrame);
+
+  nscolor decorColor = NS_RGB(0, 0, 0);
+  if (textReset && textReset->mHasTextDecorationColor) {
+    decorColor = textReset->mTextDecorationColor;
+  } else {
+    const nsStyleColor* color = nsnull;
+    GetStyleData(eStyleStruct_Color, (const nsStyleStruct*&)color, aFrame);
+    if (color) {
+      decorColor = color->mColor;
+    }
+  }
+
+  nsDOMCSSRGBColor *rgb = GetDOMCSSRGBColor(decorColor);
+  if (!rgb) {
+    delete val;
+    return NS_ERROR_OUT_OF_MEMORY;
+  }
+  val->SetColor(rgb);
+
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
 nsComputedDOMStyle::GetOpacity(nsIFrame *aFrame,
                                nsIDOMCSSValue** aValue)
 {
@@ -4687,7 +4718,8 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(color_scheme,                  ColorScheme),
     COMPUTED_STYLE_MAP_ENTRY(object_position,               ObjectPosition),
     COMPUTED_STYLE_MAP_ENTRY(grid_template_columns,         GridTemplateColumns),
-    COMPUTED_STYLE_MAP_ENTRY(grid_template_rows,            GridTemplateRows)
+    COMPUTED_STYLE_MAP_ENTRY(grid_template_rows,            GridTemplateRows),
+    COMPUTED_STYLE_MAP_ENTRY(text_decoration_color,         TextDecorationColor)
   };
 
   *aLength = NS_ARRAY_LENGTH(map);

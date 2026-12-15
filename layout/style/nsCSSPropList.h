@@ -721,6 +721,7 @@ CSS_PROP_BORDER(border-image-outset, border_image_outset, BorderImageOutset, Mar
 CSS_PROP_BORDER(border-image-repeat, border_image_repeat, BorderImageRepeat, Margin, mBorderImageRepeat, eCSSType_Value, kBorderImageRepeatKTable)
 CSS_PROP_SHORTHAND(border-image, border_image, BorderImage)
 CSS_PROP_VISIBILITY(color-scheme, color_scheme, ColorScheme, Display, mColorScheme, eCSSType_Value, kColorSchemeKTable)
+CSS_PROP_TEXTRESET(text-decoration-color, text_decoration_color, TextDecorationColor, Text, mTextDecorationColor, eCSSType_Value, kBackgroundColorKTable)
 #endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 
 // Callers that want information on the properties that are in

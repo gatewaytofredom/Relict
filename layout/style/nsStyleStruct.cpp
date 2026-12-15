@@ -1926,6 +1926,8 @@ nsStyleTextReset::nsStyleTextReset(void)
   mTextDecoration = NS_STYLE_TEXT_DECORATION_NONE;
   mUnicodeBidi = NS_STYLE_UNICODE_BIDI_NORMAL;
   mTextOverflow = NS_STYLE_TEXT_OVERFLOW_CLIP;
+  mHasTextDecorationColor = PR_FALSE;
+  mTextDecorationColor = NS_RGB(0, 0, 0);
   mWebkitLineClamp = 0;
 }
 
@@ -1948,6 +1950,11 @@ nsChangeHint nsStyleTextReset::CalcDifference(const nsStyleTextReset& aOther) co
           NS_STYLE_HINT_VISUAL : NS_STYLE_HINT_REFLOW;
     }
     if (mTextOverflow != aOther.mTextOverflow) {
+      return NS_STYLE_HINT_VISUAL;
+    }
+    if (mHasTextDecorationColor != aOther.mHasTextDecorationColor ||
+        (mHasTextDecorationColor &&
+         mTextDecorationColor != aOther.mTextDecorationColor)) {
       return NS_STYLE_HINT_VISUAL;
     }
     if (mWebkitLineClamp != aOther.mWebkitLineClamp) {

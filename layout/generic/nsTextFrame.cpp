@@ -2328,7 +2328,9 @@ nsTextFrame::PaintTextDecorations(nsIRenderingContext& aRenderingContext,
 
       PRUint8 useDecorations = decorMask & styleText->mTextDecoration;
       if (useDecorations) {// a decoration defined here
-        nscolor color = context->GetStyleColor()->mColor;
+        nscolor color = styleText->mHasTextDecorationColor
+                          ? styleText->mTextDecorationColor
+                          : context->GetStyleColor()->mColor;
     
         if (NS_STYLE_TEXT_DECORATION_UNDERLINE & useDecorations) {
           underColor = useOverride ? overrideColor : color;
@@ -2360,16 +2362,19 @@ nsTextFrame::PaintTextDecorations(nsIRenderingContext& aRenderingContext,
     if (decorations & (NS_FONT_DECORATION_OVERLINE |
                        NS_FONT_DECORATION_UNDERLINE)) {
       aTextStyle.mNormalFont->GetUnderline(offset, size);
-      if (decorations & NS_FONT_DECORATION_OVERLINE) {
+      if ((decorations & NS_FONT_DECORATION_OVERLINE) &&
+          NS_GET_A(overColor) != 0) {
         aRenderingContext.SetColor(overColor);
         aRenderingContext.FillRect(aX, aY, aWidth, size);
       }
-      if (decorations & NS_FONT_DECORATION_UNDERLINE) {
+      if ((decorations & NS_FONT_DECORATION_UNDERLINE) &&
+          NS_GET_A(underColor) != 0) {
         aRenderingContext.SetColor(underColor);
         aRenderingContext.FillRect(aX, aY + baseline - offset, aWidth, size);
       }
     }
-    if (decorations & NS_FONT_DECORATION_LINE_THROUGH) {
+    if ((decorations & NS_FONT_DECORATION_LINE_THROUGH) &&
+        NS_GET_A(strikeColor) != 0) {
       aTextStyle.mNormalFont->GetStrikeout(offset, size);
       aRenderingContext.SetColor(strikeColor);
       aRenderingContext.FillRect(aX, aY + baseline - offset, aWidth, size);

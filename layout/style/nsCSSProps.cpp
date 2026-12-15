@@ -124,7 +124,7 @@ nsCSSProps::ReleaseTable(void)
 }
 
 struct CSSPropertyAlias {
-  char name[sizeof("border-bottom-right-radius")];
+  char name[sizeof("-webkit-text-decoration-color")];
   nsCSSProperty id;
 };
 
@@ -165,7 +165,8 @@ static const CSSPropertyAlias gAliases[] = {
   { "-webkit-column-count", eCSSProperty__moz_column_count },
   { "column-width", eCSSProperty__moz_column_width },
   { "-webkit-column-width", eCSSProperty__moz_column_width },
-  { "-webkit-columns", eCSSProperty_columns }
+  { "-webkit-columns", eCSSProperty_columns },
+  { "-webkit-text-decoration-color", eCSSProperty_text_decoration_color }
   // Don't forget to update the sizeof in CSSPropertyAlias above with the
   // longest string when you add stuff here.
 };

@@ -1235,6 +1235,53 @@ nsRuleNode::RZComputeWebkitTextFillColor(const nsCSSText& aTextData,
   }
 }
 
+/* Compute CSS Text Decoration Level 3 text-decoration-color into
+   nsStyleTextReset (non-inherited; initial value is currentcolor). */
+void
+nsRuleNode::RZComputeTextDecorationColor(const nsCSSText& aTextData,
+                                         nsStyleTextReset* aText,
+                                         const nsStyleTextReset* aParentText,
+                                         nsStyleContext* aContext,
+                                         PRBool& aInherited)
+{
+  nsCSSUnit unit = aTextData.mTextDecorationColor.GetUnit();
+  if (eCSSUnit_Null == unit) {
+    return;
+  }
+  if (eCSSUnit_Initial == unit || eCSSUnit_Unset == unit) {
+    aText->mHasTextDecorationColor = PR_FALSE;
+    aText->mTextDecorationColor = NS_RGB(0, 0, 0);
+    return;
+  }
+  if (eCSSUnit_Inherit == unit) {
+    aInherited = PR_TRUE;
+    aText->mHasTextDecorationColor = aParentText->mHasTextDecorationColor;
+    aText->mTextDecorationColor = aParentText->mTextDecorationColor;
+    return;
+  }
+  if (eCSSUnit_Integer == unit &&
+      NS_COLOR_CURRENTCOLOR == aTextData.mTextDecorationColor.GetIntValue()) {
+    aText->mHasTextDecorationColor = PR_FALSE;
+    aText->mTextDecorationColor = NS_RGB(0, 0, 0);
+    return;
+  }
+  if (eCSSUnit_Enumerated == unit &&
+      NS_STYLE_BG_COLOR_TRANSPARENT == aTextData.mTextDecorationColor.GetIntValue()) {
+    aText->mHasTextDecorationColor = PR_TRUE;
+    aText->mTextDecorationColor = NS_RGBA(0, 0, 0, 0);
+    return;
+  }
+  nscolor parentDecor = aParentText->mHasTextDecorationColor
+                          ? aParentText->mTextDecorationColor
+                          : NS_RGB(0, 0, 0);
+  nscolor resolved = parentDecor;
+  if (SetColor(aTextData.mTextDecorationColor, parentDecor,
+               mPresContext, aContext, resolved, aInherited)) {
+    aText->mHasTextDecorationColor = PR_TRUE;
+    aText->mTextDecorationColor = resolved;
+  }
+}
+
 /* RetroZilla (card 214): compute CSS filter into nsStyleDisplay */
 void
 nsRuleNode::RZComputeFilter(const nsCSSDisplay& aDisplayData,

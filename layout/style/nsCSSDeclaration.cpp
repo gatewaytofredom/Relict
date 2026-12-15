@@ -583,6 +583,7 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
     switch (aProperty) {
       case eCSSProperty_color:
       case eCSSProperty__webkit_text_fill_color:
+      case eCSSProperty_text_decoration_color:
       case eCSSProperty_background_color:
       case eCSSProperty_border_top_color:
       case eCSSProperty_border_bottom_color:

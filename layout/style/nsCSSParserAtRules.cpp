@@ -1095,6 +1095,14 @@ PRBool CSSParserImpl::ParseSupportsRule(nsresult& aErrorCode,
       cond16.Append(PRUnichar(' '));
       continue;
     }
+    if (eCSSToken_ID == mToken.mType || eCSSToken_Ref == mToken.mType) {
+      /* Preserve hash tokens such as hex colors (#fff, #123456) and ID
+         selectors (#foo) inside @supports conditions. */
+      cond16.Append(PRUnichar('#'));
+      cond16.Append(mToken.mIdent);
+      cond16.Append(PRUnichar(' '));
+      continue;
+    }
     if (eCSSToken_Function == mToken.mType) {
       /* function token: the scanner does not consume the '(', so only
          keep the name here; the '(' arrives as its own symbol token and

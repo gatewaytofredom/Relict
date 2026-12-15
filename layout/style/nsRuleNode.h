@@ -527,6 +527,12 @@ protected:
                                     nsStyleContext* aContext,
                                     PRBool& aInherited);
 
+  void RZComputeTextDecorationColor(const struct nsCSSText& aTextData,
+                                    nsStyleTextReset* aText,
+                                    const nsStyleTextReset* aParentText,
+                                    nsStyleContext* aContext,
+                                    PRBool& aInherited);
+
   NS_HIDDEN_(const nsStyleStruct*)
     ComputePaddingData(nsStyleStruct* aStartPadding,
                        const nsRuleDataStruct& aMarginData, 

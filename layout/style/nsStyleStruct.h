@@ -876,6 +876,8 @@ struct nsStyleTextReset : public nsStyleStruct {
   PRUint8 mTextDecoration;              // [reset] see nsStyleConsts.h
   PRUint8 mUnicodeBidi;                 // [reset] see nsStyleConsts.h
   PRUint8 mTextOverflow;                // [reset] see nsStyleConsts.h
+  PRPackedBool mHasTextDecorationColor; // [reset] text-decoration-color set?
+  nscolor mTextDecorationColor;         // [reset] text-decoration-color
   PRInt32 mWebkitLineClamp;             // [reset] (extension) 0 = none
 
   nsStyleCoord  mVerticalAlign;         // [reset] see nsStyleConsts.h for enums

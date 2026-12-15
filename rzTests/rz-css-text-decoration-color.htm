@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Text Decoration Level 3: text-decoration-color</title>
+<style>
+  body { margin: 0; font: 14px/1.2 sans-serif; color: #112233; }
+
+  #sup-hex { color: #1be7ff; }
+  @supports (text-decoration-color: #fff) {
+    #sup-hex { color: #ffffff; }
+  }
+
+  #sup-vogons { color: #1be7ff; text-decoration: underline; text-decoration-color: #1be7ff; }
+  @supports (text-decoration-color: #fff) or (-webkit-text-decoration-color: #fff) {
+    #sup-vogons { color: #ffffff; }
+  }
+
+  #sup-bogus { color: #008000; }
+  @supports (text-decoration-color: bogus) {
+    #sup-bogus { color: #ff0000; }
+  }
+
+  #c-hex { color: #ffffff; text-decoration: underline; text-decoration-color: #1be7ff; }
+  #c-rgba { color: #ffffff; text-decoration: underline; text-decoration-color: rgba(0, 0, 0, 0); }
+  #c-transp { color: #ffffff; text-decoration: underline; text-decoration-color: transparent; }
+  #c-hsl { color: #000000; text-decoration: underline; text-decoration-color: hsl(120, 100%, 50%); }
+  #c-named { color: #000000; text-decoration: underline; text-decoration-color: red; }
+  #c-current { color: rgb(12, 34, 56); text-decoration: underline; text-decoration-color: currentColor; }
+  #c-default { color: rgb(78, 90, 123); text-decoration: underline; }
+  #c-webkit { color: #ffffff; text-decoration: underline; -webkit-text-decoration-color: #1be7ff; }
+  #c-unset { color: rgb(44, 55, 66); text-decoration-color: red; text-decoration-color: unset; }
+  #c-initial { color: rgb(44, 55, 66); text-decoration-color: red; text-decoration-color: initial; }
+
+  #parent { color: rgb(10, 20, 30); text-decoration: underline; text-decoration-color: rgb(255, 0, 128); }
+  #child-default { color: rgb(100, 110, 120); }
+  #child-inherit { color: rgb(100, 110, 120); text-decoration-color: inherit; }
+</style>
+</head>
+<body>
+
+<a id="sup-hex" href="#">Supports hex</a>
+<a id="sup-vogons" href="#">VOGONS title link</a>
+<a id="sup-bogus" href="#">Supports bogus</a>
+
+<span id="c-hex">Hex</span>
+<span id="c-rgba">RGBA</span>
+<span id="c-transp">Transparent</span>
+<span id="c-hsl">HSL</span>
+<span id="c-named">Named</span>
+<span id="c-current">CurrentColor</span>
+<span id="c-default">Default</span>
+<span id="c-webkit">Webkit alias</span>
+<span id="c-unset">Unset</span>
+<span id="c-initial">Initial</span>
+
+<div id="parent">
+  <span id="child-default">Child default</span>
+  <span id="child-inherit">Child inherit</span>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS [" : "FAIL [") + id + "]: " + msg);
+  }
+  function cs(id) {
+    return getComputedStyle(document.getElementById(id), null);
+  }
+
+  // 1. @supports rule evaluation with hex color and VOGONS pattern
+  var supHexColor = cs("sup-hex").getPropertyValue("color");
+  assert("supports-rule",
+         supHexColor === "rgb(255, 255, 255)",
+         "@supports (text-decoration-color: #fff) applies rule (got " + supHexColor + ")");
+
+  var supVogonsColor = cs("sup-vogons").getPropertyValue("color");
+  var supVogonsDeco = cs("sup-vogons").getPropertyValue("text-decoration-color");
+  assert("supports-rule",
+         supVogonsColor === "rgb(255, 255, 255)" &&
+         supVogonsDeco === "rgb(27, 231, 255)",
+         "@supports VOGONS or-condition applies white text with cyan underline (color=" + supVogonsColor + ", deco=" + supVogonsDeco + ")");
+
+  var supBogusColor = cs("sup-bogus").getPropertyValue("color");
+  assert("supports-rule",
+         supBogusColor === "rgb(0, 128, 0)",
+         "@supports (text-decoration-color: bogus) does not apply (got " + supBogusColor + ")");
+
+  // 2. CSS.supports() API
+  assert("css-supports-api",
+         typeof CSS !== "undefined" && typeof CSS.supports === "function" &&
+         CSS.supports("text-decoration-color", "#fff") === true,
+         'CSS.supports("text-decoration-color", "#fff") is true');
+
+  assert("css-supports-api",
+         CSS.supports("text-decoration-color", "notacolor") === false,
+         'CSS.supports("text-decoration-color", "notacolor") is false');
+
+  assert("css-supports-api",
+         CSS.supports("text-decoration-color", "currentColor") === true &&
+         CSS.supports("text-decoration-color", "transparent") === true &&
+         CSS.supports("-webkit-text-decoration-color", "#fff") === true &&
+         CSS.supports("(text-decoration-color: #fff)") === true,
+         "CSS.supports accepts currentColor, transparent, -webkit- alias, and condition string");
+
+  // 3. Computed style resolution
+  var hexVal = cs("c-hex").getPropertyValue("text-decoration-color");
+  assert("computed-color",
+         hexVal === "rgb(27, 231, 255)",
+         "#1be7ff computes to rgb(27, 231, 255) (got " + hexVal + ")");
+
+  var rgbaVal = cs("c-rgba").getPropertyValue("text-decoration-color");
+  assert("computed-color",
+         rgbaVal === "rgba(0, 0, 0, 0)",
+         "rgba(0,0,0,0) computes to rgba(0, 0, 0, 0) (got " + rgbaVal + ")");
+
+  var transpVal = cs("c-transp").getPropertyValue("text-decoration-color");
+  assert("computed-color",
+         transpVal === "rgba(0, 0, 0, 0)",
+         "transparent computes to rgba(0, 0, 0, 0) (got " + transpVal + ")");
+
+  var namedVal = cs("c-named").getPropertyValue("text-decoration-color");
+  var hslVal = cs("c-hsl").getPropertyValue("text-decoration-color");
+  var webkitVal = cs("c-webkit").getPropertyValue("text-decoration-color");
+  assert("computed-color",
+         namedVal === "rgb(255, 0, 0)" &&
+         hslVal === "rgb(0, 255, 0)" &&
+         webkitVal === "rgb(27, 231, 255)",
+         "named, hsl, and -webkit- alias compute properly (" + namedVal + ", " + hslVal + ", " + webkitVal + ")");
+
+  var currentVal = cs("c-current").getPropertyValue("text-decoration-color");
+  var defaultVal = cs("c-default").getPropertyValue("text-decoration-color");
+  var unsetVal = cs("c-unset").getPropertyValue("text-decoration-color");
+  var initialVal = cs("c-initial").getPropertyValue("text-decoration-color");
+  assert("computed-color",
+         currentVal === "rgb(12, 34, 56)" &&
+         defaultVal === "rgb(78, 90, 123)" &&
+         unsetVal === "rgb(44, 55, 66)" &&
+         initialVal === "rgb(44, 55, 66)",
+         "currentColor, default, unset, and initial resolve to element color");
+
+  // 4. Non-inherited default vs explicit inherit
+  var parentVal = cs("parent").getPropertyValue("text-decoration-color");
+  var childDefVal = cs("child-default").getPropertyValue("text-decoration-color");
+  var childInhVal = cs("child-inherit").getPropertyValue("text-decoration-color");
+  assert("non-inherited-default",
+         parentVal === "rgb(255, 0, 128)" &&
+         childDefVal === "rgb(100, 110, 120)" &&
+         childInhVal === "rgb(255, 0, 128)",
+         "text-decoration-color does not inherit by default, but honors inherit (parent=" + parentVal + ", child=" + childDefVal + ", inherit=" + childInhVal + ")");
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

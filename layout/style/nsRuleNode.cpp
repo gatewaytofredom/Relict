@@ -2431,6 +2431,9 @@ nsRuleNode::ComputeTextResetData(nsStyleStruct* aStartData,
     text->mWebkitLineClamp = parentText->mWebkitLineClamp;
   }
 
+  // text-decoration-color: <color>, currentColor, transparent, initial, inherit
+  RZComputeTextDecorationColor(textData, text, parentText, aContext, inherited);
+
   if (inherited)
     // We inherited, and therefore can't be cached in the rule node.  We have to be put right on the
     // style context.
