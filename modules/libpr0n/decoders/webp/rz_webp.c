@@ -140,7 +140,15 @@ static rz_u8* RzDecodeAlpha(const rz_u8* data, rz_u32 size, int w, int h) {
   if (method > 1 || filter > 3 || pre > 1) return NULL;
   if (pre != 0) return NULL;  /* level pre-processing unsupported: fail cleanly */
 
-  alpha = (rz_u8*)malloc((size_t)w * h);
+  if (w <= 0 || h <= 0 ||
+      w > RZ_WEBP_MAX_DIMENSION || h > RZ_WEBP_MAX_DIMENSION ||
+      (rz_u32)w > (rz_u32)RZ_WEBP_MAX_PIXELS / (rz_u32)h) {
+    return NULL;
+  }
+  {
+    size_t alpha_bytes = (size_t)(rz_u32)w * (size_t)(rz_u32)h;
+    alpha = (rz_u8*)malloc(alpha_bytes);
+  }
   if (alpha == NULL) return NULL;
 
   if (method == 0) {  /* uncompressed */

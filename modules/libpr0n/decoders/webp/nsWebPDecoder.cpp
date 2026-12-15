@@ -246,10 +246,18 @@ nsresult nsWebPDecoder::FinishDecode()
         NS_ENSURE_SUCCESS(rv, rv);
     }
 
-    color = (PRUint8*)malloc((size_t)bpr * height);
+    if (height <= 0 ||
+        (bpr > 0 && bpr > PR_UINT32_MAX / (PRUint32)height) ||
+        (hasAlpha && abpr > 0 && abpr > PR_UINT32_MAX / (PRUint32)height)) {
+        free(pixels);
+        return NS_ERROR_OUT_OF_MEMORY;
+    }
+    size_t colorBytes = (size_t)bpr * (size_t)height;
+    color = (PRUint8*)malloc(colorBytes);
     if (!color) { free(pixels); return NS_ERROR_OUT_OF_MEMORY; }
     if (hasAlpha) {
-        alpha = (PRUint8*)malloc((size_t)abpr * height);
+        size_t alphaBytes = (size_t)abpr * (size_t)height;
+        alpha = (PRUint8*)malloc(alphaBytes);
         if (!alpha) { free(pixels); free(color); return NS_ERROR_OUT_OF_MEMORY; }
     }
 

@@ -2880,7 +2880,14 @@ js_NewRegExp(JSContext *cx, JSTokenStream *ts,
             goto out;
         }
         for (g = state.groupsHead; g; g = g->next) {
-            jschar *nameCopy = (jschar *)
+            jschar *nameCopy;
+            if (g->length >= ((size_t)-1) / sizeof(jschar)) {
+                re->groupCount = gi;
+                js_DestroyRegExp(cx, re);
+                re = NULL;
+                goto out;
+            }
+            nameCopy = (jschar *)
                 JS_malloc(cx, (g->length + 1) * sizeof(jschar));
             if (!nameCopy) {
                 re->groupCount = gi;
