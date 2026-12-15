@@ -423,6 +423,7 @@ RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
 
   nsHTMLReflowState containerRS(aPresContext, aParentReflowState, aFrame,
                                 nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
+  containerRS.mComputedWidth = NS_UNCONSTRAINEDSIZE;
   nscoord containerBP = containerRS.mComputedBorderPadding.LeftRight();
 
   nscoord sumMin = 0, sumPref = 0;
@@ -709,6 +710,7 @@ RZComputeGridIntrinsicISizes(nsPresContext*           aPresContext,
 
   nsHTMLReflowState containerRS(aPresContext, aParentReflowState, aFrame,
                                 nsSize(NS_UNCONSTRAINEDSIZE, NS_UNCONSTRAINEDSIZE));
+  containerRS.mComputedWidth = NS_UNCONSTRAINEDSIZE;
   nscoord containerBP = containerRS.mComputedBorderPadding.LeftRight();
 
   nsVoidArray colMinW;
