@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Abspos Flex Alignment, Inline-Flex Min Sizes, and Grid Abspos-Sibling Paint</title>
+<style>
+  body { margin: 0; font: 16px/1 sans-serif; }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+</style>
+</head>
+<body>
+<!-- Case 1: Abspos inline-flex and flex centering on both axes -->
+<div style="position:relative; width:300px; height:100px">
+  <div id="abs-iflex" style="position:absolute; left:10px; top:10px; display:inline-flex; align-items:center; justify-content:center; min-width:38px; min-height:38px; background:#ccc">
+    <span id="abs-iflex-kid">X</span>
+  </div>
+  <div id="abs-flex" style="position:absolute; left:80px; top:10px; display:flex; align-items:center; justify-content:center; width:80px; height:60px; background:#ccf">
+    <span id="abs-flex-kid">X</span>
+  </div>
+  <div id="abs-col" style="position:absolute; left:180px; top:10px; display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:60px; min-height:60px; background:#cfc">
+    <span id="abs-col-kid">X</span>
+  </div>
+</div>
+
+<!-- Case 2: Static inline-flex honoring min-width and min-height -->
+<div style="width:300px">
+  <div id="st-iflex-1" style="display:inline-flex; align-items:center; justify-content:center; min-width:38px; min-height:38px; background:#cfc"><span id="st-iflex-1-kid">X</span></div><div id="st-iflex-2" style="display:inline-flex; align-items:center; justify-content:center; min-width:38px; min-height:38px; background:#fcc"><span id="st-iflex-2-kid">Y</span></div>
+</div>
+
+<!-- Case 3: Grid container with abspos .sr first child and in-flow span second child -->
+<div id="grid-sr-span" style="display:grid; width:200px; background:#ffc">
+  <span class="sr">Screen reader label</span>
+  <span id="grid-sr-span-kid">VISIBLE</span>
+</div>
+
+<!-- Case 4: Static inline-grid honoring min-width and min-height -->
+<div style="width:300px">
+  <div id="st-igrid" style="display:inline-grid; min-width:50px; min-height:40px; background:#cdf">
+    <span>G</span>
+  </div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assertId(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function assert(cond, msg) {
+    out.push((cond ? "PASS: " : "FAIL: ") + msg);
+  }
+  function isCentered(parentRect, childRect) {
+    var px = parentRect.left + parentRect.width / 2;
+    var py = parentRect.top + parentRect.height / 2;
+    var cx = childRect.left + childRect.width / 2;
+    var cy = childRect.top + childRect.height / 2;
+    return Math.abs(px - cx) <= 2 && Math.abs(py - cy) <= 2;
+  }
+
+  try {
+    var absIflex = document.getElementById("abs-iflex");
+    var absIflexKid = document.getElementById("abs-iflex-kid");
+    var absFlex = document.getElementById("abs-flex");
+    var absFlexKid = document.getElementById("abs-flex-kid");
+
+    var rAI = absIflex.getBoundingClientRect();
+    var rAIK = absIflexKid.getBoundingClientRect();
+    var rAF = absFlex.getBoundingClientRect();
+    var rAFK = absFlexKid.getBoundingClientRect();
+    var csAI = window.getComputedStyle(absIflex, null).display;
+    var csAF = window.getComputedStyle(absFlex, null).display;
+
+    var absOk = (csAI === "flex") && (csAF === "flex") &&
+                (Math.round(rAI.width) === 38 && Math.round(rAI.height) === 38) &&
+                (Math.round(rAF.width) === 80 && Math.round(rAF.height) === 60) &&
+                isCentered(rAI, rAIK) && isCentered(rAF, rAFK);
+    assertId("abspos-flex-centering", absOk,
+             "abspos inline-flex/flex centers child on both axes (ai=" + csAI + " " +
+             Math.round(rAI.width) + "x" + Math.round(rAI.height) + " kid@" +
+             Math.round(rAIK.left - rAI.left) + "," + Math.round(rAIK.top - rAI.top) +
+             "; af=" + csAF + " " + Math.round(rAF.width) + "x" + Math.round(rAF.height) +
+             " kid@" + Math.round(rAFK.left - rAF.left) + "," + Math.round(rAFK.top - rAF.top) + ")");
+
+    var st1 = document.getElementById("st-iflex-1");
+    var st1K = document.getElementById("st-iflex-1-kid");
+    var st2 = document.getElementById("st-iflex-2");
+    var rS1 = st1.getBoundingClientRect();
+    var rS1K = st1K.getBoundingClientRect();
+    var rS2 = st2.getBoundingClientRect();
+
+    var stOk = (Math.round(rS1.width) === 38 && Math.round(rS1.height) === 38) &&
+               isCentered(rS1, rS1K) &&
+               (Math.abs(rS2.top - rS1.top) <= 2 && rS2.left >= rS1.right - 1);
+    assertId("inline-flex-min-size", stOk,
+             "static inline-flex honors min-width/min-height and centers child (box=" +
+             Math.round(rS1.width) + "x" + Math.round(rS1.height) + " kid@" +
+             Math.round(rS1K.left - rS1.left) + "," + Math.round(rS1K.top - rS1.top) +
+             " sibLeft=" + Math.round(rS2.left) + ")");
+
+    var gWrap = document.getElementById("grid-sr-span");
+    var gKid = document.getElementById("grid-sr-span-kid");
+    var rGW = gWrap.getBoundingClientRect();
+    var rGK = gKid.getBoundingClientRect();
+
+    var gridOk = (rGW.height >= 10) && (rGK.width > 20) && (rGK.height >= 10);
+    assertId("grid-abspos-sibling", gridOk,
+             "grid container with abspos first child lays out and paints in-flow span sibling (grid=" +
+             Math.round(rGW.width) + "x" + Math.round(rGW.height) + " kid=" +
+             Math.round(rGK.width) + "x" + Math.round(rGK.height) + ")");
+
+    var absCol = document.getElementById("abs-col");
+    var absColKid = document.getElementById("abs-col-kid");
+    var rAC = absCol.getBoundingClientRect();
+    var rACK = absColKid.getBoundingClientRect();
+    assert(Math.round(rAC.width) === 60 && Math.round(rAC.height) === 60 && isCentered(rAC, rACK),
+           "abspos column flex with min-width/min-height centers child (" +
+           Math.round(rAC.width) + "x" + Math.round(rAC.height) + ")");
+
+    var stIG = document.getElementById("st-igrid");
+    var rIG = stIG.getBoundingClientRect();
+    assert(Math.round(rIG.width) === 50 && Math.round(rIG.height) === 40,
+           "static inline-grid honors min-width/min-height (" +
+           Math.round(rIG.width) + "x" + Math.round(rIG.height) + ")");
+  } catch (e) {
+    out.push("FAIL: exception " + e);
+  }
+
+  var text = out.join("\n");
+  document.getElementById("out").textContent = text;
+  if (typeof dump === "function") {
+    dump(text + "\n");
+  }
+})();
+</script>
+</body>
+</html>

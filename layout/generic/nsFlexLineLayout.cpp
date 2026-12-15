@@ -492,7 +492,34 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
     crossCursor += ln->crossSize + aCrossGap + crossExtraGap;
   }
 
+  nscoord containerMinMain = aIsRow ? aReflowState.mComputedMinWidth
+                                    : aReflowState.mComputedMinHeight;
+  nscoord containerMaxMain = aIsRow ? aReflowState.mComputedMaxWidth
+                                    : aReflowState.mComputedMaxHeight;
+  if (containerMinMain < 0) containerMinMain = 0;
+
   aMaxLineMain = 0;
+  for (lIdx = 0; lIdx < nLines; ++lIdx) {
+    RZFlexLine* ln = NS_STATIC_CAST(RZFlexLine*, aLines.ElementAt(lIdx));
+    nscoord lineMainScan = aMainGap * (ln->count - 1);
+    for (i = 0; i < ln->count; ++i) {
+      RZFlexItem* it = NS_STATIC_CAST(RZFlexItem*, aItems.ElementAt(ln->startIdx + i));
+      lineMainScan += it->targetMain + it->marginMainStart + it->marginMainEnd;
+    }
+    if (lineMainScan > aMaxLineMain) aMaxLineMain = lineMainScan;
+  }
+
+  nscoord resolvedContainerMain = aMainDefinite ? aMainAvail : aMaxLineMain;
+  if (!aMainDefinite) {
+    if (resolvedContainerMain < containerMinMain) {
+      resolvedContainerMain = containerMinMain;
+    }
+    if (containerMaxMain != NS_UNCONSTRAINEDSIZE &&
+        resolvedContainerMain > containerMaxMain) {
+      resolvedContainerMain = containerMaxMain;
+    }
+  }
+
   for (lIdx = 0; lIdx < nLines; ++lIdx) {
     RZFlexLine* ln = NS_STATIC_CAST(RZFlexLine*, aLines.ElementAt(lIdx));
     nscoord lineMainUsed = aMainGap * (ln->count - 1);
@@ -503,8 +530,7 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
       if (it->marginMainStartAuto) ++autoMainCount;
       if (it->marginMainEndAuto) ++autoMainCount;
     }
-    if (lineMainUsed > aMaxLineMain) aMaxLineMain = lineMainUsed;
-    nscoord containerMain = aMainDefinite ? aMainAvail : (lineMainUsed > 0 ? lineMainUsed : 0);
+    nscoord containerMain = resolvedContainerMain;
     nscoord mainFree = containerMain - lineMainUsed;
     if (autoMainCount > 0 && mainFree > 0) {
       nscoord perAuto = mainFree / autoMainCount;

@@ -232,6 +232,8 @@ static void EnsureBlockDisplay(PRUint8& display)
   case NS_STYLE_DISPLAY_BLOCK :
   case NS_STYLE_DISPLAY_FLOW_ROOT :
   case NS_STYLE_DISPLAY_LIST_ITEM :
+  case NS_STYLE_DISPLAY_FLEX :
+  case NS_STYLE_DISPLAY_GRID :
     // do not muck with these at all - already blocks
     // This is equivalent to nsStyleDisplay::IsBlockLevel.  (XXX Maybe we
     // should just call that?)
@@ -240,6 +242,16 @@ static void EnsureBlockDisplay(PRUint8& display)
   case NS_STYLE_DISPLAY_INLINE_TABLE :
     // make inline tables into tables
     display = NS_STYLE_DISPLAY_TABLE;
+    break;
+
+  case NS_STYLE_DISPLAY_INLINE_FLEX :
+    // CSS Display 3 / CSS 2.1 section 9.7: blockify inline-flex to flex
+    display = NS_STYLE_DISPLAY_FLEX;
+    break;
+
+  case NS_STYLE_DISPLAY_INLINE_GRID :
+    // CSS Display 3 / CSS 2.1 section 9.7: blockify inline-grid to grid
+    display = NS_STYLE_DISPLAY_GRID;
     break;
 
   default :

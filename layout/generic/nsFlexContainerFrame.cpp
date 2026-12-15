@@ -502,8 +502,7 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
 
   PRInt32 i;
   if (aDesiredSize.mFlags & NS_REFLOW_CALC_MAX_WIDTH) {
-    nscoord intrinsicW = isRow ? maxLineMain : totalLineCross;
-    aDesiredSize.mMaximumWidth = (widthDefinite ? contentW : intrinsicW) +
+    aDesiredSize.mMaximumWidth = contentW +
       aReflowState.mComputedBorderPadding.LeftRight();
   }
   if (aDesiredSize.mComputeMEW) {
@@ -526,6 +525,15 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         nscoord itemMew = (it->hasFitContentCross ? it->minCrossContent : it->crossSize) +
           it->marginCrossStart + it->marginCrossEnd;
         if (itemMew > mew) mew = itemMew;
+      }
+    }
+    if (!widthDefinite) {
+      if (aReflowState.mComputedMinWidth > 0 && mew < aReflowState.mComputedMinWidth) {
+        mew = aReflowState.mComputedMinWidth;
+      }
+      if (aReflowState.mComputedMaxWidth != NS_UNCONSTRAINEDSIZE &&
+          mew > aReflowState.mComputedMaxWidth) {
+        mew = aReflowState.mComputedMaxWidth;
       }
     }
     if (mew < 0) mew = 0;

@@ -1974,7 +1974,9 @@ nsHTMLReflowState::InitConstraints(nsPresContext* aPresContext,
       // XXX not sure if this belongs here or somewhere else - cwk
       InitAbsoluteConstraints(aPresContext, cbrs, aContainingBlockWidth,
                               aContainingBlockHeight);
-    } else if (NS_CSS_FRAME_TYPE_INLINE == mFrameType) {
+    } else if (NS_CSS_FRAME_TYPE_INLINE == mFrameType &&
+               NS_STYLE_DISPLAY_INLINE_FLEX != mStyleDisplay->mDisplay &&
+               NS_STYLE_DISPLAY_INLINE_GRID != mStyleDisplay->mDisplay) {
       // Inline non-replaced elements do not have computed widths or heights
       // XXX add this check to HaveFixedContentHeight/Width too
       mComputedWidth = NS_UNCONSTRAINEDSIZE;
@@ -2055,7 +2057,9 @@ nsHTMLReflowState::ComputeBlockBoxData(nsPresContext* aPresContext,
                                        nscoord aContainingBlockWidth,
                                        nscoord aContainingBlockHeight)
 {
-  PRBool isInlineBlock = (NS_STYLE_DISPLAY_INLINE_BLOCK == mStyleDisplay->mDisplay);
+  PRBool isInlineBlock = (NS_STYLE_DISPLAY_INLINE_BLOCK == mStyleDisplay->mDisplay ||
+                          NS_STYLE_DISPLAY_INLINE_FLEX == mStyleDisplay->mDisplay ||
+                          NS_STYLE_DISPLAY_INLINE_GRID == mStyleDisplay->mDisplay);
 
   // Compute the content width
   if (eStyleUnit_Auto == aWidthUnit) {

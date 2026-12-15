@@ -2276,6 +2276,10 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
       nsSize availFinal(wAuto ? availW : w, hAuto ? NS_UNCONSTRAINEDSIZE : h);
       nsHTMLReflowState rsFinal(aPresContext, aReflowState, it->frame, availFinal);
       rsFinal.reason = eReflowReason_Resize;
+      RZApplyBlockifiedInlineSize(it->frame, rsFinal,
+                                  wAuto ? availW : w, wAuto ? widthDefinite : PR_TRUE,
+                                  hAuto ? availH : h, hAuto ? heightDefinite : PR_TRUE,
+                                  PR_FALSE);
       if (!wAuto) {
         if (willStretch) {
           nscoord cw = w - rsFinal.mComputedBorderPadding.LeftRight();
@@ -2444,18 +2448,40 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   }
 
   /* Container size: definite axis uses the available size, otherwise the
-     sum of the track sizes. */
+     sum of the track sizes clamped to min/max constraints. */
   nscoord contentH = rowGap * (rowCount - 1);
   for (k = 0; k < rowCount; k++) contentH += rowH[k];
+  nscoord finalContentW = widthDefinite ? availW : contentW;
+  nscoord finalContentH = heightDefinite ? availH : contentH;
+  if (!widthDefinite) {
+    if (aReflowState.mComputedMinWidth > 0 &&
+        finalContentW < aReflowState.mComputedMinWidth) {
+      finalContentW = aReflowState.mComputedMinWidth;
+    }
+    if (aReflowState.mComputedMaxWidth != NS_UNCONSTRAINEDSIZE &&
+        finalContentW > aReflowState.mComputedMaxWidth) {
+      finalContentW = aReflowState.mComputedMaxWidth;
+    }
+  }
+  if (!heightDefinite) {
+    if (aReflowState.mComputedMinHeight > 0 &&
+        finalContentH < aReflowState.mComputedMinHeight) {
+      finalContentH = aReflowState.mComputedMinHeight;
+    }
+    if (aReflowState.mComputedMaxHeight != NS_UNCONSTRAINEDSIZE &&
+        finalContentH > aReflowState.mComputedMaxHeight) {
+      finalContentH = aReflowState.mComputedMaxHeight;
+    }
+  }
   aDesiredSize.width =
-    (widthDefinite ? availW : contentW) + aReflowState.mComputedBorderPadding.LeftRight();
+    finalContentW + aReflowState.mComputedBorderPadding.LeftRight();
   aDesiredSize.height =
-    (heightDefinite ? availH : contentH) + aReflowState.mComputedBorderPadding.TopBottom();
+    finalContentH + aReflowState.mComputedBorderPadding.TopBottom();
   aDesiredSize.ascent = aDesiredSize.height;
   aDesiredSize.descent = 0;
   if (aDesiredSize.mFlags & NS_REFLOW_CALC_MAX_WIDTH) {
     aDesiredSize.mMaximumWidth =
-      (widthDefinite ? availW : contentW) + aReflowState.mComputedBorderPadding.LeftRight();
+      finalContentW + aReflowState.mComputedBorderPadding.LeftRight();
   }
   if (aDesiredSize.mComputeMEW) {
     nscoord mewContent = colGap * (colCount - 1);

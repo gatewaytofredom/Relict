@@ -581,7 +581,7 @@ IsInlineFrame(nsIFrame* aFrame)
   return PR_FALSE;
 }
 
-// RetroZilla (card 147): CSS Flexbox anonymous flex-item helpers.
+// RetroZilla: CSS Flexbox / Grid anonymous item & blockification helpers.
 static PRBool
 RZIsFlexContainerFrame(nsIFrame* aFrame)
 {
@@ -589,7 +589,8 @@ RZIsFlexContainerFrame(nsIFrame* aFrame)
     return PR_FALSE;
   }
   PRUint8 d = aFrame->GetStyleDisplay()->mDisplay;
-  return (d == NS_STYLE_DISPLAY_FLEX || d == NS_STYLE_DISPLAY_INLINE_FLEX);
+  return (d == NS_STYLE_DISPLAY_FLEX || d == NS_STYLE_DISPLAY_INLINE_FLEX ||
+          d == NS_STYLE_DISPLAY_GRID || d == NS_STYLE_DISPLAY_INLINE_GRID);
 }
 
 static PRBool
@@ -13726,11 +13727,13 @@ nsCSSFrameConstructor::ConstructBlock(nsFrameConstructorState& aState,
   CreateAnonymousFrames(aContent->Tag(), aState, aContent, blockFrame,
                         PR_FALSE, childItems);
 
-  // RetroZilla (card 147): CSS Flexbox §4 — wrap contiguous inline/text child
-  // runs of a flex container in anonymous block flex items; omit runs that
+  // RetroZilla: CSS Flexbox / Grid section 4: wrap contiguous inline/text child
+  // runs of a flex or grid container in anonymous block items; omit runs that
   // contain only collapsible whitespace.
   if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
-      NS_STYLE_DISPLAY_INLINE_FLEX == aDisplay->mDisplay) {
+      NS_STYLE_DISPLAY_INLINE_FLEX == aDisplay->mDisplay ||
+      NS_STYLE_DISPLAY_GRID == aDisplay->mDisplay ||
+      NS_STYLE_DISPLAY_INLINE_GRID == aDisplay->mDisplay) {
     PRBool hasWrappable = PR_FALSE;
     nsIFrame* scan;
     for (scan = childItems.childList; scan; scan = scan->GetNextSibling()) {
