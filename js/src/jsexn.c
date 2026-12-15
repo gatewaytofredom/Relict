@@ -770,7 +770,7 @@ Exception(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
         OBJ_SET_SLOT(cx, obj, JSSLOT_PRIVATE, JSVAL_VOID);
 
     /* Set the 'message' property. */
-    if (argc != 0) {
+    if (argc != 0 && !JSVAL_IS_VOID(argv[0])) {
         message = js_ValueToString(cx, argv[0]);
         if (!message) {
             ok = JS_FALSE;

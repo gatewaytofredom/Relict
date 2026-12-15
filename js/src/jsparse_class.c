@@ -207,18 +207,18 @@ CloneExprNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     return copy;
 }
 
-/* Build (typeof <expr> === "function") parse node. */
+/* Build (typeof <expr> === "<typeStr>") parse node. */
 static JSParseNode *
-ClassTypeofFnCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
-                  JSParseNode *expr)
+ClassTypeofEqCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                  JSParseNode *expr, const char *typeStr, size_t typeLen)
 {
-    JSAtom *fnAtom;
+    JSAtom *typeAtom;
     JSParseNode *typeofN, *strN;
 
     if (!expr)
         return NULL;
-    fnAtom = js_Atomize(cx, "function", 8, 0);
-    if (!fnAtom)
+    typeAtom = js_Atomize(cx, typeStr, typeLen, 0);
+    if (!typeAtom)
         return NULL;
     typeofN = NewParseNode(cx, ts, PN_UNARY, tc);
     strN = NewParseNode(cx, ts, PN_NAME, tc);
@@ -229,11 +229,316 @@ ClassTypeofFnCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     typeofN->pn_kid = expr;
     strN->pn_type = TOK_STRING;
     strN->pn_op = JSOP_STRING;
-    strN->pn_atom = fnAtom;
+    strN->pn_atom = typeAtom;
     strN->pn_expr = NULL;
     strN->pn_slot = -1;
     strN->pn_attrs = 0;
     return NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, typeofN, strN, tc);
+}
+
+/* Build (typeof <expr> === "function") parse node. */
+static JSParseNode *
+ClassTypeofFnCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                  JSParseNode *expr)
+{
+    return ClassTypeofEqCond(cx, ts, tc, expr, "function", 8);
+}
+
+/* Build a local-slot access node (JSOP_GETLOCAL or JSOP_SETLOCAL). */
+static JSParseNode *
+ClassLocalNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+               JSOp op, jsint slot)
+{
+    JSParseNode *pn;
+
+    pn = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_NAME;
+    pn->pn_op = op;
+    pn->pn_atom = cx->runtime->atomState.emptyAtom;
+    pn->pn_expr = NULL;
+    pn->pn_slot = slot;
+    pn->pn_attrs = 0;
+    return pn;
+}
+
+/* Allocate two hidden local slots on ctorFn for derived-class this/super
+   adoption so super() returning a new builtin instance (Array, Error)
+   replaces `this` and preserves the subclass prototype. */
+static JSBool
+AllocCtorLocalSlots(JSContext *cx, JSParseNode *ctorFn,
+                    jsint *thisSlotp, jsint *supp)
+{
+    JSObject *funObj;
+    JSFunction *fun;
+
+    funObj = ATOM_TO_OBJECT(ctorFn->pn_funAtom);
+    fun = (JSFunction *)JS_GetPrivate(cx, funObj);
+    if (!fun || (uint32)fun->u.i.nvars + 2 >= JS_BIT(16))
+        return JS_FALSE;
+    *thisSlotp = (jsint)fun->u.i.nvars++;
+    *supp = (jsint)fun->u.i.nvars++;
+    return JS_TRUE;
+}
+
+/* Build (sup && (typeof sup === "object" || typeof sup === "function")). */
+static JSParseNode *
+ClassObjOrFnCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                 jsint supSlot)
+{
+    JSParseNode *sup1, *sup2, *sup3, *isObj, *isFn, *orExpr;
+
+    sup1 = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    sup2 = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    sup3 = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    if (!sup1 || !sup2 || !sup3)
+        return NULL;
+    isObj = ClassTypeofEqCond(cx, ts, tc, sup2, "object", 6);
+    isFn = ClassTypeofEqCond(cx, ts, tc, sup3, "function", 8);
+    if (!isObj || !isFn)
+        return NULL;
+    orExpr = NewBinary(cx, TOK_OR, JSOP_OR, isObj, isFn, tc);
+    if (!orExpr)
+        return NULL;
+    return NewBinary(cx, TOK_AND, JSOP_AND, sup1, orExpr, tc);
+}
+
+/* Build ($sup = callExpr,
+          ($sup && (typeof $sup === "object" || typeof $sup === "function") &&
+           $sup !== $this)
+          ? ($sup.__proto__ = $this.__proto__, $this = $sup)
+          : $this). */
+static JSParseNode *
+ClassBuildSuperAdoptExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                         JSParseNode *callExpr, JSAtom *protoAtom,
+                         jsint thisSlot, jsint supSlot)
+{
+    JSParseNode *supSet, *supAssign, *objCond, *supNeq, *thisNeq, *neq, *cond;
+    JSParseNode *protoLhs, *protoRhs, *protoAssign, *thisSet, *supGet, *thisAssign;
+    JSParseNode *thenComma, *elseThis, *tern, *outerComma;
+
+    supSet = ClassLocalNode(cx, ts, tc, JSOP_SETLOCAL, supSlot);
+    supAssign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, supSet, callExpr, tc);
+    objCond = ClassObjOrFnCond(cx, ts, tc, supSlot);
+    supNeq = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    thisNeq = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot);
+    neq = NewBinary(cx, TOK_EQOP, JSOP_NEW_NE, supNeq, thisNeq, tc);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND, objCond, neq, tc);
+    protoLhs = ClassDotNode(cx, ts, tc,
+                            ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot),
+                            protoAtom);
+    if (protoLhs)
+        protoLhs->pn_op = JSOP_SETPROP;
+    protoRhs = ClassDotNode(cx, ts, tc,
+                            ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot),
+                            protoAtom);
+    protoAssign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, protoLhs, protoRhs, tc);
+    thisSet = ClassLocalNode(cx, ts, tc, JSOP_SETLOCAL, thisSlot);
+    supGet = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    thisAssign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, thisSet, supGet, tc);
+    thenComma = NewParseNode(cx, ts, PN_LIST, tc);
+    elseThis = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot);
+    tern = NewParseNode(cx, ts, PN_TERNARY, tc);
+    outerComma = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!supSet || !supAssign || !objCond || !supNeq || !thisNeq || !neq ||
+        !cond || !protoLhs || !protoRhs || !protoAssign || !thisSet ||
+        !supGet || !thisAssign || !thenComma || !elseThis || !tern ||
+        !outerComma)
+        return NULL;
+    thenComma->pn_type = TOK_COMMA;
+    thenComma->pn_op = JSOP_NOP;
+    PN_INIT_LIST_1(thenComma, protoAssign);
+    PN_APPEND(thenComma, thisAssign);
+    tern->pn_type = TOK_HOOK;
+    tern->pn_op = JSOP_NOP;
+    tern->pn_kid1 = cond;
+    tern->pn_kid2 = thenComma;
+    tern->pn_kid3 = elseThis;
+    outerComma->pn_type = TOK_COMMA;
+    outerComma->pn_op = JSOP_NOP;
+    PN_INIT_LIST_1(outerComma, supAssign);
+    PN_APPEND(outerComma, tern);
+    return outerComma;
+}
+
+/* Build ($sup = expr,
+          ($sup && (typeof $sup === "object" || typeof $sup === "function"))
+          ? $sup : $this) for derived constructor return statements. */
+static JSParseNode *
+ClassBuildReturnGuardExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                          JSParseNode *expr, jsint thisSlot, jsint supSlot)
+{
+    JSParseNode *supSet, *supAssign, *cond, *thenSup, *elseThis, *tern, *comma;
+
+    supSet = ClassLocalNode(cx, ts, tc, JSOP_SETLOCAL, supSlot);
+    supAssign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, supSet, expr, tc);
+    cond = ClassObjOrFnCond(cx, ts, tc, supSlot);
+    thenSup = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, supSlot);
+    elseThis = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot);
+    tern = NewParseNode(cx, ts, PN_TERNARY, tc);
+    comma = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!supSet || !supAssign || !cond || !thenSup || !elseThis || !tern ||
+        !comma)
+        return NULL;
+    tern->pn_type = TOK_HOOK;
+    tern->pn_op = JSOP_NOP;
+    tern->pn_kid1 = cond;
+    tern->pn_kid2 = thenSup;
+    tern->pn_kid3 = elseThis;
+    comma->pn_type = TOK_COMMA;
+    comma->pn_op = JSOP_NOP;
+    PN_INIT_LIST_1(comma, supAssign);
+    PN_APPEND(comma, tern);
+    return comma;
+}
+
+/* Build (typeof Super.<methAtom> === "function"
+          ? Super.<methAtom>(<thisExpr>, args...) : <thisExpr>)
+   and, when thisSlot >= 0, wrap in ClassBuildSuperAdoptExpr into pn. */
+static JSBool
+RewriteSuperCallInPlace(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                        JSParseNode *pn, JSParseNode *superExpr,
+                        JSAtom *methAtom, JSParseNode *args,
+                        JSAtom *protoAtom, jsint thisSlot, jsint supSlot)
+{
+    JSParseNode *superCopy1, *superCopy2, *condDot, *cond, *dot;
+    JSParseNode *callNode, *thisN, *thisN2, *last, *hookNode, *adopted;
+    uint32 count;
+
+    superCopy1 = CloneExprNode(cx, ts, tc, superExpr);
+    superCopy2 = CloneExprNode(cx, ts, tc, superExpr);
+    condDot = ClassDotNode(cx, ts, tc, superCopy1, methAtom);
+    cond = ClassTypeofFnCond(cx, ts, tc, condDot);
+    dot = ClassDotNode(cx, ts, tc, superCopy2, methAtom);
+    thisN = (thisSlot >= 0) ? ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot)
+                            : ClassThisNode(cx, ts, tc);
+    thisN2 = (thisSlot >= 0) ? ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot)
+                             : ClassThisNode(cx, ts, tc);
+    callNode = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!superCopy1 || !superCopy2 || !condDot || !cond || !dot ||
+        !thisN || !thisN2 || !callNode)
+        return JS_FALSE;
+    callNode->pn_type = TOK_LP;
+    callNode->pn_op = JSOP_CALL;
+    callNode->pn_head = dot;
+    dot->pn_next = thisN;
+    thisN->pn_next = args;
+    count = 2;
+    if (!args) {
+        callNode->pn_tail = &thisN->pn_next;
+    } else {
+        last = args;
+        count++;
+        while (last->pn_next) {
+            last = last->pn_next;
+            count++;
+        }
+        callNode->pn_tail = &last->pn_next;
+    }
+    callNode->pn_count = count;
+
+    if (thisSlot >= 0) {
+        hookNode = NewParseNode(cx, ts, PN_TERNARY, tc);
+        if (!hookNode)
+            return JS_FALSE;
+        hookNode->pn_type = TOK_HOOK;
+        hookNode->pn_op = JSOP_NOP;
+        hookNode->pn_kid1 = cond;
+        hookNode->pn_kid2 = callNode;
+        hookNode->pn_kid3 = thisN2;
+        adopted = ClassBuildSuperAdoptExpr(cx, ts, tc, hookNode, protoAtom,
+                                           thisSlot, supSlot);
+        if (!adopted)
+            return JS_FALSE;
+        pn->pn_arity = PN_LIST;
+        pn->pn_type = TOK_COMMA;
+        pn->pn_op = JSOP_NOP;
+        pn->pn_head = adopted->pn_head;
+        pn->pn_tail = adopted->pn_tail;
+        pn->pn_count = adopted->pn_count;
+    } else {
+        pn->pn_arity = PN_TERNARY;
+        pn->pn_type = TOK_HOOK;
+        pn->pn_op = JSOP_NOP;
+        pn->pn_kid1 = cond;
+        pn->pn_kid2 = callNode;
+        pn->pn_kid3 = thisN2;
+    }
+    return JS_TRUE;
+}
+
+/* Rewrite `this` and `return` statements in a derived constructor body
+   (excluding nested functions) to use the adopted `$this` local slot. */
+static JSBool
+RewriteCtorThisAndReturn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                         JSParseNode *pn, jsint thisSlot, jsint supSlot)
+{
+    JSParseNode *k;
+
+    if (!pn)
+        return JS_TRUE;
+    if (pn->pn_type == TOK_FUNCTION)
+        return JS_TRUE;
+    if (pn->pn_type == TOK_PRIMARY && pn->pn_op == JSOP_THIS) {
+        pn->pn_arity = PN_NAME;
+        pn->pn_type = TOK_NAME;
+        pn->pn_op = JSOP_GETLOCAL;
+        pn->pn_atom = cx->runtime->atomState.emptyAtom;
+        pn->pn_expr = NULL;
+        pn->pn_slot = thisSlot;
+        pn->pn_attrs = 0;
+        return JS_TRUE;
+    }
+    if (pn->pn_type == TOK_RETURN) {
+        if (!pn->pn_kid) {
+            pn->pn_kid = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot);
+            return pn->pn_kid != NULL;
+        }
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_kid,
+                                      thisSlot, supSlot))
+            return JS_FALSE;
+        pn->pn_kid = ClassBuildReturnGuardExpr(cx, ts, tc, pn->pn_kid,
+                                               thisSlot, supSlot);
+        return pn->pn_kid != NULL;
+    }
+    switch (pn->pn_arity) {
+      case PN_LIST:
+        for (k = pn->pn_head; k; k = k->pn_next) {
+            if (!RewriteCtorThisAndReturn(cx, ts, tc, k, thisSlot, supSlot))
+                return JS_FALSE;
+        }
+        break;
+      case PN_UNARY:
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_kid,
+                                      thisSlot, supSlot))
+            return JS_FALSE;
+        break;
+      case PN_BINARY:
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_left,
+                                      thisSlot, supSlot) ||
+            !RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_right,
+                                      thisSlot, supSlot))
+            return JS_FALSE;
+        break;
+      case PN_TERNARY:
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_kid1,
+                                      thisSlot, supSlot) ||
+            !RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_kid2,
+                                      thisSlot, supSlot) ||
+            !RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_kid3,
+                                      thisSlot, supSlot))
+            return JS_FALSE;
+        break;
+      case PN_NAME:
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, pn->pn_expr,
+                                      thisSlot, supSlot))
+            return JS_FALSE;
+        break;
+      default:
+        break;
+    }
+    return JS_TRUE;
 }
 
 /* Rewrite super references in a method body:
@@ -245,7 +550,8 @@ static JSBool
 RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                  JSParseNode *pn, JSParseNode *superExpr,
                  JSAtom *superAtom, JSAtom *prototypeAtom, JSAtom *callAtom,
-                 JSAtom *applyAtom)
+                 JSAtom *applyAtom, JSAtom *protoAtom,
+                 jsint thisSlot, jsint supSlot)
 {
     JSParseNode *k, *dot, *thisN, *callee, *args;
 
@@ -261,52 +567,15 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             callee->pn_atom == superAtom) {
             /* super(args) ->
                typeof Super.call === "function" ? Super.call(this, args) : this */
-            JSParseNode *superCopy1, *superCopy2, *condDot, *cond;
-            JSParseNode *callNode, *thisN2, *last;
-            uint32 count;
-
             args = callee->pn_next;
             for (k = args; k; k = k->pn_next) {
                 if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
-                                      prototypeAtom, callAtom, applyAtom))
+                                      prototypeAtom, callAtom, applyAtom,
+                                      protoAtom, thisSlot, supSlot))
                     return JS_FALSE;
             }
-            superCopy1 = CloneExprNode(cx, ts, tc, superExpr);
-            superCopy2 = CloneExprNode(cx, ts, tc, superExpr);
-            condDot = ClassDotNode(cx, ts, tc, superCopy1, callAtom);
-            cond = ClassTypeofFnCond(cx, ts, tc, condDot);
-            dot = ClassDotNode(cx, ts, tc, superCopy2, callAtom);
-            thisN = ClassThisNode(cx, ts, tc);
-            thisN2 = ClassThisNode(cx, ts, tc);
-            callNode = NewParseNode(cx, ts, PN_LIST, tc);
-            if (!superCopy1 || !superCopy2 || !condDot || !cond ||
-                !dot || !thisN || !thisN2 || !callNode)
-                return JS_FALSE;
-            callNode->pn_type = TOK_LP;
-            callNode->pn_op = JSOP_CALL;
-            callNode->pn_head = dot;
-            dot->pn_next = thisN;
-            thisN->pn_next = args;
-            count = 2;
-            if (!args) {
-                callNode->pn_tail = &thisN->pn_next;
-            } else {
-                last = args;
-                count++;
-                while (last->pn_next) {
-                    last = last->pn_next;
-                    count++;
-                }
-                callNode->pn_tail = &last->pn_next;
-            }
-            callNode->pn_count = count;
-            pn->pn_arity = PN_TERNARY;
-            pn->pn_type = TOK_HOOK;
-            pn->pn_op = JSOP_NOP;
-            pn->pn_kid1 = cond;
-            pn->pn_kid2 = callNode;
-            pn->pn_kid3 = thisN2;
-            return JS_TRUE;
+            return RewriteSuperCallInPlace(cx, ts, tc, pn, superExpr, callAtom,
+                                           args, protoAtom, thisSlot, supSlot);
         }
         if (callee->pn_type == TOK_DOT && callee->pn_expr &&
             callee->pn_expr->pn_type == TOK_NAME &&
@@ -316,54 +585,17 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             /* super(...args) was desugared to super.apply(null, [args]);
                rewrite to typeof Super.apply === "function"
                           ? Super.apply(this, [args]) : this */
-            JSParseNode *superCopy1, *superCopy2, *condDot, *cond;
-            JSParseNode *callNode, *thisN2, *last;
-            uint32 count;
-
             args = callee->pn_next;
             if (args)
                 args = args->pn_next;   /* skip the null thisArg */
             for (k = args; k; k = k->pn_next) {
                 if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
-                                      prototypeAtom, callAtom, applyAtom))
+                                      prototypeAtom, callAtom, applyAtom,
+                                      protoAtom, thisSlot, supSlot))
                     return JS_FALSE;
             }
-            superCopy1 = CloneExprNode(cx, ts, tc, superExpr);
-            superCopy2 = CloneExprNode(cx, ts, tc, superExpr);
-            condDot = ClassDotNode(cx, ts, tc, superCopy1, applyAtom);
-            cond = ClassTypeofFnCond(cx, ts, tc, condDot);
-            dot = ClassDotNode(cx, ts, tc, superCopy2, applyAtom);
-            thisN = ClassThisNode(cx, ts, tc);
-            thisN2 = ClassThisNode(cx, ts, tc);
-            callNode = NewParseNode(cx, ts, PN_LIST, tc);
-            if (!superCopy1 || !superCopy2 || !condDot || !cond ||
-                !dot || !thisN || !thisN2 || !callNode)
-                return JS_FALSE;
-            callNode->pn_type = TOK_LP;
-            callNode->pn_op = JSOP_CALL;
-            callNode->pn_head = dot;
-            dot->pn_next = thisN;
-            thisN->pn_next = args;
-            count = 2;
-            if (!args) {
-                callNode->pn_tail = &thisN->pn_next;
-            } else {
-                last = args;
-                count++;
-                while (last->pn_next) {
-                    last = last->pn_next;
-                    count++;
-                }
-                callNode->pn_tail = &last->pn_next;
-            }
-            callNode->pn_count = count;
-            pn->pn_arity = PN_TERNARY;
-            pn->pn_type = TOK_HOOK;
-            pn->pn_op = JSOP_NOP;
-            pn->pn_kid1 = cond;
-            pn->pn_kid2 = callNode;
-            pn->pn_kid3 = thisN2;
-            return JS_TRUE;
+            return RewriteSuperCallInPlace(cx, ts, tc, pn, superExpr, applyAtom,
+                                           args, protoAtom, thisSlot, supSlot);
         }
         if (callee->pn_type == TOK_DOT && callee->pn_expr &&
             callee->pn_expr->pn_type == TOK_NAME &&
@@ -377,7 +609,9 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 return JS_FALSE;
             callee->pn_expr = dot;
             dot = ClassDotNode(cx, ts, tc, callee, callAtom);
-            thisN = ClassThisNode(cx, ts, tc);
+            thisN = (thisSlot >= 0)
+                    ? ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL, thisSlot)
+                    : ClassThisNode(cx, ts, tc);
             if (!dot || !thisN)
                 return JS_FALSE;
             pn->pn_head = dot;
@@ -403,34 +637,42 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
       case PN_LIST:
         for (k = pn->pn_head; k; k = k->pn_next) {
             if (!RewriteSuperTree(cx, ts, tc, k, superExpr, superAtom,
-                                  prototypeAtom, callAtom, applyAtom))
+                                  prototypeAtom, callAtom, applyAtom,
+                                  protoAtom, thisSlot, supSlot))
                 return JS_FALSE;
         }
         break;
       case PN_UNARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_kid, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom))
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot))
             return JS_FALSE;
         break;
       case PN_BINARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_left, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom) ||
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_right, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom))
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot))
             return JS_FALSE;
         break;
       case PN_TERNARY:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_kid1, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom) ||
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_kid2, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom) ||
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot) ||
             !RewriteSuperTree(cx, ts, tc, pn->pn_kid3, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom))
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot))
             return JS_FALSE;
         break;
       case PN_NAME:
         if (!RewriteSuperTree(cx, ts, tc, pn->pn_expr, superExpr, superAtom,
-                              prototypeAtom, callAtom, applyAtom))
+                              prototypeAtom, callAtom, applyAtom,
+                              protoAtom, thisSlot, supSlot))
             return JS_FALSE;
         break;
       default:
@@ -883,6 +1125,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSTokenType tt;
     JSBool isStatic, isCtor;
     PRInt32 accKind;
+    jsint ctorThisSlot, ctorSupSlot;
     static jsint classCounter = 0;
 
     extendsAtom = js_Atomize(cx, "extends", 7, 0);
@@ -923,6 +1166,8 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
 
     /* Optional extends clause. */
     superExpr = NULL;
+    ctorThisSlot = -1;
+    ctorSupSlot = -1;
     if (js_PeekToken(cx, ts) == TOK_NAME) {
         js_GetToken(cx, ts);
         if (CURRENT_TOKEN(ts).t_atom == extendsAtom) {
@@ -1083,10 +1328,21 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         methodFn = ParseMethodFunction(cx, ts, tc, methodAtom, isGenerator);
         if (!methodFn)
             return NULL;
-        if (superExpr &&
-            !RewriteSuperTree(cx, ts, tc, methodFn->pn_body, superExpr,
-                              superAtom, prototypeAtom, callAtom, applyAtom))
-            return NULL;
+        if (superExpr) {
+            jsint rwThisSlot = -1, rwSupSlot = -1;
+
+            if (isCtor) {
+                if (!AllocCtorLocalSlots(cx, methodFn, &ctorThisSlot,
+                                         &ctorSupSlot))
+                    return NULL;
+                rwThisSlot = ctorThisSlot;
+                rwSupSlot = ctorSupSlot;
+            }
+            if (!RewriteSuperTree(cx, ts, tc, methodFn->pn_body, superExpr,
+                                  superAtom, prototypeAtom, callAtom, applyAtom,
+                                  protoAtom, rwThisSlot, rwSupSlot))
+                return NULL;
+        }
         if (isCtor) {
             ctorFn = methodFn;
             continue;
@@ -1159,8 +1415,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
        where HTMLElement.apply is undefined) does not throw TypeError. */
     if (!ctorFn) {
         JSFunction *fun;
-        JSParseNode *bodyList, *semi, *callNode, *callee, *thisN, *argsN;
-        JSParseNode *superCopy1, *superCopy2, *condDot, *cond, *thisN2, *tern;
+        JSParseNode *bodyList, *semi, *callNode, *argsN;
 
         fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, cx->fp->varobj,
                              nameAtom);
@@ -1181,33 +1436,19 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         bodyList->pn_type = TOK_LC;
         PN_INIT_LIST(bodyList);
         if (superExpr) {
-            superCopy1 = CloneExprNode(cx, ts, tc, superExpr);
-            superCopy2 = CloneExprNode(cx, ts, tc, superExpr);
-            condDot = ClassDotNode(cx, ts, tc, superCopy1, applyAtom);
-            cond = ClassTypeofFnCond(cx, ts, tc, condDot);
-            callee = ClassDotNode(cx, ts, tc, superCopy2, applyAtom);
-            thisN = ClassThisNode(cx, ts, tc);
-            thisN2 = ClassThisNode(cx, ts, tc);
+            if (!AllocCtorLocalSlots(cx, ctorFn, &ctorThisSlot, &ctorSupSlot))
+                return NULL;
             argsN = ClassNameNode(cx, ts, tc, argumentsAtom, JSOP_NAME);
             callNode = NewParseNode(cx, ts, PN_LIST, tc);
-            tern = NewParseNode(cx, ts, PN_TERNARY, tc);
             semi = NewParseNode(cx, ts, PN_UNARY, tc);
-            if (!superCopy1 || !superCopy2 || !condDot || !cond ||
-                !callee || !thisN || !thisN2 || !argsN ||
-                !callNode || !tern || !semi)
+            if (!argsN || !callNode || !semi)
                 return NULL;
-            callNode->pn_type = TOK_LP;
-            callNode->pn_op = JSOP_CALL;
-            PN_INIT_LIST_1(callNode, callee);
-            PN_APPEND(callNode, thisN);
-            PN_APPEND(callNode, argsN);
-            tern->pn_type = TOK_HOOK;
-            tern->pn_op = JSOP_NOP;
-            tern->pn_kid1 = cond;
-            tern->pn_kid2 = callNode;
-            tern->pn_kid3 = thisN2;
+            if (!RewriteSuperCallInPlace(cx, ts, tc, callNode, superExpr,
+                                         applyAtom, argsN, protoAtom,
+                                         ctorThisSlot, ctorSupSlot))
+                return NULL;
             semi->pn_type = TOK_SEMI;
-            semi->pn_kid = tern;
+            semi->pn_kid = callNode;
             PN_APPEND(bodyList, semi);
         }
         ctorFn->pn_body = bodyList;
@@ -1247,18 +1488,52 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         pos = NULL;
         if (superExpr) {
             /* Find the rewritten super(...) call: a TOK_SEMI whose kid is
-               the TOK_HOOK ternary produced by RewriteSuperTree. */
+               the TOK_COMMA adoption expression produced by
+               RewriteSuperCallInPlace. */
             for (stmt = bodyList->pn_head; stmt; stmt = stmt->pn_next) {
                 if (stmt->pn_type == TOK_SEMI && stmt->pn_kid &&
-                    stmt->pn_kid->pn_type == TOK_HOOK &&
-                    stmt->pn_kid->pn_kid2 &&
-                    stmt->pn_kid->pn_kid2->pn_type == TOK_LP) {
+                    stmt->pn_kid->pn_type == TOK_COMMA &&
+                    stmt->pn_kid->pn_head &&
+                    stmt->pn_kid->pn_head->pn_type == TOK_ASSIGN &&
+                    stmt->pn_kid->pn_head->pn_right &&
+                    stmt->pn_kid->pn_head->pn_right->pn_type == TOK_HOOK) {
                     pos = stmt;
                     break;
                 }
             }
         }
         ClassSpliceList(bodyList, pos, semis->pn_head, last, nSemis);
+    }
+
+    /* Derived constructor finalization: rewrite `this` and `return` to use
+       the adopted `$this` slot, prepend `$this = this;`, and append
+       `return $this;` so builtin superclasses (Array, Error) return the
+       newly constructed instance with the subclass prototype. */
+    if (superExpr && ctorThisSlot >= 0) {
+        JSParseNode *body, *bodyList, *initAssign, *initSemi, *retStmt;
+
+        body = ctorFn->pn_body;
+        bodyList = (body->pn_arity == PN_NAME) ? body->pn_expr : body;
+        if (!RewriteCtorThisAndReturn(cx, ts, tc, body, ctorThisSlot,
+                                      ctorSupSlot))
+            return NULL;
+        initAssign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP,
+                               ClassLocalNode(cx, ts, tc, JSOP_SETLOCAL,
+                                              ctorThisSlot),
+                               ClassThisNode(cx, ts, tc), tc);
+        initSemi = NewParseNode(cx, ts, PN_UNARY, tc);
+        retStmt = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!initAssign || !initSemi || !retStmt)
+            return NULL;
+        initSemi->pn_type = TOK_SEMI;
+        initSemi->pn_kid = initAssign;
+        ClassSpliceList(bodyList, NULL, initSemi, initSemi, 1);
+        retStmt->pn_type = TOK_RETURN;
+        retStmt->pn_kid = ClassLocalNode(cx, ts, tc, JSOP_GETLOCAL,
+                                         ctorThisSlot);
+        if (!retStmt->pn_kid)
+            return NULL;
+        PN_APPEND(bodyList, retStmt);
     }
 
     /* var Name = <constructor>; (proper var binding via BindVarOrConst) */
