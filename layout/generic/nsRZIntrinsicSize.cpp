@@ -683,8 +683,7 @@ RZComputeGridIntrinsicISizes(nsPresContext*           aPresContext,
   }
 
   PRBool autoFlowCol =
-    (posFG->mGridAutoFlow == NS_STYLE_GRID_AUTO_FLOW_COLUMN ||
-     posFG->mGridAutoFlow == NS_STYLE_GRID_AUTO_FLOW_COLUMN_DENSE);
+    ((posFG->mGridAutoFlow & NS_STYLE_GRID_AUTO_FLOW_COLUMN) != 0);
   PRInt32 colCount = trackAuto.Count();
   if (colCount == 0 && !autoFlowCol) {
     colCount = 1;
