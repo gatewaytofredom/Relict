@@ -25,7 +25,7 @@ function check(id, cond, msg) {
 
   class A {
     constructor() {
-      this.t = new.target ? new.target.name : "undef";
+      this.t = new.target;
       this.fn = () => new.target;
     }
   }
@@ -33,7 +33,7 @@ function check(id, cond, msg) {
 
   var syntaxErr = false;
   try {
-    eval("new.target;");
+    (1, eval)("new.target;");
   } catch (e) {
     syntaxErr = (e && e.name === "SyntaxError");
   }
@@ -52,7 +52,7 @@ function check(id, cond, msg) {
     FNestedArrow()() === undefined &&
     bothNew[0] === 42 && bothNew[1] === FBoth &&
     bothCall[1] === undefined &&
-    a.t === "A" && b.t === "B" &&
+    a.t === A && b.t === B &&
     a.fn() === A && b.fn() === B &&
     syntaxErr;
 
