@@ -2058,6 +2058,9 @@ TreeHasNameAtom(JSParseNode *pn, JSAtom *atom)
 
 /* Wrap an arrow function node in an IIFE capturing lexical `this` and/or
    `new.target` when referenced in the arrow body. */
+static JSParseNode *js_BuildVoidZero(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc);
+JSParseNode *js_BuildNewTargetExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc);
+
 JSParseNode *
 js_WrapArrowBindings(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                      JSObject *varobj, JSParseNode *pn, JSParseNode *body,
