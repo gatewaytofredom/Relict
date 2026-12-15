@@ -1093,14 +1093,105 @@ TrimASCIIWhitespace(nsAString& aStr)
   }
 }
 
-PRBool
-nsStyleContext::ResolveVarString(nsStyleContext* aContext,
-                                 const nsAString& aRawValue,
-                                 nsAString& aOutResolved,
-                                 PRInt32 aDepth,
-                                 const nsVoidArray* aVisited)
+enum {
+  MAX_VAR_DEPTH = 32,
+  MAX_VAR_SUBSTITUTIONS = 2048,
+  MAX_VAR_EXPANDED_BYTES = 65536,
+  MAX_VAR_EXPANDED_CHARS = MAX_VAR_EXPANDED_BYTES / sizeof(PRUnichar),
+  MAX_VAR_TOTAL_CHARS = 131072
+};
+
+struct nsVarMemoEntry {
+  nsString mName;
+  nsString mValue;
+  nsVarMemoEntry* mNext;
+};
+
+struct nsVarResolveState {
+  enum { kMemoBuckets = 64 };
+  nsVarMemoEntry* mBuckets[kMemoBuckets];
+  PRInt32 mSubstitutions;
+  PRUint32 mTotalChars;
+  PRBool mBudgetExceeded;
+
+  nsVarResolveState()
+    : mSubstitutions(0),
+      mTotalChars(0),
+      mBudgetExceeded(PR_FALSE)
+  {
+    PRInt32 b;
+    for (b = 0; b < kMemoBuckets; ++b) {
+      mBuckets[b] = nsnull;
+    }
+  }
+
+  ~nsVarResolveState()
+  {
+    PRInt32 b;
+    for (b = 0; b < kMemoBuckets; ++b) {
+      nsVarMemoEntry* cur = mBuckets[b];
+      while (cur) {
+        nsVarMemoEntry* next = cur->mNext;
+        delete cur;
+        cur = next;
+      }
+      mBuckets[b] = nsnull;
+    }
+  }
+
+  static PRUint32 HashName(const nsAString& aName)
+  {
+    PRUint32 h = 5381;
+    const PRUnichar* p = PromiseFlatString(aName).get();
+    PRUint32 len = aName.Length();
+    PRUint32 k;
+    for (k = 0; k < len; ++k) {
+      h = ((h << 5) + h) + NS_STATIC_CAST(PRUint32, p[k]);
+    }
+    return h % kMemoBuckets;
+  }
+
+  PRBool Lookup(const nsAString& aName, nsAString& aOutValue) const
+  {
+    PRUint32 bucket = HashName(aName);
+    nsVarMemoEntry* cur = mBuckets[bucket];
+    while (cur) {
+      if (cur->mName.Equals(aName)) {
+        aOutValue.Assign(cur->mValue);
+        return PR_TRUE;
+      }
+      cur = cur->mNext;
+    }
+    return PR_FALSE;
+  }
+
+  void Insert(const nsAString& aName, const nsAString& aValue)
+  {
+    PRUint32 bucket = HashName(aName);
+    nsVarMemoEntry* entry = new nsVarMemoEntry();
+    if (!entry) {
+      return;
+    }
+    entry->mName.Assign(aName);
+    entry->mValue.Assign(aValue);
+    entry->mNext = mBuckets[bucket];
+    mBuckets[bucket] = entry;
+  }
+};
+
+static PRBool
+ResolveVarStringInternal(nsStyleContext* aContext,
+                         const nsAString& aRawValue,
+                         nsAString& aOutResolved,
+                         PRInt32 aDepth,
+                         const nsVoidArray* aVisited,
+                         nsVarResolveState* aState)
 {
-  if (!aContext || aDepth > 32) {
+  if (!aContext || !aState || aState->mBudgetExceeded || aDepth > MAX_VAR_DEPTH) {
+    return PR_FALSE;
+  }
+  if (aRawValue.Length() > MAX_VAR_EXPANDED_CHARS) {
+    aState->mBudgetExceeded = PR_TRUE;
     return PR_FALSE;
   }
   aOutResolved.Truncate();
@@ -1118,10 +1209,22 @@ nsStyleContext::ResolveVarString(nsStyleContext* aContext,
       isVar = PR_TRUE;
     }
     if (!isVar) {
+      if (aOutResolved.Length() + 1 > MAX_VAR_EXPANDED_CHARS ||
+          aState->mTotalChars + 1 > MAX_VAR_TOTAL_CHARS) {
+        aState->mBudgetExceeded = PR_TRUE;
+        return PR_FALSE;
+      }
       aOutResolved.Append(raw[i]);
+      ++aState->mTotalChars;
       ++i;
       continue;
     }
+
+    if (aState->mSubstitutions >= MAX_VAR_SUBSTITUTIONS) {
+      aState->mBudgetExceeded = PR_TRUE;
+      return PR_FALSE;
+    }
+    ++aState->mSubstitutions;
 
     PRUint32 argStart = i + 4;
     PRInt32 depth = 1;
@@ -1187,29 +1290,36 @@ nsStyleContext::ResolveVarString(nsStyleContext* aContext,
     nsAutoString resolvedVar;
     PRBool ok = PR_FALSE;
     if (!isCycle) {
-      nsAutoString rawVarVal;
-      if (aContext->GetCustomProperty(varName, rawVarVal)) {
-        nsVoidArray nextVisited;
-        if (aVisited) {
-          PRInt32 vCount = aVisited->Count();
-          PRInt32 vi;
-          for (vi = 0; vi < vCount; ++vi) {
-            nextVisited.AppendElement(aVisited->ElementAt(vi));
+      if (aState->Lookup(varName, resolvedVar)) {
+        ok = PR_TRUE;
+      } else {
+        nsAutoString rawVarVal;
+        if (aContext->GetCustomProperty(varName, rawVarVal)) {
+          nsVoidArray nextVisited;
+          if (aVisited) {
+            PRInt32 vCount = aVisited->Count();
+            PRInt32 vi;
+            for (vi = 0; vi < vCount; ++vi) {
+              nextVisited.AppendElement(aVisited->ElementAt(vi));
+            }
+          }
+          nextVisited.AppendElement(&varName);
+          ok = ResolveVarStringInternal(aContext, rawVarVal, resolvedVar,
+                                        aDepth + 1, &nextVisited, aState);
+          if (ok) {
+            aState->Insert(varName, resolvedVar);
           }
         }
-        nextVisited.AppendElement(&varName);
-        ok = ResolveVarString(aContext, rawVarVal, resolvedVar, aDepth + 1, &nextVisited);
       }
     }
 
     if (!ok) {
-      if (isCycle) {
-        // CSS Custom Properties spec: cycles make the custom property invalid;
-        // if this var() itself has a fallback, wait - a cyclic var() fails.
+      if (aState->mBudgetExceeded || isCycle) {
         return PR_FALSE;
       }
       if (hasFallback) {
-        ok = ResolveVarString(aContext, fallback, resolvedVar, aDepth + 1, aVisited);
+        ok = ResolveVarStringInternal(aContext, fallback, resolvedVar,
+                                      aDepth + 1, aVisited, aState);
       }
     }
 
@@ -1217,9 +1327,27 @@ nsStyleContext::ResolveVarString(nsStyleContext* aContext,
       return PR_FALSE;
     }
 
+    if (resolvedVar.Length() > MAX_VAR_EXPANDED_CHARS - aOutResolved.Length() ||
+        resolvedVar.Length() > MAX_VAR_TOTAL_CHARS - aState->mTotalChars) {
+      aState->mBudgetExceeded = PR_TRUE;
+      return PR_FALSE;
+    }
     aOutResolved.Append(resolvedVar);
+    aState->mTotalChars += resolvedVar.Length();
     i = j + 1;
   }
   return PR_TRUE;
+}
+
+PRBool
+nsStyleContext::ResolveVarString(nsStyleContext* aContext,
+                                 const nsAString& aRawValue,
+                                 nsAString& aOutResolved,
+                                 PRInt32 aDepth,
+                                 const nsVoidArray* aVisited)
+{
+  nsVarResolveState state;
+  return ResolveVarStringInternal(aContext, aRawValue, aOutResolved,
+                                  aDepth, aVisited, &state);
 }
 

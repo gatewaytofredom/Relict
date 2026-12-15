@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>CSS var() Exponential Expansion Cap and Memoization Test</title>
+  <style type="text/css">
+    body { margin: 8px; font: 14px/1.3 sans-serif; background: #fff; color: #000; }
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+
+    #bomb-target {
+      padding-top: 7px;
+      color: rgb(10, 20, 30);
+    }
+    #bomb-target.active {
+      --v0: 1px 1px;
+      --v1: var(--v0) var(--v0);
+      --v2: var(--v1) var(--v1);
+      --v3: var(--v2) var(--v2);
+      --v4: var(--v3) var(--v3);
+      --v5: var(--v4) var(--v4);
+      --v6: var(--v5) var(--v5);
+      --v7: var(--v6) var(--v6);
+      --v8: var(--v7) var(--v7);
+      --v9: var(--v8) var(--v8);
+      --v10: var(--v9) var(--v9);
+      --v11: var(--v10) var(--v10);
+      --v12: var(--v11) var(--v11);
+      --v13: var(--v12) var(--v12);
+      --v14: var(--v13) var(--v13);
+      --v15: var(--v14) var(--v14);
+      --v16: var(--v15) var(--v15);
+      --v17: var(--v16) var(--v16);
+      --v18: var(--v17) var(--v17);
+      --v19: var(--v18) var(--v18);
+      --v20: var(--v19) var(--v19);
+      --v21: var(--v20) var(--v20);
+      --v22: var(--v21) var(--v21);
+      --v23: var(--v22) var(--v22);
+      --v24: var(--v23) var(--v23);
+      --v25: var(--v24) var(--v24);
+      padding: var(--v25);
+    }
+
+    #normal-nested {
+      --unit: 6px;
+      --pair: var(--unit) 12px;
+      --with-fallback: var(--undef, var(--pair));
+      padding: var(--with-fallback);
+      color: var(--undef-color, rgb(20, 40, 60));
+    }
+
+    #cycle-target {
+      --cyc-a: var(--cyc-b);
+      --cyc-b: var(--cyc-a);
+      width: 55px;
+      width: var(--cyc-a);
+    }
+  </style>
+</head>
+<body>
+  <div id="bomb-target">bomb</div>
+  <div id="normal-nested">nested</div>
+  <div id="cycle-target">cycle</div>
+  <div id="flat-target" style="padding-top: 9px;">flat</div>
+  <div id="results"></div>
+  <script type="text/javascript">
+    (function () {
+      function check(id, desc, cond) {
+        var div = document.getElementById('results');
+        var line = document.createElement('div');
+        line.className = cond ? 'result-pass' : 'result-fail';
+        var prefix = (cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ';
+        line.appendChild(document.createTextNode(prefix + desc));
+        div.appendChild(line);
+      }
+
+      var bomb = document.getElementById('bomb-target');
+      var t0 = new Date().getTime();
+      bomb.className = 'active';
+      var bombCS = getComputedStyle(bomb, null);
+      var bombColor = bombCS.color;
+      var bombPadTop = bombCS.paddingTop;
+      var elapsed = new Date().getTime() - t0;
+
+      check('var-bomb-bounded',
+            '25-level exponential var() bomb bounded in ' + elapsed + 'ms (color=' + bombColor + ', paddingTop=' + bombPadTop + ')',
+            elapsed < 100 && bombColor === 'rgb(10, 20, 30)' && bombPadTop === '7px');
+
+      var flat = document.getElementById('flat-target');
+      var parts = [];
+      for (var k = 0; k < 2100; k++) {
+        parts.push('var(--u)');
+      }
+      var t1 = new Date().getTime();
+      flat.style.setProperty('--u', '1px', '');
+      flat.style.setProperty('padding', parts.join(' '), '');
+      var flatPadTop = getComputedStyle(flat, null).paddingTop;
+      var flatElapsed = new Date().getTime() - t1;
+      check('var-substitution-cap',
+            '2100-substitution flat var() bomb bounded in ' + flatElapsed + 'ms (paddingTop=' + flatPadTop + ')',
+            flatElapsed < 100 && flatPadTop === '9px');
+
+      var nested = document.getElementById('normal-nested');
+      var nestedCS = getComputedStyle(nested, null);
+      check('var-normal-nested',
+            'normal nested var() and fallback resolve cleanly (paddingTop=' + nestedCS.paddingTop + ', paddingRight=' + nestedCS.paddingRight + ', color=' + nestedCS.color + ')',
+            nestedCS.paddingTop === '6px' && nestedCS.paddingRight === '12px' && nestedCS.color === 'rgb(20, 40, 60)');
+
+      var cyc = document.getElementById('cycle-target');
+      var cycCS = getComputedStyle(cyc, null);
+      check('var-cycle-invalid',
+            'cyclic var() aborts cleanly leaving fallback width (width=' + cycCS.width + ')',
+            cycCS.width === '55px');
+    })();
+  </script>
+</body>
+</html>
