@@ -1758,10 +1758,51 @@ nsCanvasRenderingContext2D::ArcTo(float x1, float y1, float x2, float y2, float 
 }
 
 NS_IMETHODIMP
-nsCanvasRenderingContext2D::Arc(float x, float y, float r, float startAngle, float endAngle, int ccw)
+nsCanvasRenderingContext2D::Arc()
 {
-    if (!FloatValidate(x,y,r,startAngle,endAngle))
+    nsCOMPtr<nsIXPCNativeCallContext> ncc;
+    nsresult rv = nsContentUtils::XPConnect()->
+        GetCurrentNativeCallContext(getter_AddRefs(ncc));
+    NS_ENSURE_SUCCESS(rv, rv);
+    if (!ncc)
+        return NS_ERROR_FAILURE;
+
+    JSContext *ctx = nsnull;
+    rv = ncc->GetJSContext(&ctx);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    PRUint32 argc = 0;
+    jsval *argv = nsnull;
+    ncc->GetArgc(&argc);
+    ncc->GetArgvPtr(&argv);
+    if (argc < 5)
+        return NS_ERROR_XPC_NOT_ENOUGH_ARGS;
+
+    jsdouble nums[5];
+    PRInt32 i;
+    for (i = 0; i < 5; i++) {
+        if (!JS_ValueToNumber(ctx, argv[i], &nums[i]))
+            return NS_ERROR_DOM_TYPE_MISMATCH_ERR;
+    }
+
+    float x = (float)nums[0];
+    float y = (float)nums[1];
+    float r = (float)nums[2];
+    float startAngle = (float)nums[3];
+    float endAngle = (float)nums[4];
+
+    if (!FloatValidate(x, y, r, startAngle, endAngle))
         return NS_OK;
+
+    if (r < 0.0f)
+        return NS_ERROR_DOM_INDEX_SIZE_ERR;
+
+    PRBool ccw = PR_FALSE;
+    if (argc >= 6) {
+        JSBool b = JS_FALSE;
+        if (JS_ValueToBoolean(ctx, argv[5], &b))
+            ccw = b ? PR_TRUE : PR_FALSE;
+    }
 
     if (ccw)
         cairo_arc_negative (mCairo, x, y, r, startAngle, endAngle);

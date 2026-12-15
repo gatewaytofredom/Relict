@@ -437,13 +437,34 @@ nsHTMLCanvasElement::ToBlob()
 {
   nsresult rv;
 
-  // if there's no context, it's an error to call toBlob.
-  if (!mCurrentContext)
-    return NS_ERROR_FAILURE;
-
   // Feature pref so the API can be disabled for negative-control proof runs.
   if (!nsContentUtils::GetBoolPref("canvas.2d.text-transform.enabled", PR_TRUE))
     return NS_OK; /* disabled: never invoke the callback */
+
+  if (mWriteOnly) {
+    nsCOMPtr<nsIScriptSecurityManager> ssm =
+      do_GetService(NS_SCRIPTSECURITYMANAGER_CONTRACTID);
+    if (!ssm)
+      return NS_ERROR_FAILURE;
+
+    PRBool isTrusted = PR_FALSE;
+    PRBool isChrome = PR_FALSE;
+    PRBool hasCap = PR_FALSE;
+    if ((NS_SUCCEEDED(ssm->SubjectPrincipalIsSystem(&isChrome)) && isChrome) ||
+        (NS_SUCCEEDED(ssm->IsCapabilityEnabled("UniversalBrowserRead", &hasCap)) && hasCap) ||
+        (NS_SUCCEEDED(ssm->IsCapabilityEnabled("UniversalXPConnect", &hasCap)) && hasCap)) {
+      isTrusted = PR_TRUE;
+    }
+    if (!isTrusted)
+      return NS_ERROR_DOM_SECURITY_ERR;
+  }
+
+  if (!mCurrentContext) {
+    nsCOMPtr<nsISupports> dummyCtx;
+    rv = GetContext(NS_LITERAL_STRING("2d"), getter_AddRefs(dummyCtx));
+    if (NS_FAILED(rv) || !mCurrentContext)
+      return NS_ERROR_FAILURE;
+  }
 
   nsCOMPtr<nsIXPCNativeCallContext> ncc;
   rv = nsContentUtils::XPConnect()->
@@ -472,15 +493,17 @@ nsHTMLCanvasElement::ToBlob()
   if (argc >= 2 && JSVAL_IS_STRING(argv[1])) {
     JSString *type = JS_ValueToString(ctx, argv[1]);
     if (type)
-      mimeType = NS_REINTERPRET_CAST(PRUnichar*, JS_GetStringChars(type));
+      mimeType.Assign(NS_REINTERPRET_CAST(const PRUnichar*, JS_GetStringChars(type)),
+                      JS_GetStringLength(type));
   }
   if (argc >= 3 && JSVAL_IS_STRING(argv[2])) {
     JSString *params = JS_ValueToString(ctx, argv[2]);
     if (params)
-      encoderOptions = NS_REINTERPRET_CAST(PRUnichar*, JS_GetStringChars(params));
+      encoderOptions.Assign(NS_REINTERPRET_CAST(const PRUnichar*, JS_GetStringChars(params)),
+                            JS_GetStringLength(params));
   }
 
-  // encode the canvas contents so we know the blob size
+  // encode the canvas contents so we have the raw image bytes and size
   nsCOMPtr<nsIInputStream> imgStream;
   NS_ConvertUTF16toUTF8 mime8(mimeType);
   rv = mCurrentContext->GetInputStream(mime8, encoderOptions,
@@ -509,27 +532,61 @@ nsHTMLCanvasElement::ToBlob()
       imgData = newData;
     }
   }
-  PR_Free(imgData);
 
-  // build a Blob-like object: { size: <bytes>, type: <mime> }
-  JSObject *blob = JS_NewObject(ctx, NULL, NULL, NULL);
-  if (!blob)
+  JSString *dataStr = JS_NewStringCopyN(ctx, imgData, imgSize);
+  PR_Free(imgData);
+  if (!dataStr)
     return NS_ERROR_OUT_OF_MEMORY;
-  nsAutoGCRoot blobRoot(&blob, &rv);
+  jsval dataVal = STRING_TO_JSVAL(dataStr);
+  nsAutoGCRoot dataRoot(&dataVal, &rv);
   NS_ENSURE_SUCCESS(rv, rv);
 
   NS_ConvertUTF16toUTF8 mimeType8(mimeType);
   JSString *typeStr = JS_NewStringCopyZ(ctx, mimeType8.get());
   if (!typeStr)
     return NS_ERROR_OUT_OF_MEMORY;
+  jsval typeVal = STRING_TO_JSVAL(typeStr);
+  nsAutoGCRoot typeRoot(&typeVal, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
 
-  if (!JS_DefineProperty(ctx, blob, "size", INT_TO_JSVAL((PRInt32)imgSize),
-                         NULL, NULL, 0) ||
-      !JS_DefineProperty(ctx, blob, "type", STRING_TO_JSVAL(typeStr),
-                         NULL, NULL, 0))
-    return NS_ERROR_FAILURE;
+  // Prefer a real window.Blob instance (via nsDOMBlob shim) when available.
+  jsval blobVal = JSVAL_VOID;
+  JSObject *global = JS_GetGlobalObject(ctx);
+  if (global) {
+    jsval blobCtorVal = JSVAL_VOID;
+    if (JS_GetProperty(ctx, global, "Blob", &blobCtorVal) &&
+        !JSVAL_IS_PRIMITIVE(blobCtorVal)) {
+      jsval helperVal = JSVAL_VOID;
+      if (JS_GetProperty(ctx, global, "__rzBlobFromString", &helperVal) &&
+          !JSVAL_IS_PRIMITIVE(helperVal)) {
+        jsval args[2];
+        args[0] = dataVal;
+        args[1] = typeVal;
+        JS_CallFunctionValue(ctx, global, helperVal, 2, args, &blobVal);
+      }
+    }
+  }
 
-  jsval blobVal = OBJECT_TO_JSVAL(blob);
+  if (JSVAL_IS_PRIMITIVE(blobVal)) {
+    // Fallback Blob-like object: { size: <bytes>, type: <mime> }
+    JSObject *blob = JS_NewObject(ctx, NULL, NULL, NULL);
+    if (!blob)
+      return NS_ERROR_OUT_OF_MEMORY;
+    nsAutoGCRoot blobRoot(&blob, &rv);
+    NS_ENSURE_SUCCESS(rv, rv);
+
+    if (!JS_DefineProperty(ctx, blob, "size", INT_TO_JSVAL((PRInt32)imgSize),
+                           NULL, NULL, 0) ||
+        !JS_DefineProperty(ctx, blob, "type", typeVal,
+                           NULL, NULL, 0))
+      return NS_ERROR_FAILURE;
+
+    blobVal = OBJECT_TO_JSVAL(blob);
+  }
+
+  nsAutoGCRoot blobValRoot(&blobVal, &rv);
+  NS_ENSURE_SUCCESS(rv, rv);
+
   jsval funVal = OBJECT_TO_JSVAL(callback);
   jsval rval = JSVAL_VOID;
   JS_CallFunctionValue(ctx, nsnull, funVal, 1, &blobVal, &rval);

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Canvas toBlob and optional 6th arc() argument</title>
+</head>
+<body>
+<canvas id="c" width="80" height="80"></canvas>
+<canvas id="c_nocontext" width="20" height="20"></canvas>
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function check(id, fn) {
+    try {
+      fn();
+    } catch (e) {
+      assert(id, false, "unexpected exception: " + e);
+    }
+  }
+
+  check("canvas-proto-toblob", function() {
+    var hasProto = typeof HTMLCanvasElement === "function" &&
+                   typeof HTMLCanvasElement.prototype.toBlob === "function";
+    assert("canvas-proto-toblob", hasProto,
+           "HTMLCanvasElement.prototype.toBlob is a function");
+  });
+
+  var c = document.getElementById("c");
+  var ctx = c.getContext("2d");
+
+  check("canvas-arc-5args", function() {
+    ctx.fillStyle = "#000000";
+    ctx.beginPath();
+    ctx.arc(10, 10, 5, 0, 6.28);
+    ctx.fill();
+    var data = ctx.getImageData(0, 0, 25, 25).data;
+    var ink = 0;
+    for (var i = 3; i < data.length; i += 4) {
+      if (data[i] > 0) ink++;
+    }
+    assert("canvas-arc-5args", ink > 0,
+           "5-arg ctx.arc(10, 10, 5, 0, 6.28) drew " + ink + " pixels");
+  });
+
+  check("canvas-arc-6args", function() {
+    ctx.beginPath();
+    ctx.arc(40, 40, 10, 0, Math.PI, true);
+    ctx.stroke();
+    assert("canvas-arc-6args", true, "6-arg ctx.arc(..., true) succeeded");
+  });
+
+  check("canvas-arc-neg-radius", function() {
+    var threw = false;
+    try {
+      ctx.beginPath();
+      ctx.arc(10, 10, -5, 0, Math.PI);
+    } catch (e) {
+      threw = true;
+    }
+    assert("canvas-arc-neg-radius", threw, "negative radius arc threw");
+  });
+
+  check("canvas-arc-too-few-args", function() {
+    var threw = false;
+    try {
+      ctx.beginPath();
+      ctx.arc(10, 10, 5, 0);
+    } catch (e) {
+      threw = true;
+    }
+    assert("canvas-arc-too-few-args", threw, "4-arg arc threw");
+  });
+
+  check("canvas-toblob", function() {
+    var gotBlob = null;
+    c.toBlob(function(blob) {
+      gotBlob = blob;
+    }, "image/png");
+    var isBlob = gotBlob !== null &&
+                 gotBlob.size > 0 &&
+                 gotBlob.type === "image/png" &&
+                 (typeof Blob !== "function" || gotBlob instanceof Blob);
+    assert("canvas-toblob", isBlob,
+           "toBlob(cb, 'image/png') returned Blob size=" +
+           (gotBlob ? gotBlob.size : "null") + " type=" +
+           (gotBlob ? gotBlob.type : "null"));
+  });
+
+  check("canvas-toblob-nocontext", function() {
+    var c2 = document.getElementById("c_nocontext");
+    var gotBlob = null;
+    c2.toBlob(function(blob) {
+      gotBlob = blob;
+    }, "image/png");
+    assert("canvas-toblob-nocontext",
+           gotBlob !== null && gotBlob.size > 0 && gotBlob.type === "image/png",
+           "toBlob on fresh canvas without getContext returned size=" +
+           (gotBlob ? gotBlob.size : "null"));
+  });
+
+  out.push("ALL CANVAS TOBLOB/ARC TESTS DONE");
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
