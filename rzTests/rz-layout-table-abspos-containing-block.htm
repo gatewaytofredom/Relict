@@ -104,6 +104,40 @@
     height: 18px;
     background: #fc9;
   }
+  #margined-table {
+    position: relative;
+    margin-top: 30px;
+    margin-right: 15px;
+    margin-bottom: 25px;
+    margin-left: 20px;
+    width: 320px;
+    border-collapse: collapse;
+    border: 0;
+  }
+  #margined-table th,
+  #margined-table td {
+    height: 30px;
+    padding: 4px 8px;
+    background: #eef;
+  }
+  #margined-cap {
+    position: absolute;
+    display: block;
+    top: 0;
+    left: 0;
+    width: 140px;
+    height: 20px;
+    background: #cfc;
+  }
+  #margined-br {
+    position: absolute;
+    display: block;
+    bottom: 0;
+    right: 0;
+    width: 36px;
+    height: 16px;
+    background: #f9c;
+  }
 </style>
 </head>
 <body>
@@ -145,6 +179,19 @@
     </tr>
   </table>
 </div>
+
+<table id="margined-table">
+  <caption id="margined-cap">Margined Caption</caption>
+  <thead id="margined-thead">
+    <tr><th>Topics</th><th>Posts</th></tr>
+  </thead>
+  <tbody id="margined-tbody">
+    <tr>
+      <td id="margined-td">Row content <span id="margined-br">BR</span></td>
+      <td>123</td>
+    </tr>
+  </tbody>
+</table>
 
 <div id="results"></div>
 <script>
@@ -222,6 +269,40 @@ window.addEventListener("load", function() {
   check("dynamic-abspos-in-cell",
         near(dynr.top, cellr.top + 20) && near(dynr.left, cellr.left + 30),
         "cell=(" + cellr.left.toFixed(1) + "," + cellr.top.toFixed(1) + ") dyn=(" + dynr.left.toFixed(1) + "," + dynr.top.toFixed(1) + ")");
+
+  var mthead = document.getElementById("margined-thead");
+  var mtbody = document.getElementById("margined-tbody");
+  var mcap = document.getElementById("margined-cap");
+  var mbr = document.getElementById("margined-br");
+  var mthr = mthead.getBoundingClientRect();
+  var mtbr = mtbody.getBoundingClientRect();
+  var mcapr = mcap.getBoundingClientRect();
+  var mbrr = mbr.getBoundingClientRect();
+
+  check("caption-with-table-margin",
+        mthr.left >= 18 &&
+        near(mcapr.top, mthr.top) && near(mcapr.left, mthr.left),
+        "thead=(" + mthr.left.toFixed(1) + "," + mthr.top.toFixed(1) + ") cap=(" + mcapr.left.toFixed(1) + "," + mcapr.top.toFixed(1) + ")");
+
+  check("bottom-right-with-table-margin",
+        near(mbrr.bottom, mtbr.bottom) && near(mbrr.right, mtbr.right),
+        "tbody=(" + mtbr.right.toFixed(1) + "," + mtbr.bottom.toFixed(1) + ") br=(" + mbrr.right.toFixed(1) + "," + mbrr.bottom.toFixed(1) + ")");
+
+  var mdyn = document.createElement("span");
+  mdyn.style.position = "absolute";
+  mdyn.style.display = "block";
+  mdyn.style.top = "4px";
+  mdyn.style.left = "6px";
+  mdyn.style.width = "30px";
+  mdyn.style.height = "14px";
+  mdyn.textContent = "DynM";
+  document.getElementById("margined-td").appendChild(mdyn);
+  var mdynr = mdyn.getBoundingClientRect();
+  var mcapr2 = mcap.getBoundingClientRect();
+  check("dynamic-abspos-margined-table",
+        near(mdynr.top, mthr.top + 4) && near(mdynr.left, mthr.left + 6) &&
+        near(mcapr2.top, mthr.top) && near(mcapr2.left, mthr.left),
+        "thead=(" + mthr.left.toFixed(1) + "," + mthr.top.toFixed(1) + ") mdyn=(" + mdynr.left.toFixed(1) + "," + mdynr.top.toFixed(1) + ") cap2=(" + mcapr2.left.toFixed(1) + "," + mcapr2.top.toFixed(1) + ")");
 });
 </script>
 </body>

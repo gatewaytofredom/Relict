@@ -545,6 +545,60 @@ MoveFrameTo(nsIFrame* aFrame,
   }
 }
 
+static PRBool
+IsDescendantOfFrame(nsIFrame* aFrame, nsIFrame* aAncestor)
+{
+  nsIFrame* f = aFrame;
+  while (f) {
+    if (f == aAncestor) {
+      return PR_TRUE;
+    }
+    f = f->GetParent();
+  }
+  return PR_FALSE;
+}
+
+static void
+OffsetAbsoluteFrame(nsPresContext* aPresContext,
+                    nsIFrame*      aKidFrame,
+                    nsIFrame*      aInnerTableFrame,
+                    const nsPoint& aInnerOrigin)
+{
+  if (!aKidFrame || (aInnerOrigin.x == 0 && aInnerOrigin.y == 0)) {
+    return;
+  }
+
+  nscoord dx = aInnerOrigin.x;
+  nscoord dy = aInnerOrigin.y;
+
+  // When both offsets along an axis are 'auto', nsHTMLReflowState computes the
+  // static position from the placeholder's offset to nsTableOuterFrame. If the
+  // placeholder lives inside mInnerTableFrame, that offset already includes
+  // aInnerOrigin, so avoid adding it a second time.
+  const nsStylePosition* pos = aKidFrame->GetStylePosition();
+  PRBool autoHoriz = (pos->mOffset.GetLeftUnit() == eStyleUnit_Auto &&
+                      pos->mOffset.GetRightUnit() == eStyleUnit_Auto);
+  PRBool autoVert = (pos->mOffset.GetTopUnit() == eStyleUnit_Auto &&
+                     pos->mOffset.GetBottomUnit() == eStyleUnit_Auto);
+  if (autoHoriz || autoVert) {
+    nsIFrame* placeholder = nsnull;
+    aPresContext->PresShell()->GetPlaceholderFrameFor(aKidFrame, &placeholder);
+    if (placeholder && IsDescendantOfFrame(placeholder, aInnerTableFrame)) {
+      if (autoHoriz) {
+        dx = 0;
+      }
+      if (autoVert) {
+        dy = 0;
+      }
+    }
+  }
+
+  if (dx != 0 || dy != 0) {
+    nsPoint pt = aKidFrame->GetPosition();
+    MoveFrameTo(aKidFrame, pt.x + dx, pt.y + dy);
+  }
+}
+
 static nsSize
 GetContainingBlockSize(const nsHTMLReflowState& aOuterRS)
 {
@@ -1961,11 +2015,51 @@ NS_METHOD nsTableOuterFrame::Reflow(nsPresContext*          aPresContext,
   if (mAbsoluteContainer.HasAbsoluteFrames() &&
       eReflowReason_Incremental == aOuterRS.reason &&
       mAbsoluteContainer.ReflowingAbsolutesOnly(this, aOuterRS)) {
+    nsRect innerRect = mInnerTableFrame->GetRect();
     const nsMargin& absBorder = aOuterRS.mStyleBorder->GetBorder();
-    nscoord cbWidth = PR_MAX(0, mRect.width - absBorder.LeftRight());
-    nscoord cbHeight = PR_MAX(0, mRect.height - absBorder.TopBottom());
-    mAbsoluteContainer.IncrementalReflow(this, aPresContext, aOuterRS,
+    nscoord cbWidth = PR_MAX(0, innerRect.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, innerRect.height - absBorder.TopBottom());
+    nsHTMLReflowState outerAbsRS(aOuterRS);
+    outerAbsRS.mComputedWidth = cbWidth;
+    outerAbsRS.mComputedHeight = cbHeight;
+    nsVoidArray reflowedAbsFrames;
+    nsIAtom* absListName = mAbsoluteContainer.GetChildListName();
+    nsIFrame* absKid = nsnull;
+    if (innerRect.x != 0 || innerRect.y != 0) {
+      nsHTMLReflowCommand* absCmd = aOuterRS.path->mReflowCommand;
+      if (absCmd && absListName == absCmd->GetChildListName()) {
+        for (absKid = GetFirstChild(absListName); absKid; absKid = absKid->GetNextSibling()) {
+          if (absKid->GetStateBits() & NS_FRAME_IS_DIRTY) {
+            reflowedAbsFrames.AppendElement(absKid);
+          }
+        }
+      }
+      nsReflowPath::iterator absIter = aOuterRS.path->FirstChild();
+      nsReflowPath::iterator absEnd = aOuterRS.path->EndChildren();
+      for (; absIter != absEnd; ++absIter) {
+        nsIFrame* target = *absIter;
+        for (absKid = GetFirstChild(absListName); absKid; absKid = absKid->GetNextSibling()) {
+          if (absKid == target) {
+            if (reflowedAbsFrames.IndexOf(absKid) < 0) {
+              reflowedAbsFrames.AppendElement(absKid);
+            }
+            break;
+          }
+        }
+      }
+    }
+    mAbsoluteContainer.IncrementalReflow(this, aPresContext, outerAbsRS,
                                          cbWidth, cbHeight);
+    if (innerRect.x != 0 || innerRect.y != 0) {
+      nsPoint innerOrigin = innerRect.TopLeft();
+      PRInt32 absIdx;
+      PRInt32 absCount = reflowedAbsFrames.Count();
+      for (absIdx = 0; absIdx < absCount; ++absIdx) {
+        OffsetAbsoluteFrame(aPresContext,
+                            NS_STATIC_CAST(nsIFrame*, reflowedAbsFrames.ElementAt(absIdx)),
+                            mInnerTableFrame, innerOrigin);
+      }
+    }
     aDesiredSize.width = mRect.width;
     aDesiredSize.height = mRect.height;
     aDesiredSize.ascent = aDesiredSize.height;
@@ -2124,19 +2218,28 @@ NS_METHOD nsTableOuterFrame::Reflow(nsPresContext*          aPresContext,
   }
 
   if (NS_SUCCEEDED(rv) && mAbsoluteContainer.HasAbsoluteFrames()) {
+    nsRect innerRect = mInnerTableFrame->GetRect();
     const nsMargin& absBorder = aOuterRS.mStyleBorder->GetBorder();
-    nscoord cbWidth = PR_MAX(0, aDesiredSize.width - absBorder.LeftRight());
-    nscoord cbHeight = PR_MAX(0, aDesiredSize.height - absBorder.TopBottom());
-    if (eReflowReason_Incremental == aOuterRS.reason) {
-      mAbsoluteContainer.IncrementalReflow(this, aPresContext, aOuterRS,
-                                           cbWidth, cbHeight);
-    }
+    nscoord cbWidth = PR_MAX(0, innerRect.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, innerRect.height - absBorder.TopBottom());
     nsHTMLReflowState outerAbsRS(aOuterRS);
     outerAbsRS.mComputedWidth = cbWidth;
     outerAbsRS.mComputedHeight = cbHeight;
+    if (eReflowReason_Incremental == aOuterRS.reason) {
+      mAbsoluteContainer.IncrementalReflow(this, aPresContext, outerAbsRS,
+                                           cbWidth, cbHeight);
+    }
     nsRect childBounds;
     rv = mAbsoluteContainer.Reflow(this, aPresContext, outerAbsRS,
                                    cbWidth, cbHeight, &childBounds);
+    if (NS_SUCCEEDED(rv) && (innerRect.x != 0 || innerRect.y != 0)) {
+      nsPoint innerOrigin = innerRect.TopLeft();
+      nsIFrame* absKid = GetFirstChild(mAbsoluteContainer.GetChildListName());
+      for (; absKid; absKid = absKid->GetNextSibling()) {
+        OffsetAbsoluteFrame(aPresContext, absKid, mInnerTableFrame, innerOrigin);
+      }
+      mAbsoluteContainer.CalculateChildBounds(aPresContext, childBounds);
+    }
     aDesiredSize.mOverflowArea.UnionRect(aDesiredSize.mOverflowArea, childBounds);
     FinishAndStoreOverflow(&aDesiredSize);
   }
