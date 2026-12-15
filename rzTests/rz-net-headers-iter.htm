@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla Headers Iterator and forEach Test</title>
+</head>
+<body>
+<h1>RetroZilla Headers Iterator and forEach Test</h1>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    return !!ok;
+  }
+
+  try {
+    var h = new Headers([["B-Key", "3"], ["A-Key", "1"], ["a-key", "2"]]);
+
+    /* 1. entries() returns sorted lowercase [name, value] iterator */
+    var entries = [];
+    var entriesOk = typeof h.entries === "function";
+    if (entriesOk) {
+      var it = h.entries();
+      var step;
+      while (!(step = it.next()).done) {
+        entries.push(step.value[0] + "=" + step.value[1]);
+      }
+      entriesOk = (step.done === true && step.value === undefined &&
+                   entries.join(";") === "a-key=1, 2;b-key=3");
+    }
+    check(entriesOk, "headers-entries-iter",
+          "entries() yields sorted lowercase pairs: " + entries.join(";"));
+
+    /* 2. keys() and values() */
+    var keys = [];
+    var vals = [];
+    var kvOk = typeof h.keys === "function" && typeof h.values === "function";
+    if (kvOk) {
+      var kit = h.keys();
+      var vit = h.values();
+      var ks, vs;
+      while (!(ks = kit.next()).done) keys.push(ks.value);
+      while (!(vs = vit.next()).done) vals.push(vs.value);
+      kvOk = (keys.join(",") === "a-key,b-key" && vals.join(";") === "1, 2;3");
+    }
+    check(kvOk, "headers-keys-values",
+          "keys() and values() yield sorted keys and values");
+
+    /* 3. Headers.prototype[Symbol.iterator] and iterator self-iterable */
+    var symOk = false;
+    var symPairs = [];
+    if (typeof Symbol !== "undefined" && Symbol.iterator &&
+        typeof Headers.prototype[Symbol.iterator] === "function" &&
+        typeof h[Symbol.iterator] === "function") {
+      var sit = h[Symbol.iterator]();
+      var selfIterOk = (typeof sit[Symbol.iterator] === "function" &&
+                        sit[Symbol.iterator]() === sit);
+      var sstep;
+      while (!(sstep = sit.next()).done) {
+        symPairs.push(sstep.value[0] + "=" + sstep.value[1]);
+      }
+      symOk = selfIterOk && (symPairs.join(";") === "a-key=1, 2;b-key=3");
+    }
+    check(symOk, "headers-symbol-iterator",
+          "Headers.prototype[Symbol.iterator] iterates sorted pairs");
+
+    /* 4. Empty Headers iterator */
+    var emptyIt = (new Headers()).entries();
+    var emptyStep = emptyIt.next();
+    check(emptyStep.done === true && emptyStep.value === undefined,
+          "headers-empty-iter",
+          "empty Headers.entries().next() is immediately done");
+
+    /* 5. forEach passes (value, key, self) in sorted order */
+    var fe = [];
+    h.forEach(function(v, k, self) {
+      fe.push(k + ":" + v + ":" + (self === h));
+    });
+    check(fe.join(";") === "a-key:1, 2:true;b-key:3:true",
+          "headers-foreach-self",
+          "forEach(v, k, self) passes headers instance as 3rd arg: " + fe.join(";"));
+
+    /* 6. forEach honors thisArg */
+    var ctx = { tag: "ok" };
+    var seenThis = [];
+    h.forEach(function(v, k) {
+      seenThis.push(this && this.tag);
+    }, ctx);
+    check(seenThis.join(",") === "ok,ok",
+          "headers-foreach-thisarg",
+          "forEach(cb, thisArg) binds thisArg");
+
+    /* 7. forEach throws TypeError for non-function callback */
+    var threwTE = false;
+    try {
+      h.forEach(null);
+    } catch (e) {
+      threwTE = (e instanceof TypeError) || (e && e.name === "TypeError");
+    }
+    check(threwTE, "headers-foreach-typeerror",
+          "forEach(null) throws TypeError");
+  } catch (ex) {
+    check(false, "headers-exception", "unexpected exception: " + ex);
+  }
+
+  emit("DONE");
+})();
+</script>
+</body>
+</html>
