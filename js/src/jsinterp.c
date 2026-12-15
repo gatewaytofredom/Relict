@@ -2046,9 +2046,12 @@ InternNonIntElementId(JSContext *cx, jsval idval, jsid *idp)
 }
 
 #if JS_HAS_XML_SUPPORT
+extern JSClass js_SymbolClass;
+
 #define CHECK_ELEMENT_ID(obj, id)                                             \
     JS_BEGIN_MACRO                                                            \
-        if (JSID_IS_OBJECT(id) && !OBJECT_IS_XML(cx, obj)) {                  \
+        if (JSID_IS_OBJECT(id) && !OBJECT_IS_XML(cx, obj) &&                  \
+            OBJ_GET_CLASS(cx, JSID_TO_OBJECT(id)) != &js_SymbolClass) {       \
             SAVE_SP_AND_PC(fp);                                               \
             ok = InternStringElementId(cx, OBJECT_JSID_TO_JSVAL(id), &id);    \
             if (!ok)                                                          \

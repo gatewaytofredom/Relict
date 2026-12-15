@@ -593,6 +593,8 @@ JS_ValueToBoolean(JSContext *cx, jsval v, JSBool *bp)
     return js_ValueToBoolean(cx, v, bp);
 }
 
+extern JSClass js_SymbolClass;
+
 JS_PUBLIC_API(JSType)
 JS_TypeOfValue(JSContext *cx, jsval v)
 {
@@ -623,7 +625,9 @@ JS_TypeOfValue(JSContext *cx, jsval v)
                  * older SpiderMonkeys.
                  */
                 clasp = OBJ_GET_CLASS(cx, obj);
-                if ((ops == &js_ObjectOps)
+                if (clasp == &js_SymbolClass) {
+                    type = JSTYPE_SYMBOL;
+                } else if ((ops == &js_ObjectOps)
                     ? (clasp->call
                        ? (clasp == &js_RegExpClass || clasp == &js_ScriptClass)
                        : clasp == &js_FunctionClass)

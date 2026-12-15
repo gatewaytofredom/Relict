@@ -68,6 +68,8 @@
 #include "jsxml.h"
 #endif
 
+extern JSClass js_SymbolClass;
+
 extern const char js_throw_str[]; /* from jsscan.h */
 
 #define JSSLOT_ITER_STATE       (JSSLOT_PRIVATE)
@@ -523,6 +525,12 @@ CallEnumeratorNext(JSContext *cx, JSObject *iterobj, uintN flags, jsval *rval)
                 }
             }
             goto stop;
+        }
+
+        /* Skip symbol-keyed properties in for..in enumeration. */
+        if (!foreach && JSID_IS_OBJECT(id) &&
+            OBJ_GET_CLASS(cx, JSID_TO_OBJECT(id)) == &js_SymbolClass) {
+            goto restart;
         }
 
         /* Skip properties not in obj when looking from origobj. */

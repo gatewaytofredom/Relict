@@ -15,6 +15,20 @@
 #include "jsinterp.h"
 #include "jssymbol.h"
 
+static JSBool
+symbol_convert(JSContext *cx, JSObject *obj, JSType type, jsval *vp)
+{
+    (void)obj;
+    (void)vp;
+    if (type == JSTYPE_VOID || type == JSTYPE_NUMBER) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "Symbol",
+                             type == JSTYPE_NUMBER ? "number" : "primitive");
+        return JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
 /* RetroZilla (ES2016): exported so jsobj.c can recognize symbol-keyed
    properties in Object.getOwnPropertySymbols. */
 JSClass js_SymbolClass = {
@@ -26,9 +40,20 @@ JSClass js_SymbolClass = {
     JS_PropertyStub,   /* setProperty */
     JS_EnumerateStub,
     JS_ResolveStub,
-    JS_ConvertStub,
+    symbol_convert,
     JS_FinalizeStub
 };
+
+static JSBool
+is_symbol_val(JSContext *cx, jsval v)
+{
+    JSObject *o;
+
+    if (!JSVAL_IS_OBJECT(v))
+        return JS_FALSE;
+    o = JSVAL_TO_OBJECT(v);
+    return o != NULL && OBJ_GET_CLASS(cx, o) == &js_SymbolClass;
+}
 
 static JSBool
 symbol_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
@@ -38,9 +63,18 @@ symbol_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     JSString *ds, *s;
     jsid descId;
 
+    (void)argc;
+    (void)argv;
     descId = ATOM_TO_JSID(js_Atomize(cx, "description", 11, 0));
     if (!OBJ_GET_PROPERTY(cx, obj, descId, &desc))
         return JS_FALSE;
+    if (JSVAL_IS_VOID(desc)) {
+        s = JS_NewStringCopyZ(cx, "Symbol()");
+        if (!s)
+            return JS_FALSE;
+        *rval = STRING_TO_JSVAL(s);
+        return JS_TRUE;
+    }
     ds = js_ValueToString(cx, desc);
     if (!ds)
         return JS_FALSE;
@@ -71,29 +105,61 @@ symbol_toString(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 }
 
 static JSBool
-js_SymbolConstructor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
-                     jsval *rval)
+symbol_create(JSContext *cx, jsval desc, jsval *rval)
 {
     JSObject *sym;
-    jsval id, desc;
+    jsval id;
     jsid idId, descId;
+    JSTempValueRooter tvr;
     static jsint symCounter = 0;
 
     sym = js_NewObject(cx, &js_SymbolClass, NULL, NULL);
     if (!sym)
         return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, sym, &tvr);
     id = INT_TO_JSVAL(++symCounter);
-    desc = argc > 0 ? argv[0] : JSVAL_VOID;
     idId = ATOM_TO_JSID(js_Atomize(cx, "$id", 3, 0));
     descId = ATOM_TO_JSID(js_Atomize(cx, "description", 11, 0));
-    if (!OBJ_DEFINE_PROPERTY(cx, sym, idId, id, NULL, NULL, JSPROP_PERMANENT, NULL))
+    if (!OBJ_DEFINE_PROPERTY(cx, sym, idId, id, NULL, NULL,
+                             JSPROP_PERMANENT, NULL) ||
+        !OBJ_DEFINE_PROPERTY(cx, sym, descId, desc, NULL, NULL,
+                             JSPROP_READONLY | JSPROP_PERMANENT, NULL) ||
+        !JS_DefineFunction(cx, sym, "toString", symbol_toString, 0, 0)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;
-    if (!OBJ_DEFINE_PROPERTY(cx, sym, descId, desc, NULL, NULL, 0, NULL))
-        return JS_FALSE;
-    if (!JS_DefineFunction(cx, sym, "toString", symbol_toString, 0, 0))
-        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
     *rval = OBJECT_TO_JSVAL(sym);
     return JS_TRUE;
+}
+
+static JSBool
+js_SymbolConstructor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                     jsval *rval)
+{
+    jsval desc;
+    JSString *ds;
+
+    (void)obj;
+    if (cx->fp && (cx->fp->flags & JSFRAME_CONSTRUCTING)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_CONSTRUCTOR, "Symbol");
+        return JS_FALSE;
+    }
+    if (argc > 0 && !JSVAL_IS_VOID(argv[0])) {
+        if (is_symbol_val(cx, argv[0])) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_CANT_CONVERT_TO, "Symbol", "string");
+            return JS_FALSE;
+        }
+        ds = js_ValueToString(cx, argv[0]);
+        if (!ds)
+            return JS_FALSE;
+        desc = STRING_TO_JSVAL(ds);
+    } else {
+        desc = JSVAL_VOID;
+    }
+    return symbol_create(cx, desc, rval);
 }
 
 /* Symbol.for(key): global registry stored as a hidden property on the
@@ -102,51 +168,76 @@ static JSBool
 symbol_for(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSObject *registry, *sym;
-    jsval keyv, regv, v;
+    jsval roots[3];
     JSString *key;
-    jsid regId, keyId;
-    static jsint forCounter = 0;
+    jsid regId, keyId, keyPropId;
+    JSTempValueRooter tvr;
+
+    if (argc > 0 && is_symbol_val(cx, argv[0])) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "Symbol", "string");
+        return JS_FALSE;
+    }
+
+    roots[0] = JSVAL_VOID; /* registry */
+    roots[1] = JSVAL_VOID; /* keyv */
+    roots[2] = JSVAL_VOID; /* v */
+    JS_PUSH_TEMP_ROOT(cx, 3, roots, &tvr);
 
     regId = ATOM_TO_JSID(js_Atomize(cx, "$registry", 9, 0));
-    if (!OBJ_GET_PROPERTY(cx, obj, regId, &regv))
+    if (!OBJ_GET_PROPERTY(cx, obj, regId, &roots[0])) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;
-    if (JSVAL_IS_VOID(regv) || JSVAL_IS_NULL(regv)) {
+    }
+    if (JSVAL_IS_VOID(roots[0]) || JSVAL_IS_NULL(roots[0])) {
         registry = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
-        if (!registry)
+        if (!registry) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
-        regv = OBJECT_TO_JSVAL(registry);
-        if (!OBJ_DEFINE_PROPERTY(cx, obj, regId, regv, NULL, NULL,
-                                 JSPROP_PERMANENT, NULL))
+        }
+        roots[0] = OBJECT_TO_JSVAL(registry);
+        if (!OBJ_DEFINE_PROPERTY(cx, obj, regId, roots[0], NULL, NULL,
+                                 JSPROP_PERMANENT, NULL)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
+        }
     } else {
-        registry = JSVAL_TO_OBJECT(regv);
+        registry = JSVAL_TO_OBJECT(roots[0]);
     }
     key = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
-    if (!key)
+    if (!key) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;
-    keyv = STRING_TO_JSVAL(key);
+    }
+    roots[1] = STRING_TO_JSVAL(key);
     keyId = ATOM_TO_JSID(js_Atomize(cx, JS_GetStringBytes(key),
                                     JS_GetStringLength(key), 0));
-    if (OBJ_GET_PROPERTY(cx, registry, keyId, &v) && JSVAL_IS_OBJECT(v)) {
-        *rval = v;
+    if (OBJ_GET_PROPERTY(cx, registry, keyId, &roots[2]) &&
+        JSVAL_IS_OBJECT(roots[2])) {
+        *rval = roots[2];
+        JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_TRUE;
     }
     /* create and register */
-    if (!js_SymbolConstructor(cx, obj, 0, NULL, &v))
+    if (!symbol_create(cx, roots[1], &roots[2])) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;
-    sym = JSVAL_TO_OBJECT(v);
-    if (!OBJ_DEFINE_PROPERTY(cx, registry, keyId, v, NULL, NULL,
-                             JSPROP_PERMANENT, NULL))
-        return JS_FALSE;
-    /* remember the key on the symbol for Symbol.keyFor */
-    {
-        jsid keyPropId = ATOM_TO_JSID(js_Atomize(cx, "$key", 4, 0));
-        if (!OBJ_DEFINE_PROPERTY(cx, sym, keyPropId, keyv, NULL, NULL,
-                                 JSPROP_PERMANENT, NULL))
-            return JS_FALSE;
     }
-    (void)forCounter;
-    *rval = v;
+    sym = JSVAL_TO_OBJECT(roots[2]);
+    if (!OBJ_DEFINE_PROPERTY(cx, registry, keyId, roots[2], NULL, NULL,
+                             JSPROP_PERMANENT, NULL)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    /* remember the key on the symbol for Symbol.keyFor */
+    keyPropId = ATOM_TO_JSID(js_Atomize(cx, "$key", 4, 0));
+    if (!OBJ_DEFINE_PROPERTY(cx, sym, keyPropId, roots[1], NULL, NULL,
+                             JSPROP_PERMANENT, NULL)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    *rval = roots[2];
+    JS_POP_TEMP_ROOT(cx, &tvr);
     return JS_TRUE;
 }
 
@@ -158,9 +249,11 @@ symbol_keyFor(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     jsval v;
     jsid keyId;
 
-    if (argc == 0 || !JSVAL_IS_OBJECT(argv[0])) {
-        *rval = JSVAL_VOID;
-        return JS_TRUE;
+    (void)obj;
+    if (argc == 0 || !is_symbol_val(cx, argv[0])) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "value", "symbol");
+        return JS_FALSE;
     }
     sym = JSVAL_TO_OBJECT(argv[0]);
     keyId = ATOM_TO_JSID(js_Atomize(cx, "$key", 4, 0));
@@ -279,13 +372,11 @@ js_NewSymbolWithDesc(JSContext *cx, const jschar *chars, uintN len,
                      jsval *rval)
 {
     JSString *ds;
-    jsval argv[1];
 
     ds = js_NewStringCopyN(cx, chars, len, 0);
     if (!ds)
         return JS_FALSE;
-    argv[0] = STRING_TO_JSVAL(ds);
-    return js_SymbolConstructor(cx, NULL, 1, argv, rval);
+    return symbol_create(cx, STRING_TO_JSVAL(ds), rval);
 }
 
 /* Define Symbol.<name> = "@@<name>" on the Symbol constructor.  Well-known

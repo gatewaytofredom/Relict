@@ -60,6 +60,8 @@
 #include "jsobj.h"
 #include "jsstr.h"
 
+extern JSClass js_SymbolClass;
+
 /* 2^32 - 1 as a number and a string */
 #define MAXINDEX 4294967295u
 #define MAXSTR   "4294967295"
@@ -1483,34 +1485,51 @@ array_concat(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
         return JS_FALSE;
     *rval = OBJECT_TO_JSVAL(nobj);
 
-    /* Loop over [0, argc] to concat args into nobj, expanding all Arrays. */
+    /* Loop over [0, argc] to concat args into nobj, expanding all Arrays
+       (or objects where @@isConcatSpreadable is truthy). */
     length = 0;
     for (i = 0; i <= argc; i++) {
         v = argv[i];
         if (JSVAL_IS_OBJECT(v)) {
             aobj = JSVAL_TO_OBJECT(v);
-            if (aobj && OBJ_GET_CLASS(cx, aobj) == &js_ArrayClass) {
-                if (!OBJ_GET_PROPERTY(cx, aobj,
-                                      ATOM_TO_JSID(cx->runtime->atomState
-                                                   .lengthAtom),
-                                      vp)) {
-                    return JS_FALSE;
-                }
-                if (!ValueIsLength(cx, *vp, &alength))
-                    return JS_FALSE;
-                for (slot = 0; slot < alength; slot++) {
-                    if (!GetArrayElement(cx, aobj, slot, &hole, vp))
-                        return JS_FALSE;
+            if (aobj && OBJ_GET_CLASS(cx, aobj) != &js_SymbolClass) {
+                JSAtom *scAtom;
+                JSBool spreadable;
 
-                    /*
-                     * Per ECMA 262, 15.4.4.4, step 9, ignore non-existent
-                     * properties.
-                     */
-                    if (!hole && !SetArrayElement(cx, nobj, length + slot, *vp))
+                scAtom = js_Atomize(cx, "@@isConcatSpreadable", 20, 0);
+                if (!scAtom)
+                    return JS_FALSE;
+                if (!OBJ_GET_PROPERTY(cx, aobj, ATOM_TO_JSID(scAtom), vp))
+                    return JS_FALSE;
+                if (!JSVAL_IS_VOID(*vp)) {
+                    if (!js_ValueToBoolean(cx, *vp, &spreadable))
                         return JS_FALSE;
+                } else {
+                    spreadable = (OBJ_GET_CLASS(cx, aobj) == &js_ArrayClass);
                 }
-                length += alength;
-                continue;
+                if (spreadable) {
+                    if (!OBJ_GET_PROPERTY(cx, aobj,
+                                          ATOM_TO_JSID(cx->runtime->atomState
+                                                       .lengthAtom),
+                                          vp)) {
+                        return JS_FALSE;
+                    }
+                    if (!ValueIsLength(cx, *vp, &alength))
+                        return JS_FALSE;
+                    for (slot = 0; slot < alength; slot++) {
+                        if (!GetArrayElement(cx, aobj, slot, &hole, vp))
+                            return JS_FALSE;
+
+                        /*
+                         * Per ECMA 262, 15.4.4.4, step 9, ignore non-existent
+                         * properties.
+                         */
+                        if (!hole && !SetArrayElement(cx, nobj, length + slot, *vp))
+                            return JS_FALSE;
+                    }
+                    length += alength;
+                    continue;
+                }
             }
         }
 

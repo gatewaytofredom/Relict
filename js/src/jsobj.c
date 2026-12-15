@@ -2484,6 +2484,8 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
     for (i = 0; i < len; i++) {
         if (skipUnresolvedProto && ida->vector[i] == skipProtoId)
             continue;
+        if (JSID_IS_OBJECT(ida->vector[i]))
+            continue;
         if (!JS_IdToValue(cx, ida->vector[i], &key) ||
             !js_GetProperty(cx, src, ida->vector[i], &val)) {
             ok = JS_FALSE;
@@ -3118,6 +3120,37 @@ obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc,
                 }
             }
         }
+        /* Reverse collected symbols to insertion order. */
+        {
+            jsint idx;
+            for (idx = 0; idx < count / 2; idx++) {
+                jsval a = JSVAL_VOID, b = JSVAL_VOID;
+                JS_GetElement(cx, arr, idx, &a);
+                JS_GetElement(cx, arr, count - 1 - idx, &b);
+                JS_SetElement(cx, arr, idx, &b);
+                JS_SetElement(cx, arr, count - 1 - idx, &a);
+            }
+        }
+    } else if (js_IsProxyObject(cx, target)) {
+        JSIdArray *ida = JS_Enumerate(cx, target);
+        jsint idx;
+        if (!ida) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        for (idx = 0; idx < ida->length; idx++) {
+            if (JSID_IS_OBJECT(ida->vector[idx]) &&
+                OBJ_GET_CLASS(cx, JSID_TO_OBJECT(ida->vector[idx])) ==
+                    &js_SymbolClass) {
+                jsval sv = OBJECT_TO_JSVAL(JSID_TO_OBJECT(ida->vector[idx]));
+                if (!JS_SetElement(cx, arr, count++, &sv)) {
+                    JS_DestroyIdArray(cx, ida);
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    return JS_FALSE;
+                }
+            }
+        }
+        JS_DestroyIdArray(cx, ida);
     }
 
     JS_POP_TEMP_ROOT(cx, &tvr);
