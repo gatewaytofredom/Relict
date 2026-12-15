@@ -162,16 +162,41 @@ static PRBool RZIsForeignRootTag(eHTMLTags aTag, nsCParserNode* aNode)
   return PR_FALSE;
 }
 
-/* Is any open <svg>/<math> element on the context stack? */
+/* HTML5 HTML integration points (<foreignObject>, <desc> in SVG) and MathML
+   text integration points (<mi>, <mo>, <mn>, <ms>, <mtext> in MathML). */
+static PRBool RZIsHTMLIntegrationPoint(eHTMLTags aTag, nsCParserNode* aNode)
+{
+  if (aTag == eHTMLTag_userdefined && aNode && aNode->mToken) {
+    nsAutoString lower(aNode->mToken->GetStringValue());
+    ToLowerCase(lower);
+    if (lower.EqualsLiteral("foreignobject") ||
+        lower.EqualsLiteral("desc") ||
+        lower.EqualsLiteral("mi") ||
+        lower.EqualsLiteral("mo") ||
+        lower.EqualsLiteral("mn") ||
+        lower.EqualsLiteral("ms") ||
+        lower.EqualsLiteral("mtext")) {
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
+/* Is an open <svg>/<math> element on the context stack above any HTML
+   integration point? */
 static PRBool RZInForeignContent(nsDTDContext* aContext)
 {
   PRInt32 theCount = aContext->GetCount();
   PRInt32 theIndex;
   for (theIndex = theCount - 1; theIndex >= 0; --theIndex) {
     eHTMLTags theTag = aContext->TagAt(theIndex);
+    nsCParserNode* theNode = aContext->mStack.NodeAt(theIndex);
     if (theTag == eHTMLTag_svg ||
-        RZIsForeignRootTag(theTag, aContext->mStack.NodeAt(theIndex))) {
+        RZIsForeignRootTag(theTag, theNode)) {
       return PR_TRUE;
+    }
+    if (RZIsHTMLIntegrationPoint(theTag, theNode)) {
+      return PR_FALSE;
     }
   }
   return PR_FALSE;
@@ -1733,17 +1758,20 @@ nsresult CNavDTD::HandleStartToken(CToken* aToken) {
 
   /* RetroZilla (card 150): HTML5 foreign content - an HTML "breakout" start
      tag pops every open <svg>/<math> element (down to and including the
-     outermost foreign root); the tag itself is then handled as plain HTML. */
+     outermost foreign root above any integration point); the tag itself is
+     then handled as plain HTML. */
   if (NS_OK==result && RZIsForeignBreakoutTag(theChildTag) &&
       RZInForeignContent(mBodyContext)) {
     PRInt32 theCount = mBodyContext->GetCount();
     PRInt32 theRoot = kNotFound;
     PRInt32 theIndex;
-    for (theIndex = 0; theIndex < theCount; ++theIndex) {
+    for (theIndex = theCount - 1; theIndex >= 0; --theIndex) {
       eHTMLTags theTag = mBodyContext->TagAt(theIndex);
+      nsCParserNode* theStackNode = mBodyContext->mStack.NodeAt(theIndex);
       if (theTag == eHTMLTag_svg ||
-          RZIsForeignRootTag(theTag, mBodyContext->mStack.NodeAt(theIndex))) {
+          RZIsForeignRootTag(theTag, theStackNode)) {
         theRoot = theIndex;
+      } else if (RZIsHTMLIntegrationPoint(theTag, theStackNode)) {
         break;
       }
     }

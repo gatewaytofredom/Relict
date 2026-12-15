@@ -431,6 +431,7 @@ protected:
                     nsIContent* aChildContent,
                     PRInt32 aIndexInContainer);
   PRBool IsMonolithicContainer(nsHTMLTag aTag);
+  PRBool IsInSVGContent() const;
 
   // CanInterrupt parsing related routines
   nsresult AddDummyParserRequest(void);
@@ -827,7 +828,7 @@ HTMLContentSink::AddAttributes(const nsIParserNode& aNode,
     CopyUTF16toUTF8(key, k);
     ToLowerCase(k);
     /* RetroZilla (card 056): SVG attribute names are case-sensitive */
-    if (mSVGDepth > 0) {
+    if (aContent->GetNameSpaceID() == kNameSpaceID_SVG) {
       RZSVGAttrNameFixup(k);
     }
 
@@ -917,6 +918,43 @@ static void RZSVGAttrNameFixup(nsACString& aName)
   else if (aName.EqualsLiteral("viewtarget")) aName = "viewTarget";
 }
 
+static PRBool RZIsSVGIntegrationPoint(nsIContent* aContent)
+{
+  if (!aContent || aContent->GetNameSpaceID() != kNameSpaceID_SVG) {
+    return PR_FALSE;
+  }
+  nsIAtom* tag = aContent->Tag();
+  if (!tag) {
+    return PR_FALSE;
+  }
+  return tag->Equals(NS_LITERAL_STRING("foreignObject")) ||
+         tag->Equals(NS_LITERAL_STRING("desc"));
+}
+
+PRBool
+HTMLContentSink::IsInSVGContent() const
+{
+  if (mSVGDepth <= 0) {
+    return PR_FALSE;
+  }
+  if (!mCurrentContext) {
+    return PR_TRUE;
+  }
+  for (PRInt32 i = mCurrentContext->mStackPos - 1; i >= 0; --i) {
+    nsIContent* elem = mCurrentContext->mStack[i].mContent;
+    if (!elem) {
+      continue;
+    }
+    if (elem->GetNameSpaceID() == kNameSpaceID_SVG) {
+      if (RZIsSVGIntegrationPoint(elem)) {
+        return PR_FALSE;
+      }
+      return PR_TRUE;
+    }
+  }
+  return PR_FALSE;
+}
+
 already_AddRefed<nsGenericHTMLElement>
 HTMLContentSink::CreateContentObject(const nsIParserNode& aNode,
                                      nsHTMLTag aNodeType,
@@ -929,8 +967,9 @@ HTMLContentSink::CreateContentObject(const nsIParserNode& aNode,
 
   /* RetroZilla (card 056): inside <svg> (or for <svg> itself), create the
      element in the SVG namespace so NS_NewElement dispatches to the SVG
-     element factory. */
-  if (aNodeType == eHTMLTag_svg || mSVGDepth > 0) {
+     element factory.  Stop at SVG HTML integration points (<foreignObject>,
+     <desc>) so HTML descendants parse in the HTML/XHTML namespace. */
+  if (aNodeType == eHTMLTag_svg || IsInSVGContent()) {
     nsCAutoString tmp(NS_ConvertUTF16toUTF8(aNode.GetText()));
     ToLowerCase(tmp);
     RZSVGTagNameFixup(tmp);
@@ -938,6 +977,9 @@ HTMLContentSink::CreateContentObject(const nsIParserNode& aNode,
     mNodeInfoManager->GetNodeInfo(name, nsnull, kNameSpaceID_SVG,
                                   getter_AddRefs(nodeInfo));
     NS_ENSURE_TRUE(nodeInfo, nsnull);
+    if (!nodeInfo->GetIDAttributeAtom()) {
+      nodeInfo->SetIDAttributeAtom(nsHTMLAtoms::id);
+    }
     nsCOMPtr<nsIContent> content;
     nsresult rv = NS_NewElement(getter_AddRefs(content), kNameSpaceID_SVG,
                                 nodeInfo);

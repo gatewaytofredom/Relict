@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>SVG foreignObject HTML Integration Point Test</title>
+</head>
+<body>
+  <svg id="svg1" width="200" height="200">
+    <foreignObject id="svg-fo" width="100" height="100">
+      <div id="svg-fo-div">in-fo<p id="svg-fo-p">para</p><svg id="svg-nested" width="20" height="20"><rect id="svg-nested-rect" width="10" height="10"/></svg></div>
+    </foreignObject>
+    <rect id="svg-after-rect" width="10" height="10"/>
+  </svg>
+
+  <div id="svg-breakout">
+    <svg id="svg-b"><p id="svg-b-p">broken</p></svg>
+  </div>
+
+  <pre id="out">running...</pre>
+
+  <script type="text/javascript">
+  (function() {
+    var out = [];
+    function check(id, cond, msg) {
+      out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    }
+
+    try {
+      var svg1 = document.getElementById("svg1");
+      var fo = document.getElementById("svg-fo");
+      var foDiv = document.getElementById("svg-fo-div");
+      var foP = document.getElementById("svg-fo-p");
+      var nestedSvg = document.getElementById("svg-nested");
+      var nestedRect = document.getElementById("svg-nested-rect");
+      var afterRect = document.getElementById("svg-after-rect");
+
+      check("svg-foreignObject-tag",
+            !!fo && fo.namespaceURI === "http://www.w3.org/2000/svg" &&
+            fo.localName === "foreignObject",
+            "foreignObject is in SVG namespace with camelCase localName");
+
+      check("svg-fo-div-ns",
+            !!foDiv && foDiv.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+            !!fo && fo.contains(foDiv),
+            "div inside foreignObject is queryable and in XHTML namespace");
+
+      check("svg-fo-p-no-breakout",
+            !!foP && foP.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+            !!foDiv && foDiv.contains(foP) && !!svg1 && svg1.contains(foP),
+            "p inside foreignObject stays inside foreignObject and svg");
+
+      check("svg-fo-nested-svg",
+            !!nestedSvg && nestedSvg.namespaceURI === "http://www.w3.org/2000/svg" &&
+            !!nestedRect && nestedRect.namespaceURI === "http://www.w3.org/2000/svg",
+            "nested svg and rect inside foreignObject are in SVG namespace");
+
+      check("svg-after-fo",
+            !!afterRect && afterRect.namespaceURI === "http://www.w3.org/2000/svg" &&
+            !!svg1 && svg1.contains(afterRect) && (!fo || !fo.contains(afterRect)),
+            "rect after </foreignObject> is in SVG namespace inside outer svg");
+
+      var svgB = document.getElementById("svg-b");
+      var svgBP = document.getElementById("svg-b-p");
+      check("svg-p-breakout",
+            !!svgB && !!svgBP && !svgB.contains(svgBP),
+            "p directly inside svg still breaks out of svg");
+    } catch (ex) {
+      check("exception", false, "" + ex);
+    }
+
+    document.getElementById("out").textContent = out.join("\n");
+  })();
+  </script>
+</body>
+</html>
