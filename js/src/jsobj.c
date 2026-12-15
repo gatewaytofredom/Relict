@@ -2439,8 +2439,9 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
     JSObject *src, *arr, *pair;
     JSIdArray *ida;
     jsval val, key;
-    jsint i, len;
-    JSBool ok, hasIdaRoot;
+    jsint i, len, outIdx;
+    jsid skipProtoId;
+    JSBool ok, hasIdaRoot, skipUnresolvedProto;
     JSTempValueRooter tvrSrc, tvrArr, tvrIda, tvrKey, tvrVal;
 
     /* RetroZilla (card 163): null/undefined source must throw TypeError;
@@ -2456,6 +2457,10 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
         return JS_FALSE;
     }
     JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvrArr);
+    skipProtoId = ATOM_TO_JSID(cx->runtime->atomState.classPrototypeAtom);
+    skipUnresolvedProto = (OBJ_IS_NATIVE(src) &&
+                           OBJ_GET_CLASS(cx, src) == &js_FunctionClass &&
+                           !SCOPE_GET_PROPERTY(OBJ_SCOPE(src), skipProtoId));
     ida = JS_Enumerate(cx, src);
     if (!ida) {
         JS_POP_TEMP_ROOT(cx, &tvrArr);
@@ -2474,20 +2479,23 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvrVal);
 
     len = ida->length;
+    outIdx = 0;
     ok = JS_TRUE;
     for (i = 0; i < len; i++) {
+        if (skipUnresolvedProto && ida->vector[i] == skipProtoId)
+            continue;
         if (!JS_IdToValue(cx, ida->vector[i], &key) ||
             !js_GetProperty(cx, src, ida->vector[i], &val)) {
             ok = JS_FALSE;
             break;
         }
         if (mode == 0) {
-            if (!JS_SetElement(cx, arr, i, &key)) {
+            if (!JS_SetElement(cx, arr, outIdx, &key)) {
                 ok = JS_FALSE;
                 break;
             }
         } else if (mode == 1) {
-            if (!JS_SetElement(cx, arr, i, &val)) {
+            if (!JS_SetElement(cx, arr, outIdx, &val)) {
                 ok = JS_FALSE;
                 break;
             }
@@ -2507,11 +2515,12 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
             }
             val = OBJECT_TO_JSVAL(pair);
             JS_POP_TEMP_ROOT(cx, &tvrPair);
-            if (!JS_SetElement(cx, arr, i, &val)) {
+            if (!JS_SetElement(cx, arr, outIdx, &val)) {
                 ok = JS_FALSE;
                 break;
             }
         }
+        outIdx++;
     }
     /* Pop every root on all exit paths so the temp root stack stays
        balanced when a getter or coercion throws. */
