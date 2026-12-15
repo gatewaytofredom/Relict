@@ -616,6 +616,7 @@ json_parse(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 
     if (!JS_EnterLocalRootScope(cx))
         return JS_FALSE;
+    result = JSVAL_VOID;
     ok = json_parse_value(&p, &result);
     if (ok) {
         json_skip_whitespace(&p);
