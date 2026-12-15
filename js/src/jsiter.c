@@ -703,11 +703,20 @@ generator_mark(JSContext *cx, JSObject *obj, void *arg)
 JSClass js_GeneratorClass = {
     js_Generator_str,
     JSCLASS_HAS_PRIVATE | JSCLASS_IS_ANONYMOUS |
-    JSCLASS_HAS_CACHED_PROTO(JSProto_Generator),
+    JSCLASS_HAS_CACHED_PROTO(JSProto_Generator) |
+    JSCLASS_HAS_RESERVED_SLOTS(2),
     JS_PropertyStub,  JS_PropertyStub, JS_PropertyStub, JS_PropertyStub,
     JS_EnumerateStub, JS_ResolveStub,  JS_ConvertStub,  generator_finalize,
     NULL,             NULL,            NULL,            NULL,
     NULL,             NULL,            generator_mark,  NULL
+};
+
+JSClass js_YieldStarClass = {
+    "YieldStar",
+    JSCLASS_HAS_RESERVED_SLOTS(3) | JSCLASS_IS_ANONYMOUS,
+    JS_PropertyStub,  JS_PropertyStub, JS_PropertyStub, JS_PropertyStub,
+    JS_EnumerateStub, JS_ResolveStub,  JS_ConvertStub,  JS_FinalizeStub,
+    JSCLASS_NO_OPTIONAL_MEMBERS
 };
 
 /*
@@ -809,6 +818,8 @@ js_NewGenerator(JSContext *cx, JSStackFrame *fp)
 
     /* Note that gen is newborn. */
     gen->state = JSGEN_NEWBORN;
+    JS_SetReservedSlot(cx, obj, 0, JSVAL_VOID);
+    JS_SetReservedSlot(cx, obj, 1, JSVAL_VOID);
 
     if (!JS_SetPrivate(cx, obj, gen)) {
         JS_free(cx, gen);
@@ -831,8 +842,248 @@ typedef enum JSGeneratorOp {
     JSGENOP_NEXT,
     JSGENOP_SEND,
     JSGENOP_THROW,
+    JSGENOP_RETURN,
     JSGENOP_CLOSE
 } JSGeneratorOp;
+
+static JSBool
+YieldStarInvokeMethod(JSContext *cx, JSObject *iterObj, jsval fnVal,
+                      uintN argc, jsval *argv, jsval *outVal, JSBool *outDone)
+{
+    jsval resVal, doneVal;
+    JSObject *resObj;
+    JSTempValueRooter tvr;
+
+    if (!js_InternalInvoke(cx, iterObj, fnVal, 0, argc, argv, &resVal))
+        return JS_FALSE;
+    if (JSVAL_IS_PRIMITIVE(resVal)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_BAD_ITERATOR_RETURN, "iterator", "method");
+        return JS_FALSE;
+    }
+    resObj = JSVAL_TO_OBJECT(resVal);
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, resObj, &tvr);
+    if (!JS_GetProperty(cx, resObj, "done", &doneVal) ||
+        !js_ValueToBoolean(cx, doneVal, outDone) ||
+        !JS_GetProperty(cx, resObj, "value", outVal)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return JS_TRUE;
+}
+
+static JSBool
+YieldStarCallMethod(JSContext *cx, JSObject *iterObj, const char *name,
+                    uintN argc, jsval *argv, jsval *outVal, JSBool *outDone)
+{
+    jsval fnVal;
+
+    if (!JS_GetProperty(cx, iterObj, name, &fnVal))
+        return JS_FALSE;
+    if (JSVAL_IS_PRIMITIVE(fnVal) ||
+        !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(fnVal))) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_FUNCTION, name);
+        return JS_FALSE;
+    }
+    return YieldStarInvokeMethod(cx, iterObj, fnVal, argc, argv,
+                                 outVal, outDone);
+}
+
+/*
+ * Native helper called from bytecode emitted for `yield* expr`.
+ * Obtains the ES6 iterator via @@iterator, executes the initial .next(),
+ * and returns a js_YieldStarClass marker object for JSOP_YIELD.
+ */
+JSBool
+js_MakeYieldStar(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval)
+{
+    jsval src, iterFn, itVal, val;
+    JSObject *srcObj, *iterObj, *ysObj;
+    JSTempValueRooter tvrSrc, tvrIter, tvrVal;
+    JSBool done;
+
+    src = argc > 0 ? argv[0] : JSVAL_VOID;
+    if (!js_ValueToObject(cx, src, &srcObj))
+        return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, srcObj, &tvrSrc);
+
+    if (!JS_GetProperty(cx, srcObj, "@@iterator", &iterFn)) {
+        JS_POP_TEMP_ROOT(cx, &tvrSrc);
+        return JS_FALSE;
+    }
+    if ((JSVAL_IS_PRIMITIVE(iterFn) ||
+         !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(iterFn))) &&
+        cx->globalObject) {
+        jsval symVal;
+        if (JS_GetProperty(cx, cx->globalObject, "Symbol", &symVal)) {
+            if (!JS_GetProperty(cx, srcObj, "@@iterator", &iterFn)) {
+                JS_POP_TEMP_ROOT(cx, &tvrSrc);
+                return JS_FALSE;
+            }
+        }
+    }
+    if (JSVAL_IS_PRIMITIVE(iterFn) ||
+        !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(iterFn))) {
+        JS_POP_TEMP_ROOT(cx, &tvrSrc);
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_FUNCTION, "@@iterator");
+        return JS_FALSE;
+    }
+    if (!js_InternalInvoke(cx, srcObj, iterFn, 0, 0, NULL, &itVal)) {
+        JS_POP_TEMP_ROOT(cx, &tvrSrc);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvrSrc);
+
+    if (JSVAL_IS_PRIMITIVE(itVal)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_BAD_ITERATOR_RETURN,
+                             "iterable", "@@iterator");
+        return JS_FALSE;
+    }
+    iterObj = JSVAL_TO_OBJECT(itVal);
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, iterObj, &tvrIter);
+
+    val = JSVAL_VOID;
+    done = JS_FALSE;
+    if (!YieldStarCallMethod(cx, iterObj, "next", 0, NULL, &val, &done)) {
+        JS_POP_TEMP_ROOT(cx, &tvrIter);
+        return JS_FALSE;
+    }
+
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, val, &tvrVal);
+    ysObj = js_NewObject(cx, &js_YieldStarClass, NULL, NULL);
+    if (!ysObj) {
+        JS_POP_TEMP_ROOT(cx, &tvrVal);
+        JS_POP_TEMP_ROOT(cx, &tvrIter);
+        return JS_FALSE;
+    }
+    JS_SetReservedSlot(cx, ysObj, 0, OBJECT_TO_JSVAL(iterObj));
+    JS_SetReservedSlot(cx, ysObj, 1, val);
+    JS_SetReservedSlot(cx, ysObj, 2, done ? JSVAL_TRUE : JSVAL_FALSE);
+    JS_POP_TEMP_ROOT(cx, &tvrVal);
+    JS_POP_TEMP_ROOT(cx, &tvrIter);
+
+    *rval = OBJECT_TO_JSVAL(ysObj);
+    return JS_TRUE;
+}
+
+static void
+YieldStarStep(JSContext *cx, JSGeneratorOp op, JSObject *genObj,
+              JSGenerator *gen, JSObject *innerIt, jsval arg,
+              jsval *outVal, JSBool *doneYieldStar)
+{
+    JSTempValueRooter tvr;
+    jsval fnVal, val, dummyVal;
+    JSBool ok, done, dummyDone;
+
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, innerIt, &tvr);
+    val = JSVAL_VOID;
+    done = JS_FALSE;
+
+    if (op == JSGENOP_NEXT || op == JSGENOP_SEND) {
+        ok = YieldStarCallMethod(cx, innerIt, "next",
+                                 (op == JSGENOP_SEND) ? 1 : 0, &arg,
+                                 &val, &done);
+        if (!ok) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            *doneYieldStar = JS_TRUE;
+        } else if (done) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            gen->frame.sp[-1] = val;
+            *doneYieldStar = JS_TRUE;
+        } else {
+            *outVal = val;
+            *doneYieldStar = JS_FALSE;
+        }
+    } else if (op == JSGENOP_THROW) {
+        if (!JS_GetProperty(cx, innerIt, "throw", &fnVal)) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            *doneYieldStar = JS_TRUE;
+        } else if (JSVAL_IS_VOID(fnVal) || JSVAL_IS_NULL(fnVal)) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            if (JS_GetProperty(cx, innerIt, "return", &fnVal) &&
+                !JSVAL_IS_VOID(fnVal) && !JSVAL_IS_NULL(fnVal)) {
+                if (!JSVAL_IS_PRIMITIVE(fnVal) &&
+                    JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(fnVal))) {
+                    (void) YieldStarInvokeMethod(cx, innerIt, fnVal, 0, NULL,
+                                                 &dummyVal, &dummyDone);
+                } else {
+                    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                         JSMSG_NOT_FUNCTION,
+                                         "iterator.return");
+                }
+            }
+            if (!cx->throwing) {
+                JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                     JSMSG_NOT_FUNCTION, "iterator.throw");
+            }
+            *doneYieldStar = JS_TRUE;
+        } else if (JSVAL_IS_PRIMITIVE(fnVal) ||
+                   !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(fnVal))) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_NOT_FUNCTION, "iterator.throw");
+            *doneYieldStar = JS_TRUE;
+        } else {
+            ok = YieldStarInvokeMethod(cx, innerIt, fnVal, 1, &arg,
+                                       &val, &done);
+            if (!ok) {
+                JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+                *doneYieldStar = JS_TRUE;
+            } else if (done) {
+                JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+                gen->frame.sp[-1] = val;
+                *doneYieldStar = JS_TRUE;
+            } else {
+                *outVal = val;
+                *doneYieldStar = JS_FALSE;
+            }
+        }
+    } else if (op == JSGENOP_RETURN) {
+        if (!JS_GetProperty(cx, innerIt, "return", &fnVal)) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            *doneYieldStar = JS_TRUE;
+        } else if (JSVAL_IS_VOID(fnVal) || JSVAL_IS_NULL(fnVal)) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            JS_SetPendingException(cx, JSVAL_ARETURN);
+            gen->frame.rval = arg;
+            *doneYieldStar = JS_TRUE;
+        } else if (JSVAL_IS_PRIMITIVE(fnVal) ||
+                   !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(fnVal))) {
+            JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_NOT_FUNCTION, "iterator.return");
+            *doneYieldStar = JS_TRUE;
+        } else {
+            ok = YieldStarInvokeMethod(cx, innerIt, fnVal, 1, &arg,
+                                       &val, &done);
+            if (!ok) {
+                JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+                *doneYieldStar = JS_TRUE;
+            } else if (done) {
+                JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+                JS_SetReservedSlot(cx, genObj, 0, val);
+                JS_SetPendingException(cx, JSVAL_ARETURN);
+                gen->frame.rval = val;
+                *doneYieldStar = JS_TRUE;
+            } else {
+                *outVal = val;
+                *doneYieldStar = JS_FALSE;
+            }
+        }
+    } else {
+        JS_ASSERT(op == JSGENOP_CLOSE);
+        JS_SetReservedSlot(cx, genObj, 1, JSVAL_VOID);
+        JS_SetPendingException(cx, JSVAL_ARETURN);
+        *doneYieldStar = JS_TRUE;
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr);
+}
 
 /*
  * Start newborn or restart yielding generator and perform the requested
@@ -843,34 +1094,63 @@ SendToGenerator(JSContext *cx, JSGeneratorOp op, JSObject *obj,
                 JSGenerator *gen, jsval arg, jsval *rval)
 {
     JSStackFrame *fp;
-    jsval junk;
+    jsval junk, ysIterVal;
     JSArena *arena;
     JSBool ok;
 
     JS_ASSERT(gen->state ==  JSGEN_NEWBORN || gen->state == JSGEN_OPEN);
-    switch (op) {
-      case JSGENOP_NEXT:
-      case JSGENOP_SEND:
-        if (gen->state == JSGEN_OPEN) {
-            /*
-             * Store the argument to send as the result of the yield
-             * expression.
-             */
-            gen->frame.sp[-1] = arg;
+
+    ysIterVal = JSVAL_VOID;
+    if (gen->state == JSGEN_OPEN)
+        JS_GetReservedSlot(cx, obj, 1, &ysIterVal);
+
+    if (!JSVAL_IS_VOID(ysIterVal) && !JSVAL_IS_PRIMITIVE(ysIterVal)) {
+        JSBool doneYieldStar = JS_FALSE;
+        jsval ysOut = JSVAL_VOID;
+
+        gen->state = (op == JSGENOP_CLOSE) ? JSGEN_CLOSING : JSGEN_RUNNING;
+        YieldStarStep(cx, op, obj, gen, JSVAL_TO_OBJECT(ysIterVal),
+                      arg, &ysOut, &doneYieldStar);
+        if (!doneYieldStar) {
+            gen->state = JSGEN_OPEN;
+            *rval = ysOut;
+            return JS_TRUE;
         }
-        gen->state = JSGEN_RUNNING;
-        break;
+        if (op == JSGENOP_NEXT || op == JSGENOP_SEND || op == JSGENOP_THROW)
+            gen->frame.rval = JSVAL_VOID;
+    } else {
+        switch (op) {
+          case JSGENOP_NEXT:
+          case JSGENOP_SEND:
+            if (gen->state == JSGEN_OPEN) {
+                /*
+                 * Store the argument to send as the result of the yield
+                 * expression.
+                 */
+                gen->frame.sp[-1] = arg;
+            }
+            gen->frame.rval = JSVAL_VOID;
+            gen->state = JSGEN_RUNNING;
+            break;
 
-      case JSGENOP_THROW:
-        JS_SetPendingException(cx, arg);
-        gen->state = JSGEN_RUNNING;
-        break;
+          case JSGENOP_THROW:
+            JS_SetPendingException(cx, arg);
+            gen->frame.rval = JSVAL_VOID;
+            gen->state = JSGEN_RUNNING;
+            break;
 
-      default:
-        JS_ASSERT(op == JSGENOP_CLOSE);
-        JS_SetPendingException(cx, JSVAL_ARETURN);
-        gen->state = JSGEN_CLOSING;
-        break;
+          case JSGENOP_RETURN:
+            JS_SetPendingException(cx, JSVAL_ARETURN);
+            gen->state = JSGEN_RUNNING;
+            gen->frame.rval = arg;
+            break;
+
+          default:
+            JS_ASSERT(op == JSGENOP_CLOSE);
+            JS_SetPendingException(cx, JSVAL_ARETURN);
+            gen->state = JSGEN_CLOSING;
+            break;
+        }
     }
 
     /* Extend the current stack pool with gen->arena. */
@@ -974,9 +1254,12 @@ generator_op(JSContext *cx, JSGeneratorOp op,
             }
             break;
 
+          case JSGENOP_RETURN:
           default:
-            JS_ASSERT(op == JSGENOP_CLOSE);
+            JS_ASSERT(op == JSGENOP_CLOSE || op == JSGENOP_RETURN);
             gen->state = JSGEN_CLOSED;
+            if (op == JSGENOP_RETURN)
+                return js_ThrowStopIteration(cx, obj);
             return JS_TRUE;
         }
         break;
@@ -1006,13 +1289,15 @@ generator_op(JSContext *cx, JSGeneratorOp op,
           case JSGENOP_THROW:
             JS_SetPendingException(cx, argv[0]);
             return JS_FALSE;
+          case JSGENOP_RETURN:
+            return js_ThrowStopIteration(cx, obj);
           default:
             JS_ASSERT(op == JSGENOP_CLOSE);
             return JS_TRUE;
         }
     }
 
-    arg = (op == JSGENOP_SEND || op == JSGENOP_THROW)
+    arg = (op == JSGENOP_SEND || op == JSGENOP_THROW || op == JSGENOP_RETURN)
           ? argv[0]
           : JSVAL_VOID;
     if (!SendToGenerator(cx, op, obj, gen, arg, rval))
@@ -1103,16 +1388,31 @@ gen_es6_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     return make_iterator_result(cx, v, JS_FALSE, rval);
 }
 
-/* ES6 Generator.prototype.return(v): run finally blocks, -> {value: v, done: true}. */
+/* ES6 Generator.prototype.return(v): run finally blocks, allow yield in finally. */
 static JSBool
 gen_es6_return(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                jsval *rval)
 {
-    jsval v;
-    v = argc > 0 ? argv[0] : JSVAL_VOID;
-    if (!generator_op(cx, JSGENOP_CLOSE, obj, argc, argv, rval))
+    JSGenerator *gen;
+    JSBool wasOpen;
+    jsval arg, v;
+
+    arg = argc > 0 ? argv[0] : JSVAL_VOID;
+    gen = (JSGenerator *) JS_GetPrivate(cx, obj);
+    wasOpen = (gen && gen->state == JSGEN_OPEN);
+    if (wasOpen) {
+        if (!JS_SetReservedSlot(cx, obj, 0, arg))
+            return JS_FALSE;
+    }
+    if (!generator_op(cx, JSGENOP_RETURN, obj, 1, &arg, &v)) {
+        if (pending_is_stop_iteration(cx)) {
+            JS_ClearPendingException(cx);
+            v = wasOpen ? gen->frame.rval : arg;
+            return make_iterator_result(cx, v, JS_TRUE, rval);
+        }
         return JS_FALSE;
-    return make_iterator_result(cx, v, JS_TRUE, rval);
+    }
+    return make_iterator_result(cx, v, JS_FALSE, rval);
 }
 
 /* ES6 Generator.prototype.throw(e): -> {value, done} or rethrow. */

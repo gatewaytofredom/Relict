@@ -89,6 +89,9 @@ extern JSBool js_ES6OpAppendInit(JSContext *cx, JSStackFrame *fp,
                                  jsbytecode *pc, jsval **spp);
 extern JSBool js_ES6OpRestArgs(JSContext *cx, JSStackFrame *fp,
                                jsbytecode *pc, jsval **spp);
+#if JS_HAS_GENERATORS
+extern JSClass js_YieldStarClass;
+#endif
 
 #ifdef DEBUG
 #define ASSERT_CACHE_IS_EMPTY(cache)                                          \
@@ -6058,7 +6061,28 @@ interrupt:
                 ok = JS_FALSE;
                 goto out;
             }
-            fp->rval = FETCH_OPND(-1);
+            rval = FETCH_OPND(-1);
+            if (JS_UNLIKELY(!JSVAL_IS_PRIMITIVE(rval) &&
+                            OBJ_GET_CLASS(cx, JSVAL_TO_OBJECT(rval)) ==
+                            &js_YieldStarClass)) {
+                JSObject *ysObj;
+                jsval ysIter, ysVal, ysDone;
+
+                ysObj = JSVAL_TO_OBJECT(rval);
+                ysIter = JSVAL_VOID;
+                ysVal = JSVAL_VOID;
+                ysDone = JSVAL_FALSE;
+                JS_GetReservedSlot(cx, ysObj, 0, &ysIter);
+                JS_GetReservedSlot(cx, ysObj, 1, &ysVal);
+                JS_GetReservedSlot(cx, ysObj, 2, &ysDone);
+                if (ysDone == JSVAL_TRUE) {
+                    STORE_OPND(-1, ysVal);
+                    END_CASE(JSOP_YIELD)
+                }
+                JS_SetReservedSlot(cx, FRAME_TO_GENERATOR(fp)->obj, 1, ysIter);
+                rval = ysVal;
+            }
+            fp->rval = rval;
             fp->flags |= JSFRAME_YIELDING;
             pc += JSOP_YIELD_LENGTH;
             SAVE_SP_AND_PC(fp);
@@ -6259,7 +6283,14 @@ out:
                 if (!pc) {
                     cx->throwing = JS_FALSE;
                     ok = JS_TRUE;
-                    fp->rval = JSVAL_VOID;
+                    if (FRAME_TO_GENERATOR(fp)->state == JSGEN_CLOSING) {
+                        fp->rval = JSVAL_VOID;
+                    } else {
+                        jsval retv = JSVAL_VOID;
+                        JS_GetReservedSlot(cx, FRAME_TO_GENERATOR(fp)->obj,
+                                           0, &retv);
+                        fp->rval = retv;
+                    }
                     goto no_catch;
                 }
             }

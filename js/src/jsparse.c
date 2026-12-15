@@ -2626,6 +2626,12 @@ ContainsStmt(JSParseNode *pn, JSTokenType tt)
     return NULL;
 }
 
+#if JS_HAS_GENERATORS
+extern JSBool
+js_MakeYieldStar(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval);
+#endif
+
 static JSParseNode *
 ReturnOrYield(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
               JSParser operandParser)
@@ -2659,6 +2665,56 @@ ReturnOrYield(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     ts->flags &= ~TSF_OPERAND;
     if (tt2 == TOK_ERROR)
         return NULL;
+
+#if JS_HAS_GENERATORS
+    if (tt == TOK_YIELD && tt2 == TOK_STAR) {
+        JSFunction *ysFun;
+        JSObject *ysFunObj;
+        JSAtom *ysAtom;
+        JSParseNode *calleePn, *callPn;
+        JSTempValueRooter tvr;
+
+        js_GetToken(cx, ts);
+        if (CURRENT_TOKEN(ts).t_op != JSOP_MUL) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            return NULL;
+        }
+        pn2 = operandParser(cx, ts, tc);
+        if (!pn2)
+            return NULL;
+
+        ysFun = JS_NewFunction(cx, js_MakeYieldStar, 1, 0, NULL, NULL);
+        if (!ysFun)
+            return NULL;
+        ysFunObj = JS_GetFunctionObject(ysFun);
+        JS_PUSH_TEMP_ROOT_OBJECT(cx, ysFunObj, &tvr);
+        ysAtom = js_AtomizeObject(cx, ysFunObj, 0);
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        if (!ysAtom)
+            return NULL;
+
+        calleePn = NewParseNode(cx, ts, PN_NULLARY, tc);
+        if (!calleePn)
+            return NULL;
+        calleePn->pn_type = TOK_OBJECT;
+        calleePn->pn_op = JSOP_OBJECT;
+        calleePn->pn_atom = ysAtom;
+
+        callPn = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!callPn)
+            return NULL;
+        callPn->pn_type = TOK_LP;
+        callPn->pn_op = JSOP_CALL;
+        PN_INIT_LIST_1(callPn, calleePn);
+        PN_APPEND(callPn, pn2);
+        callPn->pn_pos.end = pn2->pn_pos.end;
+
+        pn->pn_pos.end = pn2->pn_pos.end;
+        pn->pn_kid = callPn;
+        return pn;
+    }
+#endif
 
     if (tt2 != TOK_EOF && tt2 != TOK_EOL && tt2 != TOK_SEMI && tt2 != TOK_RC
 #if JS_HAS_GENERATORS
