@@ -666,6 +666,56 @@ nsComputedDOMStyle::GetColumnGap(nsIFrame *aFrame,
   return CallQueryInterface(val, aValue);
 }
 
+#ifdef MOZ_SVG
+nsresult
+nsComputedDOMStyle::GetStrokeDasharray(nsIFrame *aFrame,
+                                       nsIDOMCSSValue** aValue)
+{
+  const nsStyleSVG *svg = nsnull;
+  GetStyleData(eStyleStruct_SVG, (const nsStyleStruct*&)svg, aFrame);
+
+  if (!svg || !svg->mStrokeDasharray || svg->mStrokeDasharrayLength == 0) {
+    nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+    NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+    val->SetIdent(nsLayoutAtoms::none);
+    return CallQueryInterface(val, aValue);
+  }
+
+  nsDOMCSSValueList *valueList = GetROCSSValueList(PR_TRUE);
+  NS_ENSURE_TRUE(valueList, NS_ERROR_OUT_OF_MEMORY);
+
+  for (PRUint32 i = 0; i < svg->mStrokeDasharrayLength; ++i) {
+    nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+    if (!val) {
+      delete valueList;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    if (!valueList->AppendCSSValue(val)) {
+      delete valueList;
+      delete val;
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    const nsStyleCoord& coord = svg->mStrokeDasharray[i];
+    switch (coord.GetUnit()) {
+      case eStyleUnit_Coord:
+        val->SetTwips(coord.GetCoordValue());
+        break;
+      case eStyleUnit_Percent:
+        val->SetPercent(coord.GetPercentValue());
+        break;
+      case eStyleUnit_Factor:
+        val->SetNumber(coord.GetFactorValue());
+        break;
+      default:
+        val->SetNumber(0);
+        break;
+    }
+  }
+
+  return CallQueryInterface(valueList, aValue);
+}
+#endif
+
 nsresult
 nsComputedDOMStyle::GetCounterIncrement(nsIFrame *aFrame,
                                         nsIDOMCSSValue** aValue)
@@ -4354,6 +4404,9 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     // COMPUTED_STYLE_MAP_ENTRY(speak_punctuation,          SpeakPunctuation),
     // COMPUTED_STYLE_MAP_ENTRY(speech_rate,                SpeechRate),
     // COMPUTED_STYLE_MAP_ENTRY(stress,                     Stress),
+#ifdef MOZ_SVG
+    COMPUTED_STYLE_MAP_ENTRY(stroke_dasharray,              StrokeDasharray),
+#endif
     COMPUTED_STYLE_MAP_ENTRY(table_layout,                  TableLayout),
     COMPUTED_STYLE_MAP_ENTRY(text_align,                    TextAlign),
     COMPUTED_STYLE_MAP_ENTRY(text_decoration,               TextDecoration),

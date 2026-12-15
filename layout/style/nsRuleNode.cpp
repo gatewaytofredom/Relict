@@ -5476,24 +5476,29 @@ nsRuleNode::ComputeSVGData(nsStyleStruct* aStartStruct,
   // stroke: 
   SetSVGPaint(SVGData.mStroke, parentSVG->mStroke, mPresContext, aContext, svg->mStroke, inherited);
 
-  // stroke-dasharray: <dasharray>, none, inherit
+  // stroke-dasharray: <dasharray>, none, inherit, unset
   nsCSSValueList *list = SVGData.mStrokeDasharray;
   if (list) {
     if (eCSSUnit_Inherit == list->mValue.GetUnit() ||
         eCSSUnit_Unset == list->mValue.GetUnit()) {
-      // only do the copy if weren't already set up by the copy constructor
-      if (!svg->mStrokeDasharray) {
-        inherited = PR_TRUE;
+      inherited = PR_TRUE;
+      if (svg != parentSVG) {
+        delete [] svg->mStrokeDasharray;
+        svg->mStrokeDasharray = nsnull;
         svg->mStrokeDasharrayLength = parentSVG->mStrokeDasharrayLength;
-        if (svg->mStrokeDasharrayLength) {
+        if (svg->mStrokeDasharrayLength && parentSVG->mStrokeDasharray) {
           svg->mStrokeDasharray = new nsStyleCoord[svg->mStrokeDasharrayLength];
           if (svg->mStrokeDasharray)
             memcpy(svg->mStrokeDasharray,
                    parentSVG->mStrokeDasharray,
-                   svg->mStrokeDasharrayLength * sizeof(float));
+                   svg->mStrokeDasharrayLength * sizeof(nsStyleCoord));
           else
             svg->mStrokeDasharrayLength = 0;
         }
+      } else {
+        delete [] svg->mStrokeDasharray;
+        svg->mStrokeDasharray = nsnull;
+        svg->mStrokeDasharrayLength = 0;
       }
     } else {
       delete [] svg->mStrokeDasharray;

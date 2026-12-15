@@ -316,6 +316,11 @@ private:
   nsresult GetColumnWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetColumnGap(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
 
+#ifdef MOZ_SVG
+  /* SVG properties */
+  nsresult GetStrokeDasharray(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+#endif
+
   nsROCSSPrimitiveValue* GetROCSSPrimitiveValue();
   nsDOMCSSValueList* GetROCSSValueList(PRBool aCommaDelimited);
   nsDOMCSSRGBColor* GetDOMCSSRGBColor(nscolor aColor);

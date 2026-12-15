@@ -1,0 +1,8 @@
+{
+  "file": "rz-svg-stroke-dasharray-unset.htm",
+  "min_pass": 2,
+  "proof": {
+    "prefs": {"layout.css.unset-revert.enabled": false},
+    "expect_fail": ["stroke-dasharray-unset-inherits", "stroke-dasharray-unset-restyle"]
+  }
+}
