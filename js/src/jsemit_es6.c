@@ -278,22 +278,28 @@ EmitDestructuringDecls(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
             if (pn2->pn_type == TOK_COMMA)
                 continue;
+            pn3 = (pn2->pn_type == TOK_SPREAD) ? pn2->pn_kid : pn2;
             /* RetroZilla (card 039): unwrap a default-value wrapper. */
-            if (pn2->pn_type == TOK_ASSIGN && pn2->pn_op == JSOP_NOP)
-                pn2 = pn2->pn_left;
-            emitter = (pn2->pn_type == TOK_NAME)
+            if (pn3->pn_type == TOK_ASSIGN && pn3->pn_op == JSOP_NOP)
+                pn3 = pn3->pn_left;
+            emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
-            if (!emitter(cx, cg, prologOp, pn2))
+            if (!emitter(cx, cg, prologOp, pn3))
                 return JS_FALSE;
         }
     } else {
         JS_ASSERT(pn->pn_type == TOK_RC);
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
-            pn3 = pn2->pn_right;
-            /* RetroZilla (card 039): unwrap a default-value wrapper. */
-            if (pn3->pn_type == TOK_ASSIGN && pn3->pn_op == JSOP_NOP)
-                pn3 = pn3->pn_left;
+            if (pn2->pn_type == TOK_SPREAD) {
+                pn3 = pn2->pn_kid;
+            } else {
+                JS_ASSERT(pn2->pn_type == TOK_COLON);
+                pn3 = pn2->pn_right;
+                /* RetroZilla (card 039): unwrap a default-value wrapper. */
+                if (pn3->pn_type == TOK_ASSIGN && pn3->pn_op == JSOP_NOP)
+                    pn3 = pn3->pn_left;
+            }
             emitter = (pn3->pn_type == TOK_NAME)
                       ? EmitDestructuringDecl
                       : EmitDestructuringDecls;
@@ -391,6 +397,66 @@ EmitDestructuringLHS(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn,
 }
 
 /*
+ * Emit object-rest destructuring ({ a, ...rest } = src).
+ *
+ * Stack at entry holds [..., src]. Creates a new Object, copies own enumerable
+ * properties from src via JSOP_SPREADPROP, deletes each explicitly matched
+ * property key, and stores the resulting object into pnSpread->pn_kid.
+ */
+static JSBool
+EmitObjectRestDestructuring(JSContext *cx, JSCodeGenerator *cg,
+                            JSParseNode *pn, JSParseNode *pnSpread)
+{
+    JSAtomListElement *ale;
+    jsuint baseSlot;
+    JSParseNode *pnProp, *keyNode;
+
+    JS_ASSERT(pn->pn_type == TOK_RC);
+    JS_ASSERT(pnSpread->pn_type == TOK_SPREAD);
+    JS_ASSERT(cg->stackDepth > 0);
+
+    baseSlot = (jsuint)(cg->stackDepth - 1);
+
+    ale = js_IndexAtom(cx, CLASS_ATOM(cx, Object), &cg->atomList);
+    if (!ale)
+        return JS_FALSE;
+    EMIT_ATOM_INDEX_OP(JSOP_NAME, ALE_INDEX(ale));
+    if (js_Emit1(cx, cg, JSOP_PUSHOBJ) < 0)
+        return JS_FALSE;
+    if (js_Emit1(cx, cg, JSOP_NEWINIT) < 0)
+        return JS_FALSE;
+    if (js_Emit1(cx, cg, JSOP_ENDINIT) < 0)
+        return JS_FALSE;
+
+    EMIT_UINT16_IMM_OP(JSOP_GETLOCAL, baseSlot);
+    if (js_Emit1(cx, cg, JSOP_SPREADPROP) < 0)
+        return JS_FALSE;
+
+    for (pnProp = pn->pn_head; pnProp; pnProp = pnProp->pn_next) {
+        if (pnProp->pn_type != TOK_COLON)
+            continue;
+        keyNode = pnProp->pn_left;
+        if (js_Emit1(cx, cg, JSOP_DUP) < 0)
+            return JS_FALSE;
+        if (keyNode->pn_type == TOK_NUMBER) {
+            if (!EmitNumberOp(cx, keyNode->pn_dval, cg))
+                return JS_FALSE;
+            if (js_Emit1(cx, cg, JSOP_DELELEM) < 0)
+                return JS_FALSE;
+        } else {
+            JS_ASSERT(keyNode->pn_type == TOK_STRING ||
+                      keyNode->pn_type == TOK_NAME);
+            if (!EmitAtomOp(cx, keyNode, JSOP_DELPROP, cg))
+                return JS_FALSE;
+        }
+        if (js_Emit1(cx, cg, JSOP_POP) < 0)
+            return JS_FALSE;
+    }
+
+    return EmitDestructuringLHS(cx, cg, pnSpread->pn_kid, JS_TRUE);
+}
+
+/*
  * Recursive helper for EmitDestructuringOps.
  *
  * Given a value to destructure on the stack, walk over an object or array
@@ -420,9 +486,14 @@ EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 
     index = 0;
     for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
-        /* RetroZilla (card 040): skip object-rest spread markers. */
-        if (pn2->pn_type == TOK_SPREAD)
+        if (pn2->pn_type == TOK_SPREAD) {
+            if (pn->pn_type == TOK_RC) {
+                if (!EmitObjectRestDestructuring(cx, cg, pn, pn2))
+                    return JS_FALSE;
+                JS_ASSERT(cg->stackDepth == stackDepth);
+            }
             continue;
+        }
         /*
          * Duplicate the value being destructured to use as a reference base.
          */

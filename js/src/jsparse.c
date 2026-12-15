@@ -2491,8 +2491,7 @@ CheckDestructuring(JSContext *cx, BindData *data,
         rhs = NULL;
 
         while (lhs) {
-            /* RetroZilla (card 040): object rest in a pattern binds the name;
-               the rest object itself is not captured (emitter skips it). */
+            /* Object rest in a pattern binds the rest target name. */
             if (lhs->pn_type == TOK_SPREAD) {
                 pn = lhs->pn_kid;
                 if (data) {
