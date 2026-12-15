@@ -1,0 +1,12 @@
+{
+  "file": "rz-css-var-space-toggle.htm",
+  "min_pass": 6,
+  "assert_ids": [
+    "initial-guaranteed-invalid",
+    "space-toggle-color",
+    "space-toggle-no-fallback",
+    "initial-blocks-inheritance",
+    "initial-case-insensitive",
+    "deep-chain-40"
+  ]
+}

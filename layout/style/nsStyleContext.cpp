@@ -1048,31 +1048,6 @@ nsStyleContext::ResolveCustomProps()
   }
 }
 
-PRBool
-nsStyleContext::GetCustomProperty(const nsAString& aName, nsAString& aOutValue)
-{
-  if (!mCustomPropsResolved) {
-    ResolveCustomProps();
-  }
-  for (nsCustomPropNode* cur = mCustomProps; cur; cur = cur->mNext) {
-    if (cur->mName.Equals(aName)) {
-      aOutValue = cur->mValue;
-      return PR_TRUE;
-    }
-  }
-  if (mParent) {
-    return mParent->GetCustomProperty(aName, aOutValue);
-  }
-  return PR_FALSE;
-}
-
-static PRBool
-IsIdentChar(PRUnichar c)
-{
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') || c == '-' || c == '_';
-}
-
 static void
 TrimASCIIWhitespace(nsAString& aStr)
 {
@@ -1093,8 +1068,47 @@ TrimASCIIWhitespace(nsAString& aStr)
   }
 }
 
+PRBool
+nsStyleContext::GetCustomProperty(const nsAString& aName, nsAString& aOutValue)
+{
+  if (!mCustomPropsResolved) {
+    ResolveCustomProps();
+  }
+  for (nsCustomPropNode* cur = mCustomProps; cur; cur = cur->mNext) {
+    if (cur->mName.Equals(aName)) {
+      nsAutoString trimmed(cur->mValue);
+      TrimASCIIWhitespace(trimmed);
+      if (trimmed.LowerCaseEqualsLiteral("initial")) {
+        // CSS custom properties' initial value is the guaranteed-invalid
+        // value; do not inherit from parent when explicitly reset.
+        return PR_FALSE;
+      }
+      if (trimmed.LowerCaseEqualsLiteral("inherit") ||
+          trimmed.LowerCaseEqualsLiteral("unset")) {
+        if (mParent) {
+          return mParent->GetCustomProperty(aName, aOutValue);
+        }
+        return PR_FALSE;
+      }
+      aOutValue = cur->mValue;
+      return PR_TRUE;
+    }
+  }
+  if (mParent) {
+    return mParent->GetCustomProperty(aName, aOutValue);
+  }
+  return PR_FALSE;
+}
+
+static PRBool
+IsIdentChar(PRUnichar c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
+
 enum {
-  MAX_VAR_DEPTH = 32,
+  MAX_VAR_DEPTH = 128,
   MAX_VAR_SUBSTITUTIONS = 2048,
   MAX_VAR_EXPANDED_BYTES = 65536,
   MAX_VAR_EXPANDED_CHARS = MAX_VAR_EXPANDED_BYTES / sizeof(PRUnichar),

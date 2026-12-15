@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>CSS Custom Property Space Toggle, initial, and Deep Chain Test</title>
+  <style type="text/css">
+    body { margin: 8px; font: 14px/1.3 sans-serif; background: #fff; color: #000; }
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+
+    #space-toggle {
+      --empty: ;
+      --invalid: initial;
+      --on: ;
+      --off: initial;
+      --res-empty: var(--empty, 99px);
+      --res-invalid: var(--invalid, 88px);
+      color: var(--on, rgb(255, 0, 0)) var(--off, rgb(0, 128, 0));
+      width: var(--res-invalid);
+    }
+
+    #space-toggle-check {
+      --sp: ;
+      border-left: 10px solid black;
+      border-left-width: var(--sp, 50px) 10px;
+    }
+
+    #inherit-parent {
+      --inherited: 100px;
+    }
+    #inherit-reset {
+      --inherited: initial;
+      width: var(--inherited, 44px);
+    }
+
+    #case-insensitive-initial {
+      --ci: INITIAL;
+      width: var(--ci, 66px);
+    }
+
+    #deep-chain {
+      --v0: 42px;
+      --v1: var(--v0); --v2: var(--v1); --v3: var(--v2); --v4: var(--v3); --v5: var(--v4);
+      --v6: var(--v5); --v7: var(--v6); --v8: var(--v7); --v9: var(--v8); --v10: var(--v9);
+      --v11: var(--v10); --v12: var(--v11); --v13: var(--v12); --v14: var(--v13); --v15: var(--v14);
+      --v16: var(--v15); --v17: var(--v16); --v18: var(--v17); --v19: var(--v18); --v20: var(--v19);
+      --v21: var(--v20); --v22: var(--v21); --v23: var(--v22); --v24: var(--v23); --v25: var(--v24);
+      --v26: var(--v25); --v27: var(--v26); --v28: var(--v27); --v29: var(--v28); --v30: var(--v29);
+      --v31: var(--v30); --v32: var(--v31); --v33: var(--v32); --v34: var(--v33); --v35: var(--v34);
+      --v36: var(--v35); --v37: var(--v36); --v38: var(--v37); --v39: var(--v38); --v40: var(--v39);
+      width: var(--v40);
+    }
+  </style>
+</head>
+<body>
+  <div id="space-toggle">st</div>
+  <div id="space-toggle-check">stc</div>
+  <div id="inherit-parent"><div id="inherit-reset">ir</div></div>
+  <div id="case-insensitive-initial">ci</div>
+  <div id="deep-chain">dc</div>
+  <div id="results"></div>
+  <script type="text/javascript">
+    (function () {
+      function check(id, desc, cond) {
+        var div = document.getElementById('results');
+        var line = document.createElement('div');
+        line.className = cond ? 'result-pass' : 'result-fail';
+        var prefix = (cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ';
+        line.appendChild(document.createTextNode(prefix + desc));
+        div.appendChild(line);
+      }
+
+      var st = document.getElementById('space-toggle');
+      var stCS = getComputedStyle(st, null);
+      check('initial-guaranteed-invalid',
+            '--invalid: initial triggers var() fallback 88px (got ' + stCS.width + ')',
+            stCS.width === '88px');
+      check('space-toggle-color',
+            'CSS space-toggle (--on: ; --off: initial;) resolves to rgb(0, 128, 0) (got ' + stCS.color + ')',
+            stCS.color === 'rgb(0, 128, 0)');
+
+      var stc = document.getElementById('space-toggle-check');
+      var stcCS = getComputedStyle(stc, null);
+      check('space-toggle-no-fallback',
+            '--sp: ; does not trigger fallback (borderLeftWidth=' + stcCS.borderLeftWidth + ')',
+            stcCS.borderLeftWidth === '10px');
+
+      var ir = document.getElementById('inherit-reset');
+      var irCS = getComputedStyle(ir, null);
+      check('initial-blocks-inheritance',
+            '--inherited: initial overrides parent value and uses fallback 44px (got ' + irCS.width + ')',
+            irCS.width === '44px');
+
+      var ci = document.getElementById('case-insensitive-initial');
+      var ciCS = getComputedStyle(ci, null);
+      check('initial-case-insensitive',
+            '--ci: INITIAL is treated as guaranteed-invalid (got ' + ciCS.width + ')',
+            ciCS.width === '66px');
+
+      var dc = document.getElementById('deep-chain');
+      var dcCS = getComputedStyle(dc, null);
+      check('deep-chain-40',
+            '40-deep non-cyclic var() chain resolves to 42px (got ' + dcCS.width + ')',
+            dcCS.width === '42px');
+    })();
+  </script>
+</body>
+</html>
