@@ -5814,16 +5814,38 @@ CondExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     return pn;
 }
 
-/* RetroZilla (card 048): nullish coalescing sits between ?: and || */
+/* RetroZilla (card 048): nullish coalescing sits between ?: and ||;
+   ECMA-262 forbids unparenthesized mixing of ?? with || or &&. */
 static JSParseNode *
 NullishExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 {
-    JSParseNode *pn;
+    JSParseNode *pn, *rhs;
+    JSTokenType tt;
 
     pn = OrExpr(cx, ts, tc);
-    if (pn && js_MatchToken(cx, ts, TOK_NULLISH))
-        pn = NewBinary(cx, TOK_NULLISH, JSOP_NOP, pn,
-                       NullishExpr(cx, ts, tc), tc);
+    if (!pn)
+        return NULL;
+    if (js_MatchToken(cx, ts, TOK_NULLISH)) {
+        if (pn->pn_type == TOK_OR || pn->pn_type == TOK_AND) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            return NULL;
+        }
+        do {
+            rhs = BitOrExpr(cx, ts, tc);
+            if (!rhs)
+                return NULL;
+            pn = NewBinary(cx, TOK_NULLISH, JSOP_NOP, pn, rhs, tc);
+            if (!pn)
+                return NULL;
+        } while (js_MatchToken(cx, ts, TOK_NULLISH));
+        tt = js_PeekToken(cx, ts);
+        if (tt == TOK_OR || tt == TOK_AND) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            return NULL;
+        }
+    }
     return pn;
 }
 

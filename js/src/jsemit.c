@@ -2263,6 +2263,7 @@ CheckSideEffects(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
               case TOK_LP:
 #endif
               case TOK_LB:
+              case TOK_OPTCHAIN:
                 /* All these delete addressing modes have effects too. */
                 *answer = JS_TRUE;
                 break;
@@ -3779,6 +3780,8 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 {
     JSBool ok, useful, wantval;
     JSBool computedKey; /* RetroZilla (card 160) */
+    JSBool isLogicalAssign;
+    uintN baseCount;
     JSStmtInfo *stmt, stmtInfo;
     ptrdiff_t top, off, tmp, beq, jmp;
     JSParseNode *pn2, *pn3;
@@ -5220,6 +5223,14 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         }
 
         op = pn->pn_op;
+        isLogicalAssign = (op == JSOP_LORVAL || op == JSOP_LANDVAL ||
+                           op == JSOP_NULLISH);
+        baseCount = 0;
+        if (isLogicalAssign) {
+            baseCount = (pn2->pn_type == TOK_NAME)
+                        ? ((pn2->pn_slot >= 0) ? 0 : 1)
+                        : ((pn2->pn_type == TOK_DOT) ? 1 : 2);
+        }
 #if JS_HAS_GETTER_SETTER
         if (op == JSOP_GETTER || op == JSOP_SETTER) {
             /* We'll emit these prefix bytecodes after emitting the r.h.s. */
@@ -5282,12 +5293,28 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             }
         }
 
+        if (isLogicalAssign) {
+            /* Short-circuit &&=, ||=, ??= before evaluating rhs or setter. */
+            if (op == JSOP_NULLISH) {
+                if (js_Emit1(cx, cg, JSOP_DUP) < 0 || js_Emit1(cx, cg, JSOP_DUP) < 0 ||
+                    js_Emit1(cx, cg, JSOP_VOID) < 0 || js_Emit1(cx, cg, JSOP_EQ) < 0)
+                    return JS_FALSE;
+                beq = EmitJump(cx, cg, JSOP_IFEQ, 0);
+            } else {
+                if (js_Emit1(cx, cg, JSOP_DUP) < 0)
+                    return JS_FALSE;
+                beq = EmitJump(cx, cg, (op == JSOP_LORVAL) ? JSOP_IFNE : JSOP_IFEQ, 0);
+            }
+            if (beq < 0 || js_Emit1(cx, cg, JSOP_POP) < 0)
+                return JS_FALSE;
+        }
+
         /* Now emit the right operand (it may affect the namespace). */
         if (!js_EmitTree(cx, cg, pn->pn_right))
             return JS_FALSE;
 
         /* If += etc., emit the binary operator with a decompiler note. */
-        if (op != JSOP_NOP) {
+        if (op != JSOP_NOP && !isLogicalAssign) {
             /*
              * Take care to avoid SRC_ASSIGNOP if the left-hand side is a
              * const declared in a function (i.e., with non-negative pn_slot
@@ -5379,6 +5406,19 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 #endif
           default:
             JS_ASSERT(0);
+        }
+        if (isLogicalAssign) {
+            if (baseCount > 0 && (jmp = EmitJump(cx, cg, JSOP_GOTO, 0)) < 0)
+                return JS_FALSE;
+            CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, beq);
+            if (baseCount > 0) {
+                cg->stackDepth += baseCount;
+                for (; baseCount > 0; baseCount--) {
+                    if (js_Emit1(cx, cg, JSOP_SWAP) < 0 || js_Emit1(cx, cg, JSOP_POP) < 0)
+                        return JS_FALSE;
+                }
+                CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, jmp);
+            }
         }
         break;
 
@@ -5734,6 +5774,35 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             if (!EmitElemOp(cx, pn2, JSOP_DELELEM, cg))
                 return JS_FALSE;
             break;
+          case TOK_OPTCHAIN:
+            if (pn2->pn_arity == PN_NAME || pn2->pn_arity == PN_BINARY) {
+                pn3 = (pn2->pn_arity == PN_NAME) ? pn2->pn_expr : pn2->pn_left;
+                if (!js_EmitTree(cx, cg, pn3) ||
+                    js_Emit1(cx, cg, JSOP_DUP) < 0 || js_Emit1(cx, cg, JSOP_DUP) < 0 ||
+                    js_Emit1(cx, cg, JSOP_VOID) < 0 || js_Emit1(cx, cg, JSOP_EQ) < 0)
+                    return JS_FALSE;
+                beq = EmitJump(cx, cg, JSOP_IFNE, 0);
+                if (beq < 0)
+                    return JS_FALSE;
+                if (pn2->pn_arity == PN_NAME) {
+                    ale = js_IndexAtom(cx, pn2->pn_atom, &cg->atomList);
+                    if (!ale)
+                        return JS_FALSE;
+                    EMIT_ATOM_INDEX_OP(JSOP_DELPROP, ALE_INDEX(ale));
+                } else if (!js_EmitTree(cx, cg, pn2->pn_right) ||
+                           js_Emit1(cx, cg, JSOP_DELELEM) < 0) {
+                    return JS_FALSE;
+                }
+                jmp = EmitJump(cx, cg, JSOP_GOTO, 0);
+                if (jmp < 0)
+                    return JS_FALSE;
+                CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, beq);
+                if (js_Emit1(cx, cg, JSOP_POP) < 0 || js_Emit1(cx, cg, JSOP_TRUE) < 0)
+                    return JS_FALSE;
+                CHECK_AND_SET_JUMP_OFFSET_AT(cx, cg, jmp);
+                break;
+            }
+            /* FALL THROUGH */
           default:
             /*
              * If useless, just emit JSOP_TRUE; otherwise convert delete foo()
