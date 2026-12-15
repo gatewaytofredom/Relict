@@ -185,6 +185,33 @@ class PatternRuleTests(unittest.TestCase):
         self.assertFalse(has(found, "relict-js-root-layout", 13))
         self.assertFalse(has(found, "relict-js-root-leak", 17))
 
+    def test_js_unrooted_recognizes_temp_root_array_and_auto_root(self):
+        rooted = rules('JSBool f(JSContext *cx, JSObject *src) {\n jsval roots[2];\n JSTempValueRooter tvr;\n'
+                       ' JSObject *a = JS_NewArrayObject(cx, 0, NULL);\n roots[0] = OBJECT_TO_JSVAL(a);\n'
+                       ' JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);\n JS_GetElement(cx, src, 0, &roots[1]);\n'
+                       ' JS_POP_TEMP_ROOT(cx, &tvr);\n return a != NULL;\n}\n', path="js/src/x.c")
+        self.assertFalse(has(rooted, "relict-js-unrooted"))
+        unpushed = rules('JSBool f(JSContext *cx, JSObject *src) {\n jsval roots[2];\n'
+                         ' JSObject *a = JS_NewArrayObject(cx, 0, NULL);\n roots[0] = OBJECT_TO_JSVAL(a);\n'
+                         ' JS_GetElement(cx, src, 0, &roots[1]);\n return a != NULL;\n}\n', path="js/src/x.c")
+        self.assertTrue(has(unpushed, "relict-js-unrooted", 5, "high"))
+        autoroot = rules('void f(JSContext *cx) {\n JSObject *a = JS_NewArrayObject(cx, 0, NULL);\n'
+                         ' nsAutoGCRoot root(&a, &rv);\n JS_NewObject(cx, NULL, NULL, NULL);\n'
+                         ' use(a);\n}\n', path="content/canvas/src/x.cpp")
+        self.assertFalse(has(autoroot, "relict-js-unrooted"))
+
+    def test_js_private_typecheck(self):
+        bad = rules('static JSBool gen_send(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval) {\n'
+                    ' JSGenerator *gen = (JSGenerator *)JS_GetPrivate(cx, obj);\n'
+                    ' if (!JS_InstanceOf(cx, obj, &js_GeneratorClass, argv)) return JS_FALSE;\n'
+                    ' return gen != NULL;\n}\n', path="js/src/jsiter.c")
+        self.assertTrue(has(bad, "relict-js-private-typecheck", 2, "high"))
+        good = rules('static JSBool gen_send(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval) {\n'
+                     ' if (!JS_InstanceOf(cx, obj, &js_GeneratorClass, argv)) return JS_FALSE;\n'
+                     ' JSGenerator *gen = (JSGenerator *)JS_GetPrivate(cx, obj);\n'
+                     ' return gen != NULL;\n}\n', path="js/src/jsiter.c")
+        self.assertFalse(has(good, "relict-js-private-typecheck"))
+
     def test_unchecked_io_only_in_tier1(self):
         src = 'void f(PRFileDesc *fd, char *b) {\n PR_Read(fd, b, 10);\n (void) PR_Read(fd, b, 10);\n}\n'
         self.assertTrue(has(rules(src, tier=1), "relict-unchecked-io", 2))

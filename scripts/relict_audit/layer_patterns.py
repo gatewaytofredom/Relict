@@ -14,6 +14,7 @@ Rules (ids are what relict-audit-allow must name):
   relict-use-after-release     pointer used after NS_RELEASE/NS_IF_RELEASE (nulled: crash)
   relict-dangling-get          raw pointer kept from .get() of a temporary string or smart pointer
   relict-js-unrooted           GC thing in an unrooted local across a same-kind GC allocation
+  relict-js-private-typecheck  JSNative calls JS_GetPrivate(cx, obj) before checking JSClass
   relict-suppression-blanket   NOLINT, cppcheck-suppress, or compiler warning pragmas added
 """
 
@@ -118,10 +119,12 @@ RUNS_SCRIPT = (GC_ANY - {"js_GC", "JS_GC", "JS_MaybeGC"} - DEFINES) | {
 GC_ANY = GC_ANY | RUNS_SCRIPT | DEFINES
 
 ROOT_MARKERS = (r"\*\s*vp\s*=", r"\*\s*rval\s*=", r"\bvp\s*\[[^\]]*\]\s*=", r"\bargv\s*\[[^\]]*\]\s*=",
-                r"\bsp\s*\[[^\]]*\]\s*=", r"\bregs\.sp\s*\[[^\]]*\]\s*=", r"\bSTORE_OPND\b", r"\bPUSH_OPND\b",
+                r"\bsp\s*\[[^\]]*\]\s*=", r"\bregs\.sp\s*\[[^\]]*\]\s*=", r"\*\s*(?:regs\.)?sp\s*\+\+\s*=",
+                r"\bSTORE_OPND\b", r"\bPUSH_OPND\b",
                 r"JS_PUSH_\w*TEMP_ROOT\w*\s*\(", r"\bjs_AddRoot\s*\(", r"\bJS_AddRoot\s*\(",
                 r"\bJS_AddNamedRoot\s*\(", r"\bjs_PushLocalRoot\s*\(", r"\btvr\.u\.\w+\s*=",
-                r"\bfp->rval\s*=", r"_SET_SLOT\s*\(", r"\bJS_SetReservedSlot\s*\(")
+                r"\bfp->rval\s*=", r"_SET_SLOT\s*\(", r"\bJS_SetReservedSlot\s*\(",
+                r"\bnsAutoGCRoot\b")
 
 
 def _f(src, rule, sev, off, msg) -> Finding:
@@ -673,6 +676,16 @@ def rule_js_unrooted(src: Source) -> list:
             if any(root_re.search(st) and re.search(r"\b%s\b" % re.escape(x), st)
                    for st in re.split(r"[;{}]", pre)):
                 break  # stored into a rooted location before the hazard
+            # Also recognize jsval arrays/slots registered via JS_PUSH_TEMP_ROOT before the hazard.
+            before_hz = src.masked[fn[0]:stmt_end + 1 + hz.start()]
+            pushed = set(re.findall(
+                r"\bJS_PUSH_(?:SINGLE_)?TEMP_ROOT(?:_OBJECT|_STRING|_DOUBLE)?\s*\([^,]+,(?:[^,]+,)?\s*&?\s*([A-Za-z_]\w*)",
+                before_hz))
+            if pushed:
+                slot_pat = r"\b(?:%s)\s*(?:\[[^\]]*\])?\s*=" % "|".join(re.escape(p) for p in pushed)
+                if any(re.search(slot_pat, st) and re.search(r"\b%s\b" % re.escape(x), st)
+                       for st in re.split(r"[;{}]", pre)):
+                    break  # stored into a temp-rooted slot/array before the hazard
             if reassign.search(pre) or _unconditional_return(pre):
                 break
             if re.search(r"\b%s\s*=" % re.escape(x), stmt):
@@ -691,6 +704,40 @@ def rule_js_unrooted(src: Source) -> list:
                               "and drop the newborn root; root it (JS_PUSH_TEMP_ROOT_*, *vp, argv) first"
                               % (kind_of[name], x, name, src.line_of(off), hz.group(1))))
             break
+    return out
+
+
+TYPECHECK_RE = re.compile(
+    r"\b(?:JS_InstanceOf|JS_GetInstancePrivate|JS_GET_CLASS|OBJ_GET_CLASS|STOBJ_GET_CLASS|"
+    r"JS_IsArrayObject|js_GetClass|CLASP)\s*\(")
+
+
+def rule_js_private_typecheck(src: Source) -> list:
+    """JSNative must validate obj's JSClass before calling JS_GetPrivate(cx, obj)."""
+    if "JS_GetPrivate" not in src.text:
+        return []
+    out = []
+    m = src.masked
+    for f0, f1, hdr in src._find_functions():
+        if not ("JSContext" in hdr and "JSObject" in hdr and re.search(r"\bjsval\s*\*", hdr)):
+            continue
+        if not re.search(r"\b(?:uintN|unsigned)\s+\w+", hdr):
+            continue
+        mo = re.search(r"\bJSObject\s*\*\s*([A-Za-z_]\w*)", hdr)
+        if not mo:
+            continue
+        obj_param = mo.group(1)
+        body = m[f0:f1]
+        gp = re.search(r"\bJS_GetPrivate\s*\(\s*[^,]+,\s*%s\s*\)" % re.escape(obj_param), body)
+        if not gp:
+            continue
+        before = body[:gp.start()]
+        if TYPECHECK_RE.search(before):
+            continue
+        out.append(_f(src, "relict-js-private-typecheck", "high", f0 + gp.start(),
+                      "JSNative calls JS_GetPrivate(cx, %s) before validating %s's JSClass; "
+                      "verify class with JS_InstanceOf/JS_GetInstancePrivate/JS_GET_CLASS first"
+                      % (obj_param, obj_param)))
     return out
 
 
@@ -714,7 +761,7 @@ def rule_suppressions(src: Source) -> list:
 
 ALL_RULES = (rule_unbounded, rule_scanf, rule_format, rule_alloc_size, rule_memops, rule_alloca,
              rule_unchecked_alloc, rule_lifetime, rule_dangling_get, rule_js_unrooted, rule_js_roots,
-             rule_suppressions)
+             rule_js_private_typecheck, rule_suppressions)
 
 
 def analyze_text(path: str, text: str, tier: int) -> list:
