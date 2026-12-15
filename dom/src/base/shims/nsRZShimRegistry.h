@@ -181,6 +181,13 @@ PRBool RZInstallEncodingShim(nsGlobalWindow* aWin, JSObject* aGlobal);
    gated by the retrozilla.dom.intl.enabled pref. */
 PRBool RZInstallIntlShim(nsGlobalWindow* aWin, JSObject* aGlobal);
 
+/* Defined in dom/src/base/shims/nsRZFileShim.cpp: the eager
+   HTMLInputElement.prototype.files getter/setter (RZInstallFileInputShim)
+   and lazy window.File / FileList builtins (RZInstallFileShim), gated by
+   the retrozilla.dom.file.enabled pref. */
+PRBool RZInstallFileInputShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+PRBool RZInstallFileShim(nsGlobalWindow* aWin, JSObject* aGlobal);
+
 /* RetroZilla (card 098): defined in content/base/src/nsRZDataset.cpp */
 nsresult RZDefineDatasetFactory(JSContext* aCx, JSObject* aGlobal);
 

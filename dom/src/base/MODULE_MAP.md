@@ -14,6 +14,7 @@ Strict VC6-safe C++98, 2-space indent. Every embedded JS string literal MUST be 
 - `shims/nsRZMessageChannelShim.cpp`: Lazy `window.postMessage` (targetOrigin check + async MessageEvent) and `MessageChannel` / `MessagePort`.
 - `shims/nsRZEncodingShim.cpp`: Lazy `TextEncoder` / `TextDecoder` UTF-8 codecs over `Uint8Array`, gated by the `retrozilla.dom.encoding.enabled` pref.
 - `shims/nsRZIntlShim.cpp`: Lazy `Intl.DateTimeFormat` / `Intl.NumberFormat` / `Intl.Collator`, gated by the `retrozilla.dom.intl.enabled` pref.
+- `shims/nsRZFileShim.cpp`: Eager `HTMLInputElement.prototype.files` getter/setter plus lazy `File` (extending `Blob`) / `FileList`, gated by the `retrozilla.dom.file.enabled` pref.
 - `shims/nsRZEventShim.cpp`: Eager `addEventListener` options wrapper (`{capture, once, passive}`) plus lazy `Event`/`CustomEvent`/`MouseEvent`/`KeyboardEvent`/`UIEvent`/`FocusEvent`/`InputEvent`/`MessageEvent`/`EventTarget` constructors.
 - `nsDOMURL.cpp`: `window.URL` and `URLSearchParams` (`nsDOMURL::InstallBuiltins`).
 - `nsDOMClassInfo.cpp` (~10.2K LOC): XPConnect DOM wrappers, `sClassInfoData[]`, `nsWindowSH::GlobalResolve`, `nsWindowSH::NewResolve`.

@@ -89,6 +89,9 @@ static const char* const kRZEncodingShimGlobals[] = {
 static const char* const kRZIntlShimGlobals[] = {
   "Intl", nsnull
 };
+static const char* const kRZFileShimGlobals[] = {
+  "File", "FileList", nsnull
+};
 
 static const RZShimResolveEntry gRZShimResolveTable[] = {
   { "rz-dom-console-shim", kRZConsoleShimGlobals,
@@ -119,6 +122,8 @@ static const RZShimResolveEntry gRZShimResolveTable[] = {
     NS_ARRAY_LENGTH(kRZEncodingShimGlobals) - 1, RZInstallEncodingShim },
   { "rz-dom-intl-shim", kRZIntlShimGlobals,
     NS_ARRAY_LENGTH(kRZIntlShimGlobals) - 1, RZInstallIntlShim },
+  { "rz-dom-file-shim", kRZFileShimGlobals,
+    NS_ARRAY_LENGTH(kRZFileShimGlobals) - 1, RZInstallFileShim },
   { nsnull, nsnull, 0, nsnull }
 };
 
@@ -335,5 +340,6 @@ RZInstallWindowShims(nsGlobalWindow *aWin)
   RZInstallDOMMiscShim(aWin, g);
   RZInstallDOMTreeShim(aWin, g);
   RZInstallRAFShim(aWin, g);
+  RZInstallFileInputShim(aWin, g);
   RZInstallDOMShims(aWin, g);
 }

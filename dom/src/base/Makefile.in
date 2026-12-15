@@ -106,6 +106,7 @@ SHIM_CPPSRCS = \
 	nsRZMessageChannelShim.cpp \
 	nsRZEncodingShim.cpp \
 	nsRZIntlShim.cpp \
+	nsRZFileShim.cpp \
 	$(NULL)
 
 CPPSRCS =			\

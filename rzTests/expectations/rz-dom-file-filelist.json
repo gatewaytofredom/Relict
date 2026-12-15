@@ -1,0 +1,17 @@
+{
+  "file": "rz-dom-file-filelist.htm",
+  "min_pass": 6,
+  "proof": {
+    "prefs": {
+      "retrozilla.dom.file.enabled": false
+    },
+    "expect_fail": [
+      "file-ctor",
+      "file-ctor-opts",
+      "filelist-ctor",
+      "input-files",
+      "file-read",
+      "file-slice"
+    ]
+  }
+}
