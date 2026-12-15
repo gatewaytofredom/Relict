@@ -4,6 +4,26 @@ All notable changes to RetroZilla are documented in this file.
 
 ## [Unreleased]
 
+## [2.4.0-alpha.4] - 2026-12-14
+
+| Platform | Archive | Requirements | Verified On |
+| :--- | :--- | :--- | :--- |
+| **Windows 95 - XP (32-bit)** | `retrozilla-2.4.0-alpha.4-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Pentium II XP SP3 |
+| **Linux (64-bit)** | `retrozilla-2.4.0-alpha.4-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |
+
+Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).
+
+### Changes
+- TBD
+
+<details>
+<summary>Technical Details</summary>
+
+- Win32 build passes `check_win95_imports.py` (Win95 OSR2 floor) and `check_no_sse.py` (zero SSE/SSE2).
+- Checksums: `SHA256SUMS.txt`.
+
+</details>
+
 ## [2.4.0-alpha.3] - 2026-12-09
 
 ### Release Notes
