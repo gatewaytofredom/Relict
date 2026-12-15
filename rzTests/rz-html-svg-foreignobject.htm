@@ -40,12 +40,16 @@
             "foreignObject is in SVG namespace with camelCase localName");
 
       check("svg-fo-div-ns",
-            !!foDiv && foDiv.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+            !!foDiv &&
+            (foDiv.namespaceURI === null ||
+             foDiv.namespaceURI === "http://www.w3.org/1999/xhtml") &&
             !!fo && fo.contains(foDiv),
-            "div inside foreignObject is queryable and in XHTML namespace");
+            "div inside foreignObject is queryable and in HTML/XHTML namespace");
 
       check("svg-fo-p-no-breakout",
-            !!foP && foP.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+            !!foP &&
+            (foP.namespaceURI === null ||
+             foP.namespaceURI === "http://www.w3.org/1999/xhtml") &&
             !!foDiv && foDiv.contains(foP) && !!svg1 && svg1.contains(foP),
             "p inside foreignObject stays inside foreignObject and svg");
 

@@ -166,16 +166,8 @@ static PRBool RZIsForeignRootTag(eHTMLTags aTag, nsCParserNode* aNode)
    text integration points (<mi>, <mo>, <mn>, <ms>, <mtext> in MathML). */
 static PRBool RZIsHTMLIntegrationPoint(eHTMLTags aTag, nsCParserNode* aNode)
 {
-  if (aTag == eHTMLTag_userdefined && aNode && aNode->mToken) {
-    nsAutoString lower(aNode->mToken->GetStringValue());
-    ToLowerCase(lower);
-    if (lower.EqualsLiteral("foreignobject") ||
-        lower.EqualsLiteral("desc") ||
-        lower.EqualsLiteral("mi") ||
-        lower.EqualsLiteral("mo") ||
-        lower.EqualsLiteral("mn") ||
-        lower.EqualsLiteral("ms") ||
-        lower.EqualsLiteral("mtext")) {
+  if (aTag == eHTMLTag_userdefined && aNode) {
+    if (aNode->GetGenericState()) {
       return PR_TRUE;
     }
   }
@@ -1340,10 +1332,14 @@ nsresult CNavDTD::HandleDefaultStartToken(CToken* aToken,eHTMLTags aChildTag,nsC
    
       eHTMLTags theParentTag=mBodyContext->TagAt(--theIndex);
       if (theParentTag == eHTMLTag_userdefined) {
-        continue;
-      } // patch from bug 311366
-
-      theParentContains=CanContain(theParentTag,aChildTag);  //precompute containment, and pass it to CanOmit()...
+        nsCParserNode* theParentNode = mBodyContext->mStack.NodeAt(theIndex);
+        if (!RZIsHTMLIntegrationPoint(theParentTag, theParentNode)) {
+          continue;
+        }
+        theParentContains = PR_TRUE;
+      } else {
+        theParentContains=CanContain(theParentTag,aChildTag);  //precompute containment, and pass it to CanOmit()...
+      }
 
       if(CanOmit(theParentTag,aChildTag,theParentContains)) {
         result=HandleOmittedTag(aToken,aChildTag,theParentTag,aNode);
@@ -1752,6 +1748,19 @@ nsresult CNavDTD::HandleStartToken(CToken* aToken) {
   nsCParserNode* theNode=mNodeAllocator.CreateNode(aToken, mTokenAllocator);
   
   eHTMLTags     theChildTag=(eHTMLTags)aToken->GetTypeID();
+  if (theChildTag == eHTMLTag_userdefined && aToken) {
+    nsAutoString lower(aToken->GetStringValue());
+    ToLowerCase(lower);
+    if (lower.EqualsLiteral("foreignobject") ||
+        lower.EqualsLiteral("desc") ||
+        lower.EqualsLiteral("mi") ||
+        lower.EqualsLiteral("mo") ||
+        lower.EqualsLiteral("mn") ||
+        lower.EqualsLiteral("ms") ||
+        lower.EqualsLiteral("mtext")) {
+      theNode->SetGenericState(PR_TRUE);
+    }
+  }
   PRInt16       attrCount=aToken->GetAttributeCount();
   eHTMLTags     theParent=mBodyContext->Last();
   nsresult      result=(0==attrCount) ? NS_OK : CollectAttributes(theNode,theChildTag,attrCount);
@@ -3960,7 +3969,8 @@ CNavDTD::OpenContainer(const nsCParserNode *aNode,
     START_TIMER();
     // For residual style tags rs_tag will be true and hence
     // the body context will hold an extra reference to the node.
-    mBodyContext->Push(NS_CONST_CAST(nsCParserNode*, aNode), aStyleStack, rs_tag); 
+    PRBool hold_node = rs_tag || (aTag == eHTMLTag_userdefined);
+    mBodyContext->Push(NS_CONST_CAST(nsCParserNode*, aNode), aStyleStack, hold_node); 
   }
 
   return result;
