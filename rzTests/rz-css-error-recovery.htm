@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Syntax 3 Error Recovery &amp; Escapes</title>
+<style>
+  /* 1. Unclosed paren inside declaration: consumes through ';' to '}' */
+  #rec-paren {
+    width: calc(100px + (20px;
+    color: rgb(255, 0, 0);
+  }
+  #after-paren {
+    color: rgb(11, 22, 33);
+  }
+
+  /* 2. Unclosed string ends at newline */
+  #rec-str {
+    content: "unclosed string
+    color: rgb(44, 55, 66);
+  }
+
+  /* 3. Stray closing delimiters before a valid rule */
+  }}} ))) ]]]
+  #after-stray {
+    color: rgb(77, 88, 99);
+  }
+
+  /* 4. Malformed @media recovery */
+  @media (min-width: 1px {
+    #bad-media { color: rgb(255, 0, 0); }
+  }
+  #after-bad-media {
+    color: rgb(21, 31, 41);
+  }
+
+  /* 5. CSS Unicode escapes: \000000 and \110000 -> U+FFFD */
+  #esc-test::before {
+    content: "\000041\000000\110000";
+  }
+</style>
+<style>
+  /* 6a. EOF auto-closes unclosed { block (with trailing semicolon) */
+  #eof-unclosed {
+    color: rgb(33, 44, 55);
+</style>
+<style>
+  /* 6b. EOF auto-closes unclosed { block (without trailing semicolon) */
+  #eof-unclosed-nosemi {
+    color: rgb(66, 77, 88)
+</style>
+<style>
+  /* 6c. EOF auto-closes unclosed @media block */
+  @media all {
+    #eof-in-media {
+      color: rgb(12, 34, 56);
+    }
+</style>
+</head>
+<body>
+<div id="rec-paren"></div>
+<div id="after-paren"></div>
+<div id="rec-str"></div>
+<div id="after-stray"></div>
+<div id="bad-media"></div>
+<div id="after-bad-media"></div>
+<div id="esc-test"></div>
+<div id="eof-unclosed"></div>
+<div id="eof-unclosed-nosemi"></div>
+<div id="eof-in-media"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function cs(id, prop) {
+    return getComputedStyle(document.getElementById(id), null)
+           .getPropertyValue(prop);
+  }
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var strayColor = cs("after-stray", "color");
+    var badMediaInner = cs("bad-media", "color");
+    var afterBadMedia = cs("after-bad-media", "color");
+    var strColor = cs("rec-str", "color");
+    assert("rec-stray-media-string",
+           strayColor === "rgb(77, 88, 99)" &&
+           badMediaInner === "rgb(0, 0, 0)" &&
+           afterBadMedia === "rgb(21, 31, 41)" &&
+           strColor === "rgb(44, 55, 66)",
+           "stray=" + strayColor +
+           " badMediaInner=" + badMediaInner +
+           " afterBadMedia=" + afterBadMedia +
+           " str=" + strColor);
+
+    var recParenColor = cs("rec-paren", "color");
+    var afterParenColor = cs("after-paren", "color");
+    var eofSemi = cs("eof-unclosed", "color");
+    var eofNoSemi = cs("eof-unclosed-nosemi", "color");
+    var eofMedia = cs("eof-in-media", "color");
+    var escContent = getComputedStyle(document.getElementById("esc-test"), "::before")
+                     .getPropertyValue("content");
+    assert("rec-paren-eof-esc",
+           recParenColor === "rgb(0, 0, 0)" &&
+           afterParenColor === "rgb(11, 22, 33)" &&
+           eofSemi === "rgb(33, 44, 55)" &&
+           eofNoSemi === "rgb(66, 77, 88)" &&
+           eofMedia === "rgb(12, 34, 56)" &&
+           escContent.indexOf("A\uFFFD\uFFFD") !== -1,
+           "recParen=" + recParenColor +
+           " afterParen=" + afterParenColor +
+           " eofSemi=" + eofSemi +
+           " eofNoSemi=" + eofNoSemi +
+           " eofMedia=" + eofMedia +
+           " esc=" + escContent);
+  } catch (e) {
+    assert("exception", false, "" + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

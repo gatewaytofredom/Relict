@@ -64,6 +64,11 @@ PRBool CSSParserImpl::SkipAtRule(nsresult& aErrorCode)
       if (symbol == '{') {
         SkipUntil(aErrorCode, '}');
         break;
+      } else if (symbol == '}') {
+        if (mGroupStack.Count() > 0) {
+          UngetToken();
+        }
+        break;
       } else if (symbol == '(') {
         SkipUntil(aErrorCode, ')');
       } else if (symbol == '[') {
@@ -246,6 +251,11 @@ PRBool CSSParserImpl::GatherMedia(nsresult& aErrorCode,
             break;
           }
           if (eCSSToken_Symbol == mToken.mType) {
+            if (mToken.mSymbol == '{' || mToken.mSymbol == '}' ||
+                mToken.mSymbol == ';') {
+              UngetToken();
+              return PR_FALSE;
+            }
             if (mToken.mSymbol == '(') depth++;
             else if (mToken.mSymbol == ')') {
               depth--;
@@ -472,15 +482,20 @@ PRBool CSSParserImpl::ParseGroupRule(nsresult& aErrorCode,
   nsCSSSection holdSection = mSection;
   mSection = eCSSSection_General;
 
+  PRBool atEOF = PR_FALSE;
   for (;;) {
     // Get next non-whitespace token
     if (! GetToken(aErrorCode, PR_TRUE)) {
       REPORT_UNEXPECTED_EOF(PEGroupRuleEOF);
+      atEOF = PR_TRUE;
       break;
     }
     if (mToken.IsSymbol('}')) { // done!
       UngetToken();
       break;
+    }
+    if (mToken.IsSymbol(')') || mToken.IsSymbol(']')) {
+      continue;
     }
     if (eCSSToken_AtKeyword == mToken.mType) {
       if (mToken.mIdent.LowerCaseEqualsLiteral("media") ||
@@ -500,7 +515,7 @@ PRBool CSSParserImpl::ParseGroupRule(nsresult& aErrorCode,
   }
   PopGroup();
 
-  if (!ExpectSymbol(aErrorCode, '}', PR_TRUE)) {
+  if (!atEOF && !ExpectSymbol(aErrorCode, '}', PR_TRUE)) {
     mSection = holdSection;
     return PR_FALSE;
   }

@@ -204,7 +204,10 @@ CSSParserImpl::CSSParserImpl()
     mNestingDepth(0),
     mLightDarkDepth(0),
     mColorFuncDepth(0),
-    mParsingHas(PR_FALSE)
+    mDeclParenDepth(0),
+    mDeclBracketDepth(0),
+    mParsingHas(PR_FALSE),
+    mSawTokenError(PR_FALSE)
 #ifdef DEBUG
     , mScannerInited(PR_FALSE)
 #endif
@@ -217,6 +220,9 @@ CSSParserImpl::~CSSParserImpl()
 {
   mData.AssertInitialState();
   mTempData.AssertInitialState();
+  mSawTokenError = PR_FALSE;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
   ClearLayers();
 }
 
@@ -462,6 +468,10 @@ CSSParserImpl::Parse(nsIUnicharInputStream* aInput,
     if (eCSSToken_HTMLComment == tk->mType) {
       continue; // legal here only
     }
+    if (eCSSToken_Symbol == tk->mType &&
+        ('}' == tk->mSymbol || ')' == tk->mSymbol || ']' == tk->mSymbol)) {
+      continue; // ignore stray closing delimiters at top level
+    }
     if (eCSSToken_AtKeyword == tk->mType) {
       ParseAtRule(errorCode, AppendRuleToSheet, this);
       continue;
@@ -663,6 +673,9 @@ CSSParserImpl::ParseProperty(const nsCSSProperty aPropID,
   
   mData.AssertInitialState();
   mTempData.AssertInitialState();
+  mSawTokenError = PR_FALSE;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
   aDeclaration->ExpandTo(&mData);
   nsresult result = NS_OK;
   if (ParseProperty(errorCode, aPropID)) {
@@ -830,6 +843,21 @@ PRBool CSSParserImpl::GetToken(nsresult& aErrorCode, PRBool aSkipWS)
       if (!mScanner.Next(aErrorCode, mToken)) {
         break;
       }
+      if (mRecordingDeclTokens) {
+        if (eCSSToken_Error == mToken.mType) {
+          mSawTokenError = PR_TRUE;
+        } else if (eCSSToken_Symbol == mToken.mType) {
+          if ('(' == mToken.mSymbol) {
+            ++mDeclParenDepth;
+          } else if (')' == mToken.mSymbol && mDeclParenDepth > 0) {
+            --mDeclParenDepth;
+          } else if ('[' == mToken.mSymbol) {
+            ++mDeclBracketDepth;
+          } else if (']' == mToken.mSymbol && mDeclBracketDepth > 0) {
+            --mDeclBracketDepth;
+          }
+        }
+      }
       if (mRecordingDeclTokens &&
           !(mToken.IsSymbol(';') || mToken.IsSymbol('}'))) {
         if (eCSSToken_Function == mToken.mType &&
@@ -933,6 +961,11 @@ void CSSParserImpl::SkipUntil(nsresult& aErrorCode, PRUnichar aStopSymbol)
       PRUnichar symbol = tk->mSymbol;
       if (symbol == aStopSymbol) {
         break;
+      } else if (aStopSymbol != '}' && '}' == symbol) {
+        // Stop at unmatched '}' so an unclosed '(' or '[' does not eat
+        // past the enclosing block.
+        UngetToken();
+        break;
       } else if ('{' == symbol) {
         SkipUntil(aErrorCode, '}');
       } else if ('[' == symbol) {
@@ -958,8 +991,24 @@ PRBool CSSParserImpl::GetNonCloseParenToken(nsresult& aErrorCode, PRBool aSkipWS
 PRBool
 CSSParserImpl::SkipDeclaration(nsresult& aErrorCode, PRBool aCheckForBraces)
 {
+  if (mSawTokenError) {
+    // An unclosed string terminates at newline (eCSSToken_Error) so the
+    // following line can still be parsed as the next declaration.
+    mSawTokenError = PR_FALSE;
+    mDeclParenDepth = 0;
+    mDeclBracketDepth = 0;
+    if (mHavePushBack && eCSSToken_Error == mToken.mType) {
+      mHavePushBack = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  PRInt32 parenDepth = mDeclParenDepth;
+  PRInt32 bracketDepth = mDeclBracketDepth;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
   nsCSSToken* tk = &mToken;
   for (;;) {
+    PRBool wasPushBack = mHavePushBack;
     if (!GetToken(aErrorCode, PR_TRUE)) {
       if (aCheckForBraces) {
         REPORT_UNEXPECTED_EOF(PESkipDeclBraceEOF);
@@ -968,21 +1017,25 @@ CSSParserImpl::SkipDeclaration(nsresult& aErrorCode, PRBool aCheckForBraces)
     }
     if (eCSSToken_Symbol == tk->mType) {
       PRUnichar symbol = tk->mSymbol;
-      if (';' == symbol) {
+      if (aCheckForBraces && '}' == symbol) {
+        UngetToken();
         break;
       }
-      if (aCheckForBraces) {
-        if ('}' == symbol) {
-          UngetToken();
-          break;
-        }
+      if (';' == symbol && parenDepth == 0 && bracketDepth == 0) {
+        break;
       }
       if ('{' == symbol) {
         SkipUntil(aErrorCode, '}');
-      } else if ('(' == symbol) {
-        SkipUntil(aErrorCode, ')');
-      } else if ('[' == symbol) {
-        SkipUntil(aErrorCode, ']');
+      } else if (!wasPushBack) {
+        if ('(' == symbol) {
+          ++parenDepth;
+        } else if (')' == symbol && parenDepth > 0) {
+          --parenDepth;
+        } else if ('[' == symbol) {
+          ++bracketDepth;
+        } else if (']' == symbol && bracketDepth > 0) {
+          --bracketDepth;
+        }
       }
     }
   }
@@ -1001,6 +1054,12 @@ void CSSParserImpl::SkipRuleSet(nsresult& aErrorCode)
       PRUnichar symbol = tk->mSymbol;
       if ('{' == symbol) {
         SkipUntil(aErrorCode, '}');
+        break;
+      }
+      if ('}' == symbol) {
+        if (mGroupStack.Count() > 0) {
+          UngetToken();
+        }
         break;
       }
       if ('(' == symbol) {
@@ -2837,6 +2896,9 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
                                 PRBool* aChanged)
 {
   mTempData.AssertInitialState();
+  mSawTokenError = PR_FALSE;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
 
   // Get property name
   nsCSSToken* tk = &mToken;
@@ -2980,12 +3042,7 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
   // See if the declaration is followed by a "!important" declaration
   PRBool isImportant = PR_FALSE;
   if (!GetToken(aErrorCode, PR_TRUE)) {
-    if (aCheckForBraces) {
-      // Premature eof is not ok when proper termination is mandated
-      REPORT_UNEXPECTED_EOF(PEEndOfDeclEOF);
-      ClearTempData(propID);
-      return PR_FALSE;
-    }
+    // CSS Syntax 3: EOF auto-closes open blocks and commits valid decls.
     TransferTempData(aDeclaration, propID, isImportant,
                      aMustCallValueAppended, aChanged);
     return PR_TRUE;
@@ -3026,12 +3083,7 @@ CSSParserImpl::ParseDeclaration(nsresult& aErrorCode,
   // When aCheckForBraces is false, proper termination is either
   // semicolon or EOF.
   if (!GetToken(aErrorCode, PR_TRUE)) {
-    if (aCheckForBraces) {
-      // Premature eof is not ok
-      REPORT_UNEXPECTED_EOF(PEDeclEndEOF);
-      ClearTempData(propID);
-      return PR_FALSE;
-    }
+    // CSS Syntax 3: EOF auto-closes open blocks and commits valid decls.
     TransferTempData(aDeclaration, propID, isImportant,
                      aMustCallValueAppended, aChanged);
     return PR_TRUE;
@@ -3079,6 +3131,9 @@ CSSParserImpl::ClearTempData(nsCSSProperty aPropID)
     mTempData.ClearProperty(aPropID);
   }
   mTempData.AssertInitialState();
+  mSawTokenError = PR_FALSE;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
 }
 
 void
@@ -3097,6 +3152,9 @@ CSSParserImpl::TransferTempData(nsCSSDeclaration* aDeclaration,
                        aMustCallValueAppended, aChanged);
   }
   mTempData.AssertInitialState();
+  mSawTokenError = PR_FALSE;
+  mDeclParenDepth = 0;
+  mDeclBracketDepth = 0;
 }
 
 // Perhaps the transferring code should be in nsCSSExpandedDataBlock, in
