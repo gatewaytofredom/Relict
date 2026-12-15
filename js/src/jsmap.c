@@ -1045,8 +1045,9 @@ weakmap_set_native(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     key = argc > 0 ? argv[0] : JSVAL_VOID;
     val = argc > 1 ? argv[1] : JSVAL_VOID;
-    if (!JSVAL_IS_OBJECT(key)) {
-        JS_ReportError(cx, "WeakMap key must be an object");
+    if (JSVAL_IS_PRIMITIVE(key)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "WeakMap key", "object");
         return JS_FALSE;
     }
     slot = weak_find(ws, key);      /* card 194: O(1) average */
@@ -1139,8 +1140,9 @@ weakset_add_native(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!ws)
         return JS_FALSE;
     key = argc > 0 ? argv[0] : JSVAL_VOID;
-    if (!JSVAL_IS_OBJECT(key)) {
-        JS_ReportError(cx, "WeakSet value must be an object");
+    if (JSVAL_IS_PRIMITIVE(key)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "WeakSet value", "object");
         return JS_FALSE;
     }
     if (weak_find(ws, key) >= 0) {  /* card 194: O(1) average */

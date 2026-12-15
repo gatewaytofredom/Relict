@@ -2318,6 +2318,7 @@ static JSBool obj_keys(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, js
 static JSBool obj_values(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_fromEntries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
+static JSBool obj_groupBy(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_hasOwn(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_is(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 static JSBool obj_defineProperty(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
@@ -2342,6 +2343,7 @@ static JSFunctionSpec object_static_methods[] = {
     {"values",                   obj_values,                   1,0,0},
     {"entries",                  obj_entries,                  1,0,0},
     {"fromEntries",              obj_fromEntries,              1,0,0},
+    {"groupBy",                  obj_groupBy,                  2,0,0},
     /* RetroZilla (card 164): Object.hasOwn / Object.is */
     {"hasOwn",                   obj_hasOwn,                   2,0,0},
     {"is",                       obj_is,                       2,0,0},
@@ -2591,6 +2593,182 @@ obj_fromEntries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                 return JS_FALSE;
         }
     }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = OBJECT_TO_JSVAL(result);
+    return JS_TRUE;
+}
+
+static JSBool
+rz_groupby_step(JSContext *cx, JSObject *result, jsval callback,
+                jsval itemVal, jsuint idx)
+{
+    jsval callargs[2], keyVal, arrVal;
+    jsval roots[4];
+    jsid kid;
+    JSObject *obj2, *arr;
+    JSProperty *prop;
+    jsuint arrLen;
+    JSTempValueRooter tvr;
+
+    roots[0] = itemVal;
+    roots[1] = INT_TO_JSVAL(idx);
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 4, roots, &tvr);
+
+    callargs[0] = itemVal;
+    callargs[1] = roots[1];
+    if (!JS_CallFunctionValue(cx, NULL, callback, 2, callargs, &keyVal)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    roots[2] = keyVal;
+    if (!JS_ValueToId(cx, keyVal, &kid)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    if (!js_LookupProperty(cx, result, kid, &obj2, &prop)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    if (prop) {
+        OBJ_DROP_PROPERTY(cx, obj2, prop);
+        if (!js_GetProperty(cx, result, kid, &arrVal) ||
+            JSVAL_IS_PRIMITIVE(arrVal)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        arr = JSVAL_TO_OBJECT(arrVal);
+        roots[3] = arrVal;
+    } else {
+        arr = js_NewArrayObject(cx, 0, NULL);
+        if (!arr) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        roots[3] = OBJECT_TO_JSVAL(arr);
+        if (!js_DefineProperty(cx, result, kid, roots[3], NULL, NULL,
+                               JSPROP_ENUMERATE, NULL)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+    }
+    if (!js_GetLengthProperty(cx, arr, &arrLen) ||
+        !JS_SetElement(cx, arr, (jsint)arrLen, &roots[0])) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return JS_TRUE;
+}
+
+static JSBool
+obj_groupBy(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSObject *src, *result, *iterObj, *stepObj;
+    jsval callback, iterMethod, iterVal, stepVal, doneVal, itemVal;
+    jsval roots[5];
+    jsuint length, i;
+    JSBool done;
+    JSTempValueRooter tvr;
+
+    if (argc < 1 || !js_ValueToObject(cx, argv[0], &src))
+        return JS_FALSE;
+    if (argc < 2 || JSVAL_IS_PRIMITIVE(argv[1]) ||
+        !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[1]))) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_FUNCTION, "callbackfn");
+        return JS_FALSE;
+    }
+    callback = argv[1];
+
+    result = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!result || !JS_SetPrototype(cx, result, NULL))
+        return JS_FALSE;
+
+    roots[0] = OBJECT_TO_JSVAL(result);
+    roots[1] = OBJECT_TO_JSVAL(src);
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    roots[4] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 5, roots, &tvr);
+
+    if (!JS_GetProperty(cx, src, "@@iterator", &iterMethod)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    if (!JSVAL_IS_VOID(iterMethod) && !JSVAL_IS_NULL(iterMethod)) {
+        if (JSVAL_IS_PRIMITIVE(iterMethod) ||
+            !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(iterMethod))) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_NOT_FUNCTION, "@@iterator");
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        if (!JS_CallFunctionValue(cx, src, iterMethod, 0, NULL, &iterVal)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        if (JSVAL_IS_PRIMITIVE(iterVal)) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_BAD_ITERATOR_RETURN,
+                                 "items", "@@iterator");
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        iterObj = JSVAL_TO_OBJECT(iterVal);
+        roots[2] = iterVal;
+        i = 0;
+        for (;;) {
+            if (!JS_CallFunctionName(cx, iterObj, "next", 0, NULL, &stepVal)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            if (JSVAL_IS_PRIMITIVE(stepVal)) {
+                JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                     JSMSG_BAD_ITERATOR_RETURN,
+                                     "iterator", "next");
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            roots[3] = stepVal;
+            stepObj = JSVAL_TO_OBJECT(stepVal);
+            if (!JS_GetProperty(cx, stepObj, "done", &doneVal) ||
+                !JS_ValueToBoolean(cx, doneVal, &done)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            if (done)
+                break;
+            if (!JS_GetProperty(cx, stepObj, "value", &itemVal)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            roots[4] = itemVal;
+            if (!rz_groupby_step(cx, result, callback, itemVal, i)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            i++;
+        }
+    } else {
+        if (!js_GetLengthProperty(cx, src, &length)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        for (i = 0; i < length; i++) {
+            if (!JS_GetElement(cx, src, (jsint)i, &itemVal)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            roots[4] = itemVal;
+            if (!rz_groupby_step(cx, result, callback, itemVal, i)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+        }
+    }
+
     JS_POP_TEMP_ROOT(cx, &tvr);
     *rval = OBJECT_TO_JSVAL(result);
     return JS_TRUE;

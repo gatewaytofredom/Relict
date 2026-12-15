@@ -1047,6 +1047,60 @@ promise_any(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     return RunCombinator(cx, obj, argc > 0 ? argv[0] : JSVAL_VOID, 3, rval);
 }
 
+static JSBool
+promise_withResolvers(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                      jsval *rval)
+{
+    JSObject *promObj, *outObj;
+    jsval resFn, rejFn;
+    jsval roots[4];
+    JSTempValueRooter tvr;
+
+    if (!obj || !JS_ObjectIsFunction(cx, obj)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_CONSTRUCTOR, "this");
+        return JS_FALSE;
+    }
+
+    promObj = CreatePromiseObject(cx, NULL);
+    if (!promObj)
+        return JS_FALSE;
+
+    roots[0] = OBJECT_TO_JSVAL(promObj);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 4, roots, &tvr);
+
+    if (!CreateResolveRejectPair(cx, promObj, &resFn, &rejFn)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    roots[1] = resFn;
+    roots[2] = rejFn;
+
+    outObj = JS_NewObject(cx, NULL, NULL, NULL);
+    if (!outObj) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    roots[3] = OBJECT_TO_JSVAL(outObj);
+
+    if (!JS_DefineProperty(cx, outObj, "promise", roots[0],
+                           NULL, NULL, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, outObj, "resolve", resFn,
+                           NULL, NULL, JSPROP_ENUMERATE) ||
+        !JS_DefineProperty(cx, outObj, "reject", rejFn,
+                           NULL, NULL, JSPROP_ENUMERATE)) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = OBJECT_TO_JSVAL(outObj);
+    return JS_TRUE;
+}
+
 static JSFunctionSpec promise_methods[] = {
     {"then",    promise_then,    2, 0, 0},
     {"catch",   promise_catch,   1, 0, 0},
@@ -1059,8 +1113,9 @@ static JSFunctionSpec promise_static_methods[] = {
     {"reject",     promise_reject_static,  1, 0, 0},
     {"all",        promise_all,            1, 0, 0},
     {"race",       promise_race,           1, 0, 0},
-    {"allSettled", promise_allSettled,     1, 0, 0},
-    {"any",        promise_any,            1, 0, 0},
+    {"allSettled",    promise_allSettled,     1, 0, 0},
+    {"any",           promise_any,            1, 0, 0},
+    {"withResolvers", promise_withResolvers,  0, 0, 0},
     {0, 0, 0, 0, 0}
 };
 

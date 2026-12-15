@@ -1982,36 +1982,49 @@ array_includes(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 
 static JSBool
 array_find_helper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
-                  jsval *rval, JSBool wantIndex)
+                  jsval *rval, JSBool wantIndex, JSBool reverse)
 {
     jsval callback, thisArg, val, callargs[3], result;
-    jsuint length;
+    JSObject *thisObj;
+    jsuint length, k;
     jsint i;
     JSBool ok, truthy;
     JSTempValueRooter tvr;
 
-    if (argc < 1 || !JSVAL_IS_OBJECT(argv[0]) ||
+    if (argc < 1 || JSVAL_IS_PRIMITIVE(argv[0]) ||
         !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[0]))) {
-        JS_ReportError(cx, "Array.prototype.find requires a callback function");
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_NOT_FUNCTION, "predicate");
         return JS_FALSE;
     }
     callback = argv[0];
     thisArg = argc > 1 ? argv[1] : JSVAL_VOID;
+    thisObj = !JSVAL_IS_PRIMITIVE(thisArg) ? JSVAL_TO_OBJECT(thisArg) : NULL;
     if (!js_GetLengthProperty(cx, obj, &length))
         return JS_FALSE;
-    *rval = JSVAL_VOID;
-    JS_PUSH_TEMP_ROOT(cx, 2, callargs, &tvr);
-    for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, obj, i, &val))
+    *rval = wantIndex ? INT_TO_JSVAL(-1) : JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 3, callargs, &tvr);
+    callargs[0] = JSVAL_VOID;
+    callargs[1] = JSVAL_VOID;
+    callargs[2] = OBJECT_TO_JSVAL(obj);
+    for (k = 0; k < length; k++) {
+        i = reverse ? (jsint)(length - 1 - k) : (jsint)k;
+        if (!JS_GetElement(cx, obj, i, &val)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
+        }
         callargs[0] = val;
         callargs[1] = INT_TO_JSVAL(i);
         callargs[2] = OBJECT_TO_JSVAL(obj);
-        ok = JS_CallFunctionValue(cx, obj, callback, 3, callargs, &result);
-        if (!ok)
+        ok = JS_CallFunctionValue(cx, thisObj, callback, 3, callargs, &result);
+        if (!ok) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
-        if (!JS_ValueToBoolean(cx, result, &truthy))
+        }
+        if (!JS_ValueToBoolean(cx, result, &truthy)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
+        }
         if (truthy) {
             *rval = wantIndex ? INT_TO_JSVAL(i) : val;
             JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2019,22 +2032,169 @@ array_find_helper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         }
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
-    if (wantIndex)
-        *rval = INT_TO_JSVAL(-1);
     return JS_TRUE;
 }
 
 static JSBool
 array_find(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
-    return array_find_helper(cx, obj, argc, argv, rval, JS_FALSE);
+    return array_find_helper(cx, obj, argc, argv, rval, JS_FALSE, JS_FALSE);
 }
 
 static JSBool
 array_findIndex(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
                 jsval *rval)
 {
-    return array_find_helper(cx, obj, argc, argv, rval, JS_TRUE);
+    return array_find_helper(cx, obj, argc, argv, rval, JS_TRUE, JS_FALSE);
+}
+
+static JSBool
+array_findLast(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+               jsval *rval)
+{
+    return array_find_helper(cx, obj, argc, argv, rval, JS_FALSE, JS_TRUE);
+}
+
+static JSBool
+array_findLastIndex(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                    jsval *rval)
+{
+    return array_find_helper(cx, obj, argc, argv, rval, JS_TRUE, JS_TRUE);
+}
+
+static JSBool
+array_toReversed(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                 jsval *rval)
+{
+    jsuint length, i;
+    JSObject *arr;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+    arr = js_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(arr);
+    roots[1] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    for (i = 0; i < length; i++) {
+        if (!JS_GetElement(cx, obj, (jsint)(length - 1 - i), &roots[1]) ||
+            !JS_SetElement(cx, arr, (jsint)i, &roots[1])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = roots[0];
+    return JS_TRUE;
+}
+
+static JSBool
+array_toSorted(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+               jsval *rval)
+{
+    uintN sortArgc;
+    jsuint length, i;
+    JSObject *arr;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    if (argc > 0 && !JSVAL_IS_VOID(argv[0])) {
+        if (JSVAL_IS_PRIMITIVE(argv[0]) ||
+            !JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[0]))) {
+            JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                                 JSMSG_BAD_SORT_ARG);
+            return JS_FALSE;
+        }
+        sortArgc = 1;
+    } else {
+        sortArgc = 0;
+    }
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+    arr = js_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(arr);
+    roots[1] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    for (i = 0; i < length; i++) {
+        if (!JS_GetElement(cx, obj, (jsint)i, &roots[1]) ||
+            !JS_SetElement(cx, arr, (jsint)i, &roots[1])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+    }
+    ok = array_sort(cx, arr, sortArgc, argv, rval);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
+}
+
+static JSBool
+array_with(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    jsuint length, i, actualIdx;
+    jsdouble d;
+    jsint idx;
+    jsval newVal;
+    JSObject *arr;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+
+    if (!js_GetLengthProperty(cx, obj, &length))
+        return JS_FALSE;
+    d = 0;
+    if (argc > 0 && !JSVAL_IS_VOID(argv[0])) {
+        if (!js_ValueToNumber(cx, argv[0], &d))
+            return JS_FALSE;
+    }
+    if (JSDOUBLE_IS_NaN(d)) {
+        idx = 0;
+    } else if (JSDOUBLE_IS_INFINITE(d) || d >= (jsdouble)length ||
+               d <= -(jsdouble)length - 1.0) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_BAD_ARRAY_LENGTH);
+        return JS_FALSE;
+    } else {
+        idx = js_DoubleToInteger(d);
+        if (idx < 0)
+            idx += (jsint)length;
+    }
+    if (idx < 0 || (jsuint)idx >= length) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_BAD_ARRAY_LENGTH);
+        return JS_FALSE;
+    }
+    actualIdx = (jsuint)idx;
+    newVal = (argc > 1) ? argv[1] : JSVAL_VOID;
+
+    arr = js_NewArrayObject(cx, 0, NULL);
+    if (!arr)
+        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(arr);
+    roots[1] = newVal;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    for (i = 0; i < length; i++) {
+        if (i == actualIdx) {
+            roots[1] = newVal;
+        } else {
+            if (!JS_GetElement(cx, obj, (jsint)i, &roots[1])) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+        }
+        if (!JS_SetElement(cx, arr, (jsint)i, &roots[1])) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    *rval = roots[0];
+    return JS_TRUE;
 }
 
 static JSBool
@@ -2526,6 +2686,11 @@ static JSFunctionSpec array_methods[] = {
     {"includes",            array_includes,         1,JSFUN_GENERIC_NATIVE,0},
     {"find",                array_find,             1,JSFUN_GENERIC_NATIVE,0},
     {"findIndex",           array_findIndex,        1,JSFUN_GENERIC_NATIVE,0},
+    {"findLast",            array_findLast,         1,JSFUN_GENERIC_NATIVE,0},
+    {"findLastIndex",       array_findLastIndex,    1,JSFUN_GENERIC_NATIVE,0},
+    {"toReversed",          array_toReversed,       0,JSFUN_GENERIC_NATIVE,0},
+    {"toSorted",            array_toSorted,         1,JSFUN_GENERIC_NATIVE,0},
+    {"with",                array_with,             2,JSFUN_GENERIC_NATIVE,0},
     {"flat",                array_flat,             0,JSFUN_GENERIC_NATIVE,0},
     /* RetroZilla (card 164): more ES2019+ array methods */
     {"flatMap",             array_flatMap,          1,JSFUN_GENERIC_NATIVE,0},
