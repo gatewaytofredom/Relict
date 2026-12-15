@@ -44,6 +44,7 @@
 #include "nsHTMLReflowState.h"
 #include "nsHTMLReflowMetrics.h"
 #include "nsStyleContext.h"
+#include "nsCSSAnonBoxes.h"
 #include "nsStyleConsts.h"
 #include "nsCSSValue.h"
 #include "nsSpaceManager.h"
@@ -385,7 +386,12 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
                          nscoord aBpTop, nscoord& aMaxLineMain,
                          nscoord& aTotalLineCross)
 {
-  const nsStylePosition* pos = aContainer->GetStylePosition();
+  nsStyleContext* sc = aContainer->GetStyleContext();
+  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
+      sc->GetParent()) {
+    sc = sc->GetParent();
+  }
+  const nsStylePosition* pos = sc->GetStylePosition();
   PRBool isRTL = (aContainer->GetStyleVisibility()->mDirection == NS_STYLE_DIRECTION_RTL);
   PRBool mainReverse = (aIsRow && isRTL) ? !aIsReverse : aIsReverse;
   PRInt32 nLines = aLines.Count();

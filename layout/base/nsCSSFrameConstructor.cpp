@@ -6752,10 +6752,12 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
       PropagateScrollToViewport() == aContent;
   }
 
-  // If the frame is a block-level frame and is scrollable, then wrap it
-  // in a scroll frame.
+  // If the frame is a block-level frame (or inline-flex/inline-grid) and is
+  // scrollable, then wrap it in a scroll frame.
   // XXX Ignore tables for the time being
-  if (aDisplay->IsBlockLevel() &&
+  if ((aDisplay->IsBlockLevel() ||
+       NS_STYLE_DISPLAY_INLINE_FLEX == aDisplay->mDisplay ||
+       NS_STYLE_DISPLAY_INLINE_GRID == aDisplay->mDisplay) &&
       aDisplay->mDisplay != NS_STYLE_DISPLAY_TABLE &&
       aDisplay->IsScrollableOverflow() &&
       !propagatedScrollToViewport) {
@@ -6773,8 +6775,19 @@ nsCSSFrameConstructor::ConstructFrameByDisplayType(nsFrameConstructorState& aSta
     
     // Initialize it
     nsIFrame* scrolledFrame = nsnull;
-    NS_NewAreaFrame(mPresShell, &scrolledFrame, NS_BLOCK_SPACE_MGR |
-                    NS_BLOCK_SHRINK_WRAP | NS_BLOCK_MARGIN_ROOT);
+    if (NS_STYLE_DISPLAY_FLEX == aDisplay->mDisplay ||
+        NS_STYLE_DISPLAY_INLINE_FLEX == aDisplay->mDisplay) {
+      rv = NS_NewFlexContainerFrame(mPresShell, &scrolledFrame);
+    } else if (NS_STYLE_DISPLAY_GRID == aDisplay->mDisplay ||
+               NS_STYLE_DISPLAY_INLINE_GRID == aDisplay->mDisplay) {
+      rv = NS_NewGridContainerFrame(mPresShell, &scrolledFrame);
+    } else {
+      rv = NS_NewAreaFrame(mPresShell, &scrolledFrame, NS_BLOCK_SPACE_MGR |
+                           NS_BLOCK_SHRINK_WRAP | NS_BLOCK_MARGIN_ROOT);
+    }
+    if (NS_FAILED(rv) || !scrolledFrame) {
+      return NS_FAILED(rv) ? rv : NS_ERROR_OUT_OF_MEMORY;
+    }
     nsFrameItems blockItem;
     rv = ConstructBlock(aState,
                         scrolledContentStyle->GetStyleDisplay(), aContent,

@@ -46,6 +46,7 @@
 #include "nsLayoutAtoms.h"
 #include "nsIContent.h"
 #include "nsStyleContext.h"
+#include "nsCSSAnonBoxes.h"
 #include "nsStyleConsts.h"
 #include "nsCSSValue.h"
 #include "nsCSSKeywords.h"
@@ -1531,7 +1532,12 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     return NS_ERROR_OUT_OF_MEMORY;
   }
 
-  const nsStylePosition* pos = GetStylePosition();
+  nsStyleContext* sc = GetStyleContext();
+  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
+      sc->GetParent()) {
+    sc = sc->GetParent();
+  }
+  const nsStylePosition* pos = sc->GetStylePosition();
   const nsRZFlexGridData* posFG = pos->FlexGrid();
 
   nscoord availW = aReflowState.mComputedWidth;
@@ -1546,7 +1552,6 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
   PRBool heightDefinite = (availH != NS_UNCONSTRAINEDSIZE);
 
   /* RetroZilla (card 032): row-gap / column-gap / grid-gap / gap */
-  nsStyleContext* sc = GetStyleContext();
   nscoord colGap = RZResolveGap(aPresContext, sc, posFG->mColumnGap, availW, widthDefinite);
   nscoord rowGap = RZResolveGap(aPresContext, sc, posFG->mRowGap, availH, heightDefinite);
   if (0 == colGap && 0 == rowGap) {

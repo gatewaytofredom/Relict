@@ -44,6 +44,7 @@
 #include "nsHTMLReflowMetrics.h"
 #include "nsIContent.h"
 #include "nsStyleContext.h"
+#include "nsCSSAnonBoxes.h"
 #include "nsStyleConsts.h"
 #include "nsCSSValue.h"
 #include "nsIAtom.h"
@@ -119,7 +120,12 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
     return NS_ERROR_OUT_OF_MEMORY;
   }
 
-  const nsStylePosition* pos = GetStylePosition();
+  nsStyleContext* sc = GetStyleContext();
+  if (sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
+      sc->GetParent()) {
+    sc = sc->GetParent();
+  }
+  const nsStylePosition* pos = sc->GetStylePosition();
   const nsRZFlexGridData* posFG = pos->FlexGrid();
   PRUint8 dir = posFG->mFlexDirection;
   PRBool isRow = (dir == NS_STYLE_FLEX_DIRECTION_ROW ||

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Scrolled Flex and Grid Containers (overflow: hidden / auto)</title>
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 16px; }
+</style>
+</head>
+<body>
+<!-- Case 1: Block-level display: flex with overflow: hidden -->
+<div id="flex-row" style="display:flex;overflow:hidden;width:240px;position:relative">
+  <div id="fr-a" style="width:60px;height:20px;background:#fcc"></div>
+  <div id="fr-b" style="width:60px;height:20px;background:#ccf"></div>
+</div>
+
+<!-- Case 2: Search-bar pattern (display: flex; overflow: hidden with negative margin input + buttons) -->
+<div id="sb-outer" style="display:flex;width:400px;position:relative">
+  <div style="flex:1 1 auto">logo</div>
+  <div id="sb" style="display:flex;overflow:hidden;border:1px solid #333;margin-left:auto;position:relative">
+    <input id="sb-inp" style="width:38px;height:24px;margin-right:-38px;box-sizing:border-box;border:0;padding:0">
+    <div id="sb-btns" style="display:flex">
+      <button id="sb-btn" style="width:38px;height:24px;box-sizing:border-box;border:0;padding:0">S</button>
+    </div>
+  </div>
+</div>
+
+<!-- Case 3: Block-level display: grid with overflow: hidden -->
+<div id="grid-oh" style="display:grid;grid-template-columns:80px 80px;overflow:hidden;width:200px;position:relative">
+  <div id="go-a" style="height:20px;background:#fcc"></div>
+  <div id="go-b" style="height:20px;background:#ccf"></div>
+</div>
+
+<!-- Case 4: Scrolled flex with non-default flex-direction and gap -->
+<div id="flex-col" style="display:flex;flex-direction:column;gap:10px;overflow:hidden;width:120px;position:relative">
+  <div id="fc-a" style="width:60px;height:20px;background:#fcc"></div>
+  <div id="fc-b" style="width:60px;height:20px;background:#ccf"></div>
+</div>
+
+<!-- Case 5: Inline-flex with overflow: hidden -->
+<div id="iflex-oh" style="display:inline-flex;overflow:hidden;position:relative">
+  <div id="if-a" style="width:50px;height:20px;background:#fcc"></div>
+  <div id="if-b" style="width:50px;height:20px;background:#ccf"></div>
+</div>
+
+<!-- Case 6: Inline-grid with overflow: hidden -->
+<div id="igrid-oh" style="display:inline-grid;grid-template-columns:60px 60px;overflow:hidden;position:relative">
+  <div id="ig-a" style="height:20px;background:#fcc"></div>
+  <div id="ig-b" style="height:20px;background:#ccf"></div>
+</div>
+
+<!-- Case 7: Flex with overflow: auto -->
+<div id="flex-auto" style="display:flex;overflow:auto;width:200px;position:relative">
+  <div id="fa-a" style="width:50px;height:20px;background:#fcc"></div>
+  <div id="fa-b" style="width:50px;height:20px;background:#ccf"></div>
+</div>
+
+<pre id="out"></pre>
+<script>
+(function() {
+  var out = [];
+  function assertId(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  try {
+    var frA = document.getElementById("fr-a");
+    var frB = document.getElementById("fr-b");
+    assertId("flex-overflow-hidden-row",
+             frB.offsetLeft === frA.offsetLeft + 60 &&
+             frB.offsetTop === frA.offsetTop,
+             "flex overflow:hidden lays out block items side-by-side (a=" +
+             frA.offsetLeft + "," + frA.offsetTop + " b=" +
+             frB.offsetLeft + "," + frB.offsetTop + ")");
+
+    var sb = document.getElementById("sb");
+    var sbInp = document.getElementById("sb-inp");
+    var sbBtns = document.getElementById("sb-btns");
+    var sbBtn = document.getElementById("sb-btn");
+    var sameRow = Math.abs(sbBtn.offsetTop - sbInp.offsetTop) <= 4;
+    var overlapped = sbBtns.offsetLeft === sbInp.offsetLeft;
+    var visible = sbBtn.offsetWidth >= 36 && sb.clientWidth >= sbBtn.offsetWidth;
+    assertId("flex-overflow-hidden-negmargin",
+             sameRow && overlapped && visible,
+             "search-bar flex overflow:hidden keeps button visible and overlapped (sb.clientW=" +
+             sb.clientWidth + " btn.w=" + sbBtn.offsetWidth + " btns.left=" + sbBtns.offsetLeft +
+             " inp.left=" + sbInp.offsetLeft + " sameRow=" + sameRow + ")");
+
+    var goA = document.getElementById("go-a");
+    var goB = document.getElementById("go-b");
+    assertId("grid-overflow-hidden",
+             goA.offsetWidth === 80 && goB.offsetWidth === 80 &&
+             goB.offsetLeft === goA.offsetLeft + 80 &&
+             goB.offsetTop === goA.offsetTop,
+             "grid overflow:hidden lays out 2 columns side-by-side (a.w=" + goA.offsetWidth +
+             " b.w=" + goB.offsetWidth + " b.left=" + goB.offsetLeft +
+             " a.left=" + goA.offsetLeft + " b.top=" + goB.offsetTop + " a.top=" + goA.offsetTop + ")");
+
+    var fcA = document.getElementById("fc-a");
+    var fcB = document.getElementById("fc-b");
+    assertId("flex-overflow-hidden-col-gap",
+             fcB.offsetLeft === fcA.offsetLeft &&
+             fcB.offsetTop === fcA.offsetTop + 30,
+             "flex-direction:column + gap:10px preserved under overflow:hidden (b.top=" +
+             fcB.offsetTop + " a.top=" + fcA.offsetTop + ")");
+
+    var ifA = document.getElementById("if-a");
+    var ifB = document.getElementById("if-b");
+    assertId("inline-flex-overflow-hidden",
+             ifB.offsetLeft === ifA.offsetLeft + 50 &&
+             ifB.offsetTop === ifA.offsetTop,
+             "inline-flex overflow:hidden lays out items side-by-side (a=" +
+             ifA.offsetLeft + "," + ifA.offsetTop + " b=" +
+             ifB.offsetLeft + "," + ifB.offsetTop + ")");
+
+    var igA = document.getElementById("ig-a");
+    var igB = document.getElementById("ig-b");
+    assertId("inline-grid-overflow-hidden",
+             igA.offsetWidth === 60 && igB.offsetWidth === 60 &&
+             igB.offsetLeft === igA.offsetLeft + 60 &&
+             igB.offsetTop === igA.offsetTop,
+             "inline-grid overflow:hidden lays out 2 columns side-by-side (a.w=" + igA.offsetWidth +
+             " b.w=" + igB.offsetWidth + " b.left=" + igB.offsetLeft + ")");
+
+    var faA = document.getElementById("fa-a");
+    var faB = document.getElementById("fa-b");
+    assertId("flex-overflow-auto",
+             faB.offsetLeft === faA.offsetLeft + 50 &&
+             faB.offsetTop === faA.offsetTop,
+             "flex overflow:auto lays out items side-by-side (a=" +
+             faA.offsetLeft + "," + faA.offsetTop + " b=" +
+             faB.offsetLeft + "," + faB.offsetTop + ")");
+  } catch (e) {
+    out.push("FAIL: exception " + e);
+  }
+
+  var text = out.join("\n");
+  document.getElementById("out").textContent = text;
+  if (typeof dump === "function") {
+    dump(text + "\n");
+  }
+})();
+</script>
+</body>
+</html>

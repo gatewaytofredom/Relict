@@ -48,6 +48,8 @@
 #include "nsITextContent.h"
 #include "nsLayoutAtoms.h"
 #include "nsStyleStruct.h"
+#include "nsStyleContext.h"
+#include "nsCSSAnonBoxes.h"
 #include "nsStyleConsts.h"
 #include "nsCSSValue.h"
 #include "nsSpaceManager.h"
@@ -395,6 +397,17 @@ RZFixedMarginLR(nsIFrame* aFrame)
   return sum;
 }
 
+static const nsStylePosition*
+RZFlexGridStylePosition(nsIFrame* aFrame)
+{
+  nsStyleContext* sc = aFrame->GetStyleContext();
+  if (sc && sc->GetPseudoType() == nsCSSAnonBoxes::scrolledContent &&
+      sc->GetParent()) {
+    sc = sc->GetParent();
+  }
+  return sc ? sc->GetStylePosition() : aFrame->GetStylePosition();
+}
+
 static RZIntrinsicSizes
 RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
                              nsIFrame*                aFrame,
@@ -407,7 +420,7 @@ RZComputeFlexIntrinsicISizes(nsPresContext*           aPresContext,
   RZ_ExtractAspectRatio(aFrame, out.aspectRatioNum, out.aspectRatioDen);
   out.generation = aPresContext->GetIntrinsicCacheGeneration();
 
-  const nsStylePosition* pos = aFrame->GetStylePosition();
+  const nsStylePosition* pos = RZFlexGridStylePosition(aFrame);
   const nsRZFlexGridData* posFG = pos->FlexGrid();
   PRUint8 dir = posFG->mFlexDirection;
   PRBool isRow = (dir == NS_STYLE_FLEX_DIRECTION_ROW ||
@@ -582,7 +595,7 @@ RZComputeGridIntrinsicISizes(nsPresContext*           aPresContext,
                              const nsHTMLReflowState& aParentReflowState,
                              PRBool                   aForceRefresh)
 {
-  const nsStylePosition* pos = aFrame->GetStylePosition();
+  const nsStylePosition* pos = RZFlexGridStylePosition(aFrame);
   const nsRZFlexGridData* posFG = pos->FlexGrid();
 
   if (posFG->mGridTemplateAreas.GetUnit() != eCSSUnit_Null) {
@@ -913,11 +926,14 @@ RZ_GetIntrinsicISizes(nsPresContext*           aPresContext,
   RZAutoProbeGuard probeGuard(aFrame);
 
   const nsStyleDisplay* disp = aFrame->GetStyleDisplay();
-  if (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
-      disp->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX) {
+  PRBool isScroll = (aFrame->GetType() == nsLayoutAtoms::scrollFrame);
+  if (!isScroll &&
+      (disp->mDisplay == NS_STYLE_DISPLAY_FLEX ||
+       disp->mDisplay == NS_STYLE_DISPLAY_INLINE_FLEX)) {
     out = RZComputeFlexIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
-  } else if (disp->mDisplay == NS_STYLE_DISPLAY_GRID ||
-             disp->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID) {
+  } else if (!isScroll &&
+             (disp->mDisplay == NS_STYLE_DISPLAY_GRID ||
+              disp->mDisplay == NS_STYLE_DISPLAY_INLINE_GRID)) {
     out = RZComputeGridIntrinsicISizes(aPresContext, aFrame, aParentReflowState, aForceRefresh);
   } else if (aFrame->GetType() == nsLayoutAtoms::imageFrame) {
     nsCOMPtr<nsIImageFrame> imgFrame(do_QueryInterface(aFrame));
