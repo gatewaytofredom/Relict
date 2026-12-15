@@ -1,0 +1,8 @@
+{
+  "file": "rz-css-var-iacvt-cycles.htm",
+  "min_pass": 7,
+  "assert_ids": [
+    "var-iacvt-reset",
+    "cycle-two-fallback"
+  ]
+}

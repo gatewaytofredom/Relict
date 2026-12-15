@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>CSS var() IACVT Reset and Cycle Fallback Propagation</title>
+  <style type="text/css">
+    body { margin: 8px; font: 14px/1.3 sans-serif; background: #fff; color: #000; }
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+
+    #iacvt-parent {
+      color: rgb(9, 8, 7);
+    }
+    #iacvt-type {
+      --not-a-color: 20px;
+      color: rgb(255, 0, 0);
+      color: var(--not-a-color);
+    }
+    #iacvt-reset-prop {
+      --not-a-color: 20px;
+      background-color: rgb(255, 0, 0);
+      background-color: var(--not-a-color);
+    }
+    #iacvt-self-cycle {
+      --a: var(--a);
+      color: rgb(5, 5, 5);
+      color: var(--a);
+    }
+    #iacvt-undef {
+      color: rgb(255, 0, 0);
+      color: var(--undefined-var);
+    }
+
+    #two-cycle {
+      --x: var(--y, rgb(1, 0, 0));
+      --y: var(--x, rgb(0, 1, 0));
+      color: var(--x, rgb(44, 55, 66));
+    }
+    #three-cycle {
+      --c1: var(--c2, rgb(1, 1, 1));
+      --c2: var(--c3, rgb(2, 2, 2));
+      --c3: var(--c1, rgb(3, 3, 3));
+      background-color: var(--c1, rgb(77, 88, 99));
+    }
+    #lasso-cycle {
+      --l1: var(--l2, rgb(12, 34, 56));
+      --l2: var(--l2, rgb(99, 99, 99));
+      color: var(--l1, rgb(0, 0, 0));
+    }
+  </style>
+</head>
+<body>
+  <div id="iacvt-parent">
+    <div id="iacvt-type">iacvt-type</div>
+    <div id="iacvt-reset-prop">iacvt-reset-prop</div>
+    <div id="iacvt-self-cycle">iacvt-self-cycle</div>
+    <div id="iacvt-undef">iacvt-undef</div>
+  </div>
+  <div id="two-cycle">two-cycle</div>
+  <div id="three-cycle">three-cycle</div>
+  <div id="lasso-cycle">lasso-cycle</div>
+  <div id="results"></div>
+  <script type="text/javascript">
+    (function () {
+      function check(id, desc, cond) {
+        var div = document.getElementById('results');
+        var line = document.createElement('div');
+        line.className = cond ? 'result-pass' : 'result-fail';
+        var prefix = (cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ';
+        line.appendChild(document.createTextNode(prefix + desc));
+        div.appendChild(line);
+      }
+
+      var it = getComputedStyle(document.getElementById('iacvt-type'), null).color;
+      check('var-iacvt-reset',
+            'IACVT invalid type resets inherited color to parent (got ' + it + ')',
+            it === 'rgb(9, 8, 7)');
+
+      var ir = getComputedStyle(document.getElementById('iacvt-reset-prop'), null).backgroundColor;
+      check('var-iacvt-reset-initial',
+            'IACVT invalid type resets non-inherited background-color to initial (got ' + ir + ')',
+            ir === 'transparent' || ir === 'rgba(0, 0, 0, 0)');
+
+      var isc = getComputedStyle(document.getElementById('iacvt-self-cycle'), null).color;
+      check('var-iacvt-self-cycle',
+            'IACVT self-cycle resets inherited color to parent (got ' + isc + ')',
+            isc === 'rgb(9, 8, 7)');
+
+      var iu = getComputedStyle(document.getElementById('iacvt-undef'), null).color;
+      check('var-iacvt-undef',
+            'IACVT undefined var resets inherited color to parent (got ' + iu + ')',
+            iu === 'rgb(9, 8, 7)');
+
+      var tc = getComputedStyle(document.getElementById('two-cycle'), null).color;
+      check('cycle-two-fallback',
+            '2-var cycle ignores inner fallbacks and uses outer fallback (got ' + tc + ')',
+            tc === 'rgb(44, 55, 66)');
+
+      var c3 = getComputedStyle(document.getElementById('three-cycle'), null).backgroundColor;
+      check('cycle-three-fallback',
+            '3-var cycle ignores inner fallbacks and uses outer fallback (got ' + c3 + ')',
+            c3 === 'rgb(77, 88, 99)');
+
+      var lc = getComputedStyle(document.getElementById('lasso-cycle'), null).color;
+      check('cycle-lasso-fallback',
+            'non-cyclic var referencing cyclic var uses its own fallback (got ' + lc + ')',
+            lc === 'rgb(12, 34, 56)');
+    })();
+  </script>
+</body>
+</html>

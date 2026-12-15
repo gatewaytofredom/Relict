@@ -1185,8 +1185,12 @@ ResolveVarStringInternal(nsStyleContext* aContext,
                          nsAString& aOutResolved,
                          PRInt32 aDepth,
                          const nsVoidArray* aVisited,
-                         nsVarResolveState* aState)
+                         nsVarResolveState* aState,
+                         PRInt32* aCycleDepth)
 {
+  if (aCycleDepth) {
+    *aCycleDepth = -1;
+  }
   if (!aContext || !aState || aState->mBudgetExceeded || aDepth > MAX_VAR_DEPTH) {
     return PR_FALSE;
   }
@@ -1275,6 +1279,7 @@ ResolveVarStringInternal(nsStyleContext* aContext,
     }
 
     PRBool isCycle = PR_FALSE;
+    PRInt32 cycleIdx = -1;
     if (aVisited) {
       PRInt32 vCount = aVisited->Count();
       PRInt32 vi;
@@ -1282,11 +1287,14 @@ ResolveVarStringInternal(nsStyleContext* aContext,
         const nsString* seen = NS_STATIC_CAST(const nsString*, aVisited->ElementAt(vi));
         if (seen && seen->Equals(varName)) {
           isCycle = PR_TRUE;
+          cycleIdx = vi;
           break;
         }
       }
     }
 
+    PRInt32 myVarIdx = aVisited ? (aVisited->Count() - 1) : -1;
+    PRInt32 subCycleDepth = -1;
     nsAutoString resolvedVar;
     PRBool ok = PR_FALSE;
     if (!isCycle) {
@@ -1305,7 +1313,8 @@ ResolveVarStringInternal(nsStyleContext* aContext,
           }
           nextVisited.AppendElement(&varName);
           ok = ResolveVarStringInternal(aContext, rawVarVal, resolvedVar,
-                                        aDepth + 1, &nextVisited, aState);
+                                        aDepth + 1, &nextVisited, aState,
+                                        &subCycleDepth);
           if (ok) {
             aState->Insert(varName, resolvedVar);
           }
@@ -1314,12 +1323,31 @@ ResolveVarStringInternal(nsStyleContext* aContext,
     }
 
     if (!ok) {
-      if (aState->mBudgetExceeded || isCycle) {
+      if (aState->mBudgetExceeded) {
+        return PR_FALSE;
+      }
+      if (isCycle) {
+        if (aCycleDepth) {
+          *aCycleDepth = cycleIdx;
+        }
+        return PR_FALSE;
+      }
+      if (subCycleDepth >= 0 && subCycleDepth <= myVarIdx) {
+        // The cycle includes the custom property currently being expanded,
+        // so this var() cannot recover via its own fallback.
+        if (aCycleDepth) {
+          *aCycleDepth = subCycleDepth;
+        }
         return PR_FALSE;
       }
       if (hasFallback) {
+        PRInt32 fbCycleDepth = -1;
         ok = ResolveVarStringInternal(aContext, fallback, resolvedVar,
-                                      aDepth + 1, aVisited, aState);
+                                      aDepth + 1, aVisited, aState,
+                                      &fbCycleDepth);
+        if (!ok && fbCycleDepth >= 0 && aCycleDepth) {
+          *aCycleDepth = fbCycleDepth;
+        }
       }
     }
 
@@ -1348,6 +1376,6 @@ nsStyleContext::ResolveVarString(nsStyleContext* aContext,
 {
   nsVarResolveState state;
   return ResolveVarStringInternal(aContext, aRawValue, aOutResolved,
-                                  aDepth, aVisited, &state);
+                                  aDepth, aVisited, &state, nsnull);
 }
 

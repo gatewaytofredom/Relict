@@ -1760,6 +1760,95 @@ nsCSSDeclaration::RemovePendingVar(nsCSSProperty aPropID)
   }
 }
 
+static void
+ClearSinglePropIfFromBlock(nsRuleData* aRuleData,
+                           const nsCSSCompressedDataBlock* aBlock,
+                           nsCSSProperty aProp)
+{
+  if (!aBlock || aProp < 0 || aProp >= eCSSProperty_COUNT_no_shorthands)
+    return;
+  if (nsCSSProps::kSIDTable[aProp] != aRuleData->mSID)
+    return;
+  const void* mine = aBlock->StorageFor(aProp);
+  if (!mine)
+    return;
+  void* rawTarget = nsCSSExpandedDataBlock::RuleDataPropertyAt(aRuleData, aProp);
+  if (!rawTarget)
+    return;
+
+  switch (nsCSSProps::kTypeTable[aProp]) {
+    case eCSSType_Value: {
+      nsCSSValue* target = NS_STATIC_CAST(nsCSSValue*, rawTarget);
+      const nsCSSValue* mineVal = NS_STATIC_CAST(const nsCSSValue*, mine);
+      if (*target == *mineVal) {
+        target->Reset();
+      }
+      break;
+    }
+    case eCSSType_Rect: {
+      nsCSSRect* target = NS_STATIC_CAST(nsCSSRect*, rawTarget);
+      const nsCSSRect* mineRect = NS_STATIC_CAST(const nsCSSRect*, mine);
+      if (mineRect->mTop.GetUnit() != eCSSUnit_Null &&
+          target->mTop == mineRect->mTop) {
+        target->mTop.Reset();
+      }
+      if (mineRect->mRight.GetUnit() != eCSSUnit_Null &&
+          target->mRight == mineRect->mRight) {
+        target->mRight.Reset();
+      }
+      if (mineRect->mBottom.GetUnit() != eCSSUnit_Null &&
+          target->mBottom == mineRect->mBottom) {
+        target->mBottom.Reset();
+      }
+      if (mineRect->mLeft.GetUnit() != eCSSUnit_Null &&
+          target->mLeft == mineRect->mLeft) {
+        target->mLeft.Reset();
+      }
+      break;
+    }
+    case eCSSType_ValuePair: {
+      nsCSSValuePair* target = NS_STATIC_CAST(nsCSSValuePair*, rawTarget);
+      const nsCSSValuePair* minePair = NS_STATIC_CAST(const nsCSSValuePair*, mine);
+      if (minePair->mXValue.GetUnit() != eCSSUnit_Null &&
+          target->mXValue == minePair->mXValue) {
+        target->mXValue.Reset();
+      }
+      if (minePair->mYValue.GetUnit() != eCSSUnit_Null &&
+          target->mYValue == minePair->mYValue) {
+        target->mYValue.Reset();
+      }
+      break;
+    }
+    case eCSSType_ValueList:
+    case eCSSType_CounterData:
+    case eCSSType_Quotes:
+    case eCSSType_Shadow: {
+      void** target = NS_STATIC_CAST(void**, rawTarget);
+      void* const* minePtr = NS_STATIC_CAST(void* const*, mine);
+      if (*target == *minePtr) {
+        *target = nsnull;
+      }
+      break;
+    }
+  }
+}
+
+static void
+ClearRuleDataIfFromBlock(nsRuleData* aRuleData,
+                         const nsCSSCompressedDataBlock* aBlock,
+                         nsCSSProperty aPropID)
+{
+  if (!aBlock || aPropID == eCSSProperty_UNKNOWN)
+    return;
+  if (nsCSSProps::IsShorthand(aPropID)) {
+    CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aPropID) {
+      ClearSinglePropIfFromBlock(aRuleData, aBlock, *p);
+    }
+  } else {
+    ClearSinglePropIfFromBlock(aRuleData, aBlock, aPropID);
+  }
+}
+
 void
 nsCSSDeclaration::MapPendingVarsInto(nsRuleData* aRuleData,
                                      nsStyleContext* aContext,
@@ -1785,28 +1874,50 @@ nsCSSDeclaration::MapPendingVarsInto(nsRuleData* aRuleData,
     return;
 
   aRuleData->mCanStoreInRuleTree = PR_FALSE;
+  const nsCSSCompressedDataBlock* srcBlock =
+    aImportant ? mImportantData : mData;
 
   for (nsCSSPendingVarEntry* pv = mCustomData->mPendingVars;
        pv; pv = pv->mNext) {
     if (pv->mImportant != aImportant)
       continue;
-    nsAutoString resolved;
-    if (!nsStyleContext::ResolveVarString(aContext, pv->mRawValue, resolved))
-      continue;
-    nsAutoString declText(pv->mPropName);
-    declText.AppendLiteral(": ");
-    declText.Append(resolved);
-
     nsCSSDeclaration tempDecl;
     if (!tempDecl.InitializeEmpty())
       continue;
-    PRBool changed = PR_FALSE;
-    nsresult rv = cssParser->ParseAndAppendDeclaration(
-                    declText, nsnull, nsnull, &tempDecl,
-                    PR_TRUE, &changed, PR_FALSE);
-    if (NS_SUCCEEDED(rv)) {
-      tempDecl.MapRuleInfoInto(aRuleData);
+    PRBool mapped = PR_FALSE;
+    nsAutoString resolved;
+    if (nsStyleContext::ResolveVarString(aContext, pv->mRawValue, resolved)) {
+      nsAutoString declText(pv->mPropName);
+      declText.AppendLiteral(": ");
+      declText.Append(resolved);
+      PRBool changed = PR_FALSE;
+      nsresult rv = cssParser->ParseAndAppendDeclaration(
+                      declText, nsnull, nsnull, &tempDecl,
+                      PR_TRUE, &changed, PR_FALSE);
+      if (NS_SUCCEEDED(rv) && changed) {
+        mapped = PR_TRUE;
+      }
     }
+    if (!mapped) {
+      // Invalid at computed-value time: reset property to unset
+      // (inherit for inherited properties, initial for reset properties).
+      nsCSSDeclaration unsetDecl;
+      if (!unsetDecl.InitializeEmpty())
+        continue;
+      nsAutoString unsetText(pv->mPropName);
+      unsetText.AppendLiteral(": unset");
+      PRBool changed = PR_FALSE;
+      nsresult rv = cssParser->ParseAndAppendDeclaration(
+                      unsetText, nsnull, nsnull, &unsetDecl,
+                      PR_TRUE, &changed, PR_FALSE);
+      if (NS_SUCCEEDED(rv) && changed) {
+        ClearRuleDataIfFromBlock(aRuleData, srcBlock, pv->mPropID);
+        unsetDecl.MapRuleInfoInto(aRuleData);
+      }
+      continue;
+    }
+    ClearRuleDataIfFromBlock(aRuleData, srcBlock, pv->mPropID);
+    tempDecl.MapRuleInfoInto(aRuleData);
   }
 
   if (cssLoader) {
