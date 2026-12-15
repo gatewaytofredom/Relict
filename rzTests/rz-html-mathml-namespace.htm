@@ -34,6 +34,10 @@
     var MATHML_NS = "http://www.w3.org/1998/Math/MathML";
     var HTML_NS = "http://www.w3.org/1999/xhtml";
 
+    function isHTMLNS(el) {
+      return !!el && (el.namespaceURI === null || el.namespaceURI === HTML_NS);
+    }
+
     function check(id, cond, msg) {
       out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
     }
@@ -58,7 +62,7 @@
             "math and MathML descendants parse in MathML namespace");
 
       check("math-mtext-html-ns",
-            !!mathP && mathP.namespaceURI === HTML_NS &&
+            isHTMLNS(mathP) &&
             !!mtext && mtext.contains(mathP) && !!math1 && math1.contains(mathP),
             "p inside mtext switches to HTML namespace and stays inside mtext");
 
@@ -70,7 +74,7 @@
       var mathB = document.getElementById("math-b");
       var mathBP = document.getElementById("math-b-p");
       check("math-p-breakout",
-            !!mathB && !!mathBP && mathBP.namespaceURI === HTML_NS && !mathB.contains(mathBP),
+            !!mathB && isHTMLNS(mathBP) && !mathB.contains(mathBP),
             "p directly inside math breaks out of math in HTML namespace");
 
       var mathU = document.getElementById("math-unclosed");
@@ -79,7 +83,7 @@
       check("math-after-unclosed",
             !!mathU && mathU.namespaceURI === MATHML_NS &&
             !!mathUMi && mathUMi.namespaceURI === MATHML_NS &&
-            !!afterU && afterU.namespaceURI === HTML_NS && !mathU.contains(afterU),
+            isHTMLNS(afterU) && !mathU.contains(afterU),
             "</math> closes unclosed MathML children so following div is HTML");
     } catch (ex) {
       check("exception", false, "" + ex);

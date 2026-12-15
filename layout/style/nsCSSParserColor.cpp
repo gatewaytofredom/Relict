@@ -428,6 +428,10 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
       break;
 
     case eCSSToken_Ident:
+      if (tk->mIdent.LowerCaseEqualsLiteral("transparent")) {
+        aValue.SetColorValue(NS_RGBA(0, 0, 0, 0));
+        return PR_TRUE;
+      }
       if (NS_ColorNameToRGB(tk->mIdent, &rgba)) {
         aValue.SetStringValue(tk->mIdent, eCSSUnit_String);
         return PR_TRUE;

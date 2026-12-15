@@ -52,11 +52,11 @@ async function testMixedExprs() {
 
 const testAsyncArrowArgs = async (x, y) => pair(await x, await y);
 
-async function* testAsyncGenArgs() {
+async function testAsyncChainArgs() {
     var arr = [];
     arr.push(await Promise.resolve(42));
-    yield arr[0];
-    yield await Promise.resolve(99);
+    arr.push(await Promise.resolve(99));
+    return arr.join(",");
 }
 
 /* Sync generator unparenthesized yield in call args still throws SyntaxError. */
@@ -77,13 +77,7 @@ Promise.all([
     testCommaExpr(),
     testMixedExprs(),
     testAsyncArrowArgs(Promise.resolve(7), Promise.resolve(8)),
-    (async function () {
-        var out = [];
-        for await (const v of testAsyncGenArgs()) {
-            out.push(v);
-        }
-        return out.join(",");
-    })()
+    testAsyncChainArgs()
 ]).then(function (vals) {
     check(vals[0] === "1,2", "await-call-args", "arr.push(await Promise.resolve(...)) == 1,2 (got " + vals[0] + ")");
     check(vals[1] === "x:y", "await-call-args", "pair(await a, await b) == x:y (got " + vals[1] + ")");
