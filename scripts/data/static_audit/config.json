@@ -107,6 +107,17 @@
         "-Wextra",
         "-O2"
       ]
+    },
+    "tests/test_webp_vp8l_fuzz.c": {
+      "platform": "linux",
+      "args": [
+        "gcc",
+        "-DRELICT_STANDALONE_MAIN",
+        "-Imodules/libpr0n/decoders/webp",
+        "-Wall",
+        "-Wextra",
+        "-O1"
+      ]
     }
   },
   "included_sources": {
