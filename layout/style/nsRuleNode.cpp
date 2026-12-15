@@ -1658,6 +1658,9 @@ nsRuleNode::AdjustLogicalBoxProp(nsStyleContext* aContext,
     // used with a style context with a different value.
     aInherited = PR_TRUE;
     PRUint8 dir = aContext->GetStyleVisibility()->mDirection;
+    if (dir == NS_STYLE_DIRECTION_RTL && !RZIsBlendBorderImageRTLEnabled()) {
+      dir = NS_STYLE_DIRECTION_LTR;
+    }
 
     nsStyleCoord parentCoord;
     nsStyleCoord coord;
@@ -2703,6 +2706,7 @@ nsRuleNode::ComputeDisplayData(nsStyleStruct* aStartStruct,
     display->mTransformOrigin = displayData.mTransformOrigin;
   }
   RZComputeFilter(displayData, display, parentDisplay, aContext, inherited);
+  RZComputeMixBlendMode(displayData, display, parentDisplay, aContext, inherited);
   RZComputeAnimData(displayData, display, parentDisplay, aContext, inherited);
   /* RetroZilla (card 170): compose the individual transform properties
      translate -> rotate -> scale ahead of 'transform' (spec order) into
@@ -4093,6 +4097,8 @@ nsRuleNode::ComputeBorderData(nsStyleStruct* aStartStruct,
   }
 
   RZComputeBoxShadow(marginData, border, parentBorder, aContext, inherited);
+  RZApplyLogicalBorders(marginData, border, parentBorder, aContext, inherited);
+  RZComputeBorderImage(marginData, border, parentBorder, aContext, inherited);
 
   if (inherited)
     // We inherited, and therefore can't be cached in the rule node.  We have to be put right on the
@@ -4458,6 +4464,7 @@ nsRuleNode::ComputePositionData(nsStyleStruct* aStartStruct,
       pos->mOffset.Set(side, coord);
     }
   }
+  RZApplyLogicalOffsets(posData, pos, parentPos, aContext, inherited);
 
   if (posData.mWidth.GetUnit() == eCSSUnit_Proportional)
     pos->mWidth.SetIntValue((PRInt32)(posData.mWidth.GetFloatValue()), eStyleUnit_Proportional);

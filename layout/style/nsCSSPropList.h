@@ -524,20 +524,20 @@ CSS_PROP_POSITION(order, order, Order, Position, mOrder, eCSSType_Value, nsnull)
    nsIDOMCSS2Properties accessors; they are still parsed, cascaded, and
    reachable via getPropertyValue()/setProperty(). */
 #ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
-CSS_PROP_MARGIN(margin-inline-start, margin_inline_start, MarginInlineStart, Margin, mMargin.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_MARGIN(margin-inline-end, margin_inline_end, MarginInlineEnd, Margin, mMargin.mRight, eCSSType_Value, nsnull)
+CSS_PROP_SHORTHAND(margin-inline-start, margin_inline_start, MarginInlineStart)
+CSS_PROP_SHORTHAND(margin-inline-end, margin_inline_end, MarginInlineEnd)
 CSS_PROP_MARGIN(margin-block-start, margin_block_start, MarginBlockStart, Margin, mMargin.mTop, eCSSType_Value, nsnull)
 CSS_PROP_MARGIN(margin-block-end, margin_block_end, MarginBlockEnd, Margin, mMargin.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(margin-inline, margin_inline, MarginInline)
 CSS_PROP_SHORTHAND(margin-block, margin_block, MarginBlock)
-CSS_PROP_PADDING(padding-inline-start, padding_inline_start, PaddingInlineStart, Margin, mPadding.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_PADDING(padding-inline-end, padding_inline_end, PaddingInlineEnd, Margin, mPadding.mRight, eCSSType_Value, nsnull)
+CSS_PROP_SHORTHAND(padding-inline-start, padding_inline_start, PaddingInlineStart)
+CSS_PROP_SHORTHAND(padding-inline-end, padding_inline_end, PaddingInlineEnd)
 CSS_PROP_PADDING(padding-block-start, padding_block_start, PaddingBlockStart, Margin, mPadding.mTop, eCSSType_Value, nsnull)
 CSS_PROP_PADDING(padding-block-end, padding_block_end, PaddingBlockEnd, Margin, mPadding.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(padding-inline, padding_inline, PaddingInline)
 CSS_PROP_SHORTHAND(padding-block, padding_block, PaddingBlock)
-CSS_PROP_POSITION(inset-inline-start, inset_inline_start, InsetInlineStart, Position, mOffset.mLeft, eCSSType_Value, nsnull)
-CSS_PROP_POSITION(inset-inline-end, inset_inline_end, InsetInlineEnd, Position, mOffset.mRight, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(inset-inline-start, inset_inline_start, InsetInlineStart, Position, mOffsetStart, eCSSType_Value, nsnull)
+CSS_PROP_POSITION(inset-inline-end, inset_inline_end, InsetInlineEnd, Position, mOffsetEnd, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(inset-block-start, inset_block_start, InsetBlockStart, Position, mOffset.mTop, eCSSType_Value, nsnull)
 CSS_PROP_POSITION(inset-block-end, inset_block_end, InsetBlockEnd, Position, mOffset.mBottom, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(inset, inset, Inset)
@@ -704,6 +704,24 @@ CSS_PROP_DISPLAY(transition-duration, transition_duration, TransitionDuration, D
 CSS_PROP_DISPLAY(transition-timing-function, transition_timing_function, TransitionTimingFunction, Display, mTransitionTimingFunction, eCSSType_Value, kTimingFunctionKTable)
 CSS_PROP_DISPLAY(transition-delay, transition_delay, TransitionDelay, Display, mTransitionDelay, eCSSType_Value, nsnull)
 CSS_PROP_SHORTHAND(transition, transition, Transition)
+
+/* RetroZilla: RTL logical border longhands, mix-blend-mode, and border-image.
+   Appended at the END so existing eCSSProperty_* enums do not shift. */
+#ifndef CSS_PROP_LIST_EXCLUDE_INTERNAL
+CSS_PROP_BORDER(border-inline-start-width, border_inline_start_width, BorderInlineStartWidth, Margin, mBorderStartWidth, eCSSType_Value, kBorderWidthKTable)
+CSS_PROP_BORDER(border-inline-start-style, border_inline_start_style, BorderInlineStartStyle, Margin, mBorderStartStyle, eCSSType_Value, kBorderStyleKTable)
+CSS_PROP_BORDER(border-inline-start-color, border_inline_start_color, BorderInlineStartColor, Margin, mBorderStartColor, eCSSType_Value, kBorderColorKTable)
+CSS_PROP_BORDER(border-inline-end-width, border_inline_end_width, BorderInlineEndWidth, Margin, mBorderEndWidth, eCSSType_Value, kBorderWidthKTable)
+CSS_PROP_BORDER(border-inline-end-style, border_inline_end_style, BorderInlineEndStyle, Margin, mBorderEndStyle, eCSSType_Value, kBorderStyleKTable)
+CSS_PROP_BORDER(border-inline-end-color, border_inline_end_color, BorderInlineEndColor, Margin, mBorderEndColor, eCSSType_Value, kBorderColorKTable)
+CSS_PROP_DISPLAY(mix-blend-mode, mix_blend_mode, MixBlendMode, Display, mMixBlendMode, eCSSType_Value, kMixBlendModeKTable)
+CSS_PROP_BORDER(border-image-source, border_image_source, BorderImageSource, Margin, mBorderImageSource, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-slice, border_image_slice, BorderImageSlice, Margin, mBorderImageSlice, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-width, border_image_width, BorderImageWidth, Margin, mBorderImageWidth, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-outset, border_image_outset, BorderImageOutset, Margin, mBorderImageOutset, eCSSType_Value, nsnull)
+CSS_PROP_BORDER(border-image-repeat, border_image_repeat, BorderImageRepeat, Margin, mBorderImageRepeat, eCSSType_Value, kBorderImageRepeatKTable)
+CSS_PROP_SHORTHAND(border-image, border_image, BorderImage)
+#endif /* !defined (CSS_PROP_LIST_EXCLUDE_INTERNAL) */
 
 // Callers that want information on the properties that are in
 // the style structs but not in the nsCSS* structs should define

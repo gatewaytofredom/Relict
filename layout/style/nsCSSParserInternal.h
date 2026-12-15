@@ -449,6 +449,21 @@ protected:
   /* RetroZilla (card 167): CSS logical properties + place-* shorthands */
   PRBool ParseLogicalBoxPair(nsresult& aErrorCode,
                              nsCSSProperty aStartProp, nsCSSProperty aEndProp);
+  PRBool ParseDirectionalLogicalPair(nsresult& aErrorCode,
+                                     nsCSSProperty aStartShorthand,
+                                     nsCSSProperty aEndShorthand);
+  PRBool ParseMixBlendMode(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseBorderImageSourceValue(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseBorderImageSliceValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                    PRBool aAllowInherit);
+  PRBool ParseBorderImageWidthValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                    PRBool aAllowInherit);
+  PRBool ParseBorderImageOutsetValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                     PRBool aAllowInherit);
+  PRBool ParseBorderImageRepeatValue(nsresult& aErrorCode, nsCSSValue& aValue,
+                                     PRBool aAllowInherit);
+  PRBool ParseBorderImageLonghand(nsresult& aErrorCode, nsCSSProperty aPropID);
+  PRBool ParseBorderImage(nsresult& aErrorCode);
   PRBool ParseBorderSidePair(nsresult& aErrorCode,
                              const nsCSSProperty aPropIDsA[],
                              const nsCSSProperty aPropIDsB[]);

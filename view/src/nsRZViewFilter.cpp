@@ -233,3 +233,211 @@ RZApplyViewColorFilter(const nsRZViewFilter& aFilter,
   }
   aBlack->Unlock();
 }
+
+/* RetroZilla: CSS mix-blend-mode compositing (W3C Compositing Level 1).
+   Matches NS_STYLE_MIX_BLEND_MODE_* values in nsStyleConsts.h. */
+static inline PRUint8
+RZBlendChannel(PRUint8 aMode, PRUint8 aCb, PRUint8 aCs)
+{
+  PRInt32 b = aCb;
+  PRInt32 s = aCs;
+  switch (aMode) {
+    case 1: /* multiply */
+      return (PRUint8)((b * s + 127) / 255);
+    case 2: /* screen */
+      return (PRUint8)(b + s - ((b * s + 127) / 255));
+    case 3: /* overlay */
+      if (b < 128) {
+        return (PRUint8)((2 * b * s + 127) / 255);
+      }
+      return (PRUint8)(255 - ((2 * (255 - b) * (255 - s) + 127) / 255));
+    case 4: /* darken */
+      return (b < s) ? (PRUint8)b : (PRUint8)s;
+    case 5: /* lighten */
+      return (b > s) ? (PRUint8)b : (PRUint8)s;
+    case 6: /* color-dodge */
+      if (b == 0) return 0;
+      if (s == 255) return 255;
+      return RZClampByte((b * 255) / (255 - s));
+    case 7: /* color-burn */
+      if (b == 255) return 255;
+      if (s == 0) return 0;
+      return RZClampByte(255 - (((255 - b) * 255) / s));
+    case 8: /* hard-light */
+      if (s < 128) {
+        return (PRUint8)((2 * b * s + 127) / 255);
+      }
+      return (PRUint8)(255 - ((2 * (255 - b) * (255 - s) + 127) / 255));
+    case 9: /* soft-light */ {
+      float fb = (float)b / 255.0f;
+      float fs = (float)s / 255.0f;
+      float r;
+      if (fs <= 0.5f) {
+        r = fb - (1.0f - 2.0f * fs) * fb * (1.0f - fb);
+      } else {
+        float d = (fb <= 0.25f)
+                    ? (((16.0f * fb - 12.0f) * fb + 4.0f) * fb)
+                    : (fb + (1.0f - fb) * 0.5f);
+        r = fb + (2.0f * fs - 1.0f) * (d - fb);
+      }
+      return RZClampByte((PRInt32)(r * 255.0f + 0.5f));
+    }
+    case 10: /* difference */
+      return (PRUint8)(b > s ? (b - s) : (s - b));
+    case 11: /* exclusion */
+      return (PRUint8)(b + s - ((2 * b * s + 127) / 255));
+    default:
+      return aCs;
+  }
+}
+
+PRBool
+RZApplyViewBlendMode(PRUint8 aBlendMode,
+                     nsIDrawingSurface* aSrcBlack,
+                     nsIDrawingSurface* aSrcWhite,
+                     nsIDrawingSurface* aDst,
+                     PRInt32 aDstX,
+                     PRInt32 aDstY,
+                     PRInt32 aWidth,
+                     PRInt32 aHeight,
+                     float aOpacity)
+{
+  if (aBlendMode == 0 || !aSrcBlack || !aDst || aWidth <= 0 || aHeight <= 0) {
+    return PR_FALSE;
+  }
+  if (aDstX < 0 || aDstY < 0) {
+    return PR_FALSE;
+  }
+
+  nsPixelFormat srcFmt, dstFmt;
+  if (NS_FAILED(aSrcBlack->GetPixelFormat(&srcFmt)) ||
+      NS_FAILED(aDst->GetPixelFormat(&dstFmt))) {
+    return PR_FALSE;
+  }
+
+  PRUint8* srcBBits = nsnull;
+  PRInt32 srcBStride = 0, srcBRowBytes = 0;
+  if (NS_FAILED(aSrcBlack->Lock(0, 0, (PRUint32)aWidth, (PRUint32)aHeight,
+                                (void**)&srcBBits, &srcBStride,
+                                &srcBRowBytes, 0))) {
+    return PR_FALSE;
+  }
+
+  PRInt32 srcBpp = srcBRowBytes / aWidth;
+  if (srcBpp != 3 && srcBpp != 4) {
+    aSrcBlack->Unlock();
+    return PR_FALSE;
+  }
+
+  PRUint8* dstBits = nsnull;
+  PRInt32 dstStride = 0, dstRowBytes = 0;
+  if (NS_FAILED(aDst->Lock(aDstX, aDstY, (PRUint32)aWidth, (PRUint32)aHeight,
+                           (void**)&dstBits, &dstStride, &dstRowBytes, 0))) {
+    aSrcBlack->Unlock();
+    return PR_FALSE;
+  }
+
+  PRInt32 dstBpp = dstRowBytes / aWidth;
+  if (dstBpp != 3 && dstBpp != 4) {
+    aDst->Unlock();
+    aSrcBlack->Unlock();
+    return PR_FALSE;
+  }
+
+  PRUint8* srcWBits = nsnull;
+  PRInt32 srcWStride = 0, srcWRowBytes = 0;
+  if (aSrcWhite) {
+    if (NS_FAILED(aSrcWhite->Lock(0, 0, (PRUint32)aWidth, (PRUint32)aHeight,
+                                  (void**)&srcWBits, &srcWStride,
+                                  &srcWRowBytes, 0)) ||
+        srcWRowBytes != srcBRowBytes) {
+      if (srcWBits) {
+        aSrcWhite->Unlock();
+      }
+      srcWBits = nsnull;
+    }
+  }
+
+  PRInt32 srOff = srcFmt.mRedShift >> 3;
+  PRInt32 sgOff = srcFmt.mGreenShift >> 3;
+  PRInt32 sbOff = srcFmt.mBlueShift >> 3;
+  if (srOff < 0 || srOff >= srcBpp || sgOff < 0 || sgOff >= srcBpp ||
+      sbOff < 0 || sbOff >= srcBpp) {
+    srOff = 2; sgOff = 1; sbOff = 0;
+  }
+
+  PRInt32 drOff = dstFmt.mRedShift >> 3;
+  PRInt32 dgOff = dstFmt.mGreenShift >> 3;
+  PRInt32 dbOff = dstFmt.mBlueShift >> 3;
+  if (drOff < 0 || drOff >= dstBpp || dgOff < 0 || dgOff >= dstBpp ||
+      dbOff < 0 || dbOff >= dstBpp) {
+    drOff = 2; dgOff = 1; dbOff = 0;
+  }
+
+  PRInt32 op255 = (PRInt32)(aOpacity * 255.0f + 0.5f);
+  if (op255 < 0) op255 = 0;
+  if (op255 > 255) op255 = 255;
+
+  PRInt32 y;
+  for (y = 0; y < aHeight; ++y) {
+    PRUint8* sRowB = srcBBits + y * srcBStride;
+    PRUint8* sRowW = srcWBits ? (srcWBits + y * srcWStride) : nsnull;
+    PRUint8* dRow = dstBits + y * dstStride;
+    PRInt32 x;
+    for (x = 0; x < aWidth; ++x) {
+      PRUint8* pSB = sRowB + x * srcBpp;
+      PRUint8* pD = dRow + x * dstBpp;
+      PRUint8 sR = pSB[srOff], sG = pSB[sgOff], sB = pSB[sbOff];
+      PRInt32 alpha = 255;
+
+      if (sRowW) {
+        PRUint8* pSW = sRowW + x * srcBpp;
+        PRUint8 wR = pSW[srOff], wG = pSW[sgOff], wB = pSW[sbOff];
+        if (sR == 0 && sG == 0 && sB == 0 && wR == 255 && wG == 255 && wB == 255) {
+          continue;
+        }
+        if (sR != wR || sG != wG || sB != wB) {
+          PRInt32 aR = 255 + (PRInt32)sR - (PRInt32)wR;
+          PRInt32 aG = 255 + (PRInt32)sG - (PRInt32)wG;
+          PRInt32 aB = 255 + (PRInt32)sB - (PRInt32)wB;
+          alpha = (aR + aG + aB + 1) / 3;
+          if (alpha <= 0) {
+            continue;
+          }
+          if (alpha > 255) alpha = 255;
+          sR = RZClampByte(((PRInt32)sR * 255 + (alpha >> 1)) / alpha);
+          sG = RZClampByte(((PRInt32)sG * 255 + (alpha >> 1)) / alpha);
+          sB = RZClampByte(((PRInt32)sB * 255 + (alpha >> 1)) / alpha);
+        }
+      }
+
+      PRInt32 effAlpha = (alpha * op255 + 127) / 255;
+      if (effAlpha <= 0) {
+        continue;
+      }
+
+      PRUint8 dR = pD[drOff], dG = pD[dgOff], dB = pD[dbOff];
+      PRUint8 bR = RZBlendChannel(aBlendMode, dR, sR);
+      PRUint8 bG = RZBlendChannel(aBlendMode, dG, sG);
+      PRUint8 bB = RZBlendChannel(aBlendMode, dB, sB);
+
+      if (effAlpha >= 255) {
+        pD[drOff] = bR;
+        pD[dgOff] = bG;
+        pD[dbOff] = bB;
+      } else {
+        PRInt32 inv = 255 - effAlpha;
+        pD[drOff] = (PRUint8)((bR * effAlpha + dR * inv + 127) / 255);
+        pD[dgOff] = (PRUint8)((bG * effAlpha + dG * inv + 127) / 255);
+        pD[dbOff] = (PRUint8)((bB * effAlpha + dB * inv + 127) / 255);
+      }
+    }
+  }
+
+  if (srcWBits) {
+    aSrcWhite->Unlock();
+  }
+  aDst->Unlock();
+  aSrcBlack->Unlock();
+  return PR_TRUE;
+}

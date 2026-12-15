@@ -3957,18 +3957,30 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
   /* RetroZilla (card 034): aspect-ratio */
   case eCSSProperty_aspect_ratio:
     return ParseAspectRatio(aErrorCode, aPropID);
-  /* RetroZilla (card 167): CSS logical property shorthands.  Logical edges
-     are stored in the physical LTR longhand slots (inline-start == left,
-     block-start == top), so expansion is a plain longhand append. */
+  /* RetroZilla: RTL-aware CSS logical properties and border-image. */
+  case eCSSProperty_margin_inline_start:
+    return ParseDirectionalBoxProperty(aErrorCode, eCSSProperty_margin_inline_start,
+                                       NS_BOXPROP_SOURCE_LOGICAL);
+  case eCSSProperty_margin_inline_end:
+    return ParseDirectionalBoxProperty(aErrorCode, eCSSProperty_margin_inline_end,
+                                       NS_BOXPROP_SOURCE_LOGICAL);
   case eCSSProperty_margin_inline:
-    return ParseLogicalBoxPair(aErrorCode, eCSSProperty_margin_inline_start,
-                               eCSSProperty_margin_inline_end);
+    return ParseDirectionalLogicalPair(aErrorCode,
+                                       eCSSProperty_margin_inline_start,
+                                       eCSSProperty_margin_inline_end);
   case eCSSProperty_margin_block:
     return ParseLogicalBoxPair(aErrorCode, eCSSProperty_margin_block_start,
                                eCSSProperty_margin_block_end);
+  case eCSSProperty_padding_inline_start:
+    return ParseDirectionalBoxProperty(aErrorCode, eCSSProperty_padding_inline_start,
+                                       NS_BOXPROP_SOURCE_LOGICAL);
+  case eCSSProperty_padding_inline_end:
+    return ParseDirectionalBoxProperty(aErrorCode, eCSSProperty_padding_inline_end,
+                                       NS_BOXPROP_SOURCE_LOGICAL);
   case eCSSProperty_padding_inline:
-    return ParseLogicalBoxPair(aErrorCode, eCSSProperty_padding_inline_start,
-                               eCSSProperty_padding_inline_end);
+    return ParseDirectionalLogicalPair(aErrorCode,
+                                       eCSSProperty_padding_inline_start,
+                                       eCSSProperty_padding_inline_end);
   case eCSSProperty_padding_block:
     return ParseLogicalBoxPair(aErrorCode, eCSSProperty_padding_block_start,
                                eCSSProperty_padding_block_end);
@@ -3981,8 +3993,15 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
         eCSSProperty_inset_block_end,
         eCSSProperty_inset_inline_start
       };
-      return ParseBoxProperties(aErrorCode, mTempData.mPosition.mOffset,
-                                kInsetIDs);
+      if (!ParseBoxProperties(aErrorCode, mTempData.mPosition.mOffset,
+                              kInsetIDs)) {
+        return PR_FALSE;
+      }
+      mTempData.mPosition.mOffsetEnd = mTempData.mPosition.mOffset.mRight;
+      mTempData.mPosition.mOffsetStart = mTempData.mPosition.mOffset.mLeft;
+      mTempData.mPosition.mOffset.mRight.Reset();
+      mTempData.mPosition.mOffset.mLeft.Reset();
+      return PR_TRUE;
     }
   case eCSSProperty_inset_inline:
     return ParseLogicalBoxPair(aErrorCode, eCSSProperty_inset_inline_start,
@@ -3990,11 +4009,33 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
   case eCSSProperty_inset_block:
     return ParseLogicalBoxPair(aErrorCode, eCSSProperty_inset_block_start,
                                eCSSProperty_inset_block_end);
-  /* RetroZilla (card 167): logical border shorthands (LTR mapping) */
+  /* RetroZilla: RTL-aware logical border shorthands */
   case eCSSProperty_border_inline_start:
-    return ParseBorderSide(aErrorCode, kBorderLeftIDs, PR_FALSE);
+    {
+      static const nsCSSProperty kBorderInlineStartIDs[] = {
+        eCSSProperty_border_inline_start_width,
+        eCSSProperty_border_inline_start_style,
+        eCSSProperty_border_inline_start_color
+      };
+      return ParseBorderSide(aErrorCode, kBorderInlineStartIDs, PR_FALSE);
+    }
   case eCSSProperty_border_inline_end:
-    return ParseBorderSide(aErrorCode, kBorderRightIDs, PR_FALSE);
+    {
+      static const nsCSSProperty kBorderInlineEndIDs[] = {
+        eCSSProperty_border_inline_end_width,
+        eCSSProperty_border_inline_end_style,
+        eCSSProperty_border_inline_end_color
+      };
+      return ParseBorderSide(aErrorCode, kBorderInlineEndIDs, PR_FALSE);
+    }
+  case eCSSProperty_border_image:
+    return ParseBorderImage(aErrorCode);
+  case eCSSProperty_border_image_source:
+  case eCSSProperty_border_image_slice:
+  case eCSSProperty_border_image_width:
+  case eCSSProperty_border_image_outset:
+  case eCSSProperty_border_image_repeat:
+    return ParseBorderImageLonghand(aErrorCode, aPropID);
   case eCSSProperty_border_block_start:
     return ParseBorderSide(aErrorCode, kBorderTopIDs, PR_FALSE);
   case eCSSProperty_border_block_end:
@@ -4154,8 +4195,12 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_flex_flow:
   case eCSSProperty_columns:
   /* RetroZilla (card 167): logical/place shorthands are not single-value */
+  case eCSSProperty_margin_inline_start:
+  case eCSSProperty_margin_inline_end:
   case eCSSProperty_margin_inline:
   case eCSSProperty_margin_block:
+  case eCSSProperty_padding_inline_start:
+  case eCSSProperty_padding_inline_end:
   case eCSSProperty_padding_inline:
   case eCSSProperty_padding_block:
   case eCSSProperty_inset:
@@ -4167,6 +4212,12 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_border_block_end:
   case eCSSProperty_border_inline:
   case eCSSProperty_border_block:
+  case eCSSProperty_border_image:
+  case eCSSProperty_border_image_source:
+  case eCSSProperty_border_image_slice:
+  case eCSSProperty_border_image_width:
+  case eCSSProperty_border_image_outset:
+  case eCSSProperty_border_image_repeat:
   case eCSSProperty_place_items:
   case eCSSProperty_place_content:
   case eCSSProperty_place_self:
@@ -4274,18 +4325,24 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_border_left_color:
   case eCSSProperty_border_right_color:
   case eCSSProperty_border_top_color:
+  case eCSSProperty_border_inline_start_color:
+  case eCSSProperty_border_inline_end_color:
     return ParseVariant(aErrorCode, aValue, VARIANT_HCK, 
                         nsCSSProps::kBorderColorKTable);
   case eCSSProperty_border_bottom_style:
   case eCSSProperty_border_left_style:
   case eCSSProperty_border_right_style:
   case eCSSProperty_border_top_style:
+  case eCSSProperty_border_inline_start_style:
+  case eCSSProperty_border_inline_end_style:
     return ParseVariant(aErrorCode, aValue, VARIANT_HOK,
                         nsCSSProps::kBorderStyleKTable);
   case eCSSProperty_border_bottom_width:
   case eCSSProperty_border_left_width:
   case eCSSProperty_border_right_width:
   case eCSSProperty_border_top_width:
+  case eCSSProperty_border_inline_start_width:
+  case eCSSProperty_border_inline_end_width:
     return ParsePositiveVariant(aErrorCode, aValue, VARIANT_HKL,
                                 nsCSSProps::kBorderWidthKTable);
   case eCSSProperty__moz_border_radius_topLeft:
@@ -4518,12 +4575,11 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_margin_right_value: // for internal use
   case eCSSProperty_margin_start_value: // for internal use
   case eCSSProperty_margin_top:
-  /* RetroZilla (card 167): logical margin longhands (LTR physical mapping) */
-  case eCSSProperty_margin_inline_start:
-  case eCSSProperty_margin_inline_end:
   case eCSSProperty_margin_block_start:
   case eCSSProperty_margin_block_end:
     return ParseVariant(aErrorCode, aValue, VARIANT_AHLP, nsnull);
+  case eCSSProperty_mix_blend_mode:
+    return ParseMixBlendMode(aErrorCode, aValue);
   case eCSSProperty_marker_offset:
     return ParseVariant(aErrorCode, aValue, VARIANT_AHL, nsnull);
   case eCSSProperty_marks:
@@ -4566,9 +4622,6 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_padding_right_value: // for internal use
   case eCSSProperty_padding_start_value: // for internal use
   case eCSSProperty_padding_top:
-  /* RetroZilla (card 167): logical padding longhands (LTR physical mapping) */
-  case eCSSProperty_padding_inline_start:
-  case eCSSProperty_padding_inline_end:
   case eCSSProperty_padding_block_start:
   case eCSSProperty_padding_block_end:
     return ParsePositiveVariant(aErrorCode, aValue, VARIANT_HLP, nsnull);

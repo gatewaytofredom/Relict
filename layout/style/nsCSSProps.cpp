@@ -1694,12 +1694,30 @@ static const nsCSSProperty gGridTemplateSubpropTable[] = {
   eCSSProperty_UNKNOWN
 };
 
-/* RetroZilla (card 167): CSS logical property shorthands.  Logical
-   longhands map to the physical LTR longhands (inline-start == left etc.),
-   so these tables only reference the logical property ids. */
+/* RetroZilla: CSS logical property shorthands with RTL-aware cascading. */
+static const nsCSSProperty gMarginInlineStartSubpropTable[] = {
+  // nsCSSParser::ParseDirectionalBoxProperty depends on this order
+  eCSSProperty_margin_start_value,
+  eCSSProperty_margin_left_ltr_source,
+  eCSSProperty_margin_right_rtl_source,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gMarginInlineEndSubpropTable[] = {
+  // nsCSSParser::ParseDirectionalBoxProperty depends on this order
+  eCSSProperty_margin_end_value,
+  eCSSProperty_margin_right_ltr_source,
+  eCSSProperty_margin_left_rtl_source,
+  eCSSProperty_UNKNOWN
+};
+
 static const nsCSSProperty gMarginInlineSubpropTable[] = {
-  eCSSProperty_margin_inline_start,
-  eCSSProperty_margin_inline_end,
+  eCSSProperty_margin_start_value,
+  eCSSProperty_margin_end_value,
+  eCSSProperty_margin_left_ltr_source,
+  eCSSProperty_margin_right_rtl_source,
+  eCSSProperty_margin_right_ltr_source,
+  eCSSProperty_margin_left_rtl_source,
   eCSSProperty_UNKNOWN
 };
 
@@ -1709,9 +1727,29 @@ static const nsCSSProperty gMarginBlockSubpropTable[] = {
   eCSSProperty_UNKNOWN
 };
 
+static const nsCSSProperty gPaddingInlineStartSubpropTable[] = {
+  // nsCSSParser::ParseDirectionalBoxProperty depends on this order
+  eCSSProperty_padding_start_value,
+  eCSSProperty_padding_left_ltr_source,
+  eCSSProperty_padding_right_rtl_source,
+  eCSSProperty_UNKNOWN
+};
+
+static const nsCSSProperty gPaddingInlineEndSubpropTable[] = {
+  // nsCSSParser::ParseDirectionalBoxProperty depends on this order
+  eCSSProperty_padding_end_value,
+  eCSSProperty_padding_right_ltr_source,
+  eCSSProperty_padding_left_rtl_source,
+  eCSSProperty_UNKNOWN
+};
+
 static const nsCSSProperty gPaddingInlineSubpropTable[] = {
-  eCSSProperty_padding_inline_start,
-  eCSSProperty_padding_inline_end,
+  eCSSProperty_padding_start_value,
+  eCSSProperty_padding_end_value,
+  eCSSProperty_padding_left_ltr_source,
+  eCSSProperty_padding_right_rtl_source,
+  eCSSProperty_padding_right_ltr_source,
+  eCSSProperty_padding_left_rtl_source,
   eCSSProperty_UNKNOWN
 };
 
@@ -1742,19 +1780,18 @@ static const nsCSSProperty gInsetBlockSubpropTable[] = {
   eCSSProperty_UNKNOWN
 };
 
-/* RetroZilla (card 167): logical border shorthands expand to the physical
-   side longhands (border-inline-start == border-left etc. in LTR). */
+/* RetroZilla: logical border shorthands expanding to RTL-aware longhands. */
 static const nsCSSProperty gBorderInlineStartSubpropTable[] = {
-  eCSSProperty_border_left_width,
-  eCSSProperty_border_left_style,
-  eCSSProperty_border_left_color,
+  eCSSProperty_border_inline_start_width,
+  eCSSProperty_border_inline_start_style,
+  eCSSProperty_border_inline_start_color,
   eCSSProperty_UNKNOWN
 };
 
 static const nsCSSProperty gBorderInlineEndSubpropTable[] = {
-  eCSSProperty_border_right_width,
-  eCSSProperty_border_right_style,
-  eCSSProperty_border_right_color,
+  eCSSProperty_border_inline_end_width,
+  eCSSProperty_border_inline_end_style,
+  eCSSProperty_border_inline_end_color,
   eCSSProperty_UNKNOWN
 };
 
@@ -1868,6 +1905,39 @@ static const nsCSSProperty gTransitionSubpropTable[] = {
   eCSSProperty_transition_duration,
   eCSSProperty_transition_timing_function,
   eCSSProperty_transition_delay,
+  eCSSProperty_UNKNOWN
+};
+
+const PRInt32 nsCSSProps::kMixBlendModeKTable[] = {
+  eCSSKeyword_normal, NS_STYLE_MIX_BLEND_MODE_NORMAL,
+  eCSSKeyword_multiply, NS_STYLE_MIX_BLEND_MODE_MULTIPLY,
+  eCSSKeyword_screen, NS_STYLE_MIX_BLEND_MODE_SCREEN,
+  eCSSKeyword_overlay, NS_STYLE_MIX_BLEND_MODE_OVERLAY,
+  eCSSKeyword_darken, NS_STYLE_MIX_BLEND_MODE_DARKEN,
+  eCSSKeyword_lighten, NS_STYLE_MIX_BLEND_MODE_LIGHTEN,
+  eCSSKeyword_color_dodge, NS_STYLE_MIX_BLEND_MODE_COLOR_DODGE,
+  eCSSKeyword_color_burn, NS_STYLE_MIX_BLEND_MODE_COLOR_BURN,
+  eCSSKeyword_hard_light, NS_STYLE_MIX_BLEND_MODE_HARD_LIGHT,
+  eCSSKeyword_soft_light, NS_STYLE_MIX_BLEND_MODE_SOFT_LIGHT,
+  eCSSKeyword_difference, NS_STYLE_MIX_BLEND_MODE_DIFFERENCE,
+  eCSSKeyword_exclusion, NS_STYLE_MIX_BLEND_MODE_EXCLUSION,
+  eCSSKeyword_UNKNOWN, -1
+};
+
+const PRInt32 nsCSSProps::kBorderImageRepeatKTable[] = {
+  eCSSKeyword_stretch, NS_STYLE_BORDER_IMAGE_REPEAT_STRETCH,
+  eCSSKeyword_repeat, NS_STYLE_BORDER_IMAGE_REPEAT_REPEAT,
+  eCSSKeyword_round, NS_STYLE_BORDER_IMAGE_REPEAT_ROUND,
+  eCSSKeyword_space, NS_STYLE_BORDER_IMAGE_REPEAT_SPACE,
+  eCSSKeyword_UNKNOWN, -1
+};
+
+static const nsCSSProperty gBorderImageSubpropTable[] = {
+  eCSSProperty_border_image_source,
+  eCSSProperty_border_image_slice,
+  eCSSProperty_border_image_width,
+  eCSSProperty_border_image_outset,
+  eCSSProperty_border_image_repeat,
   eCSSProperty_UNKNOWN
 };
 

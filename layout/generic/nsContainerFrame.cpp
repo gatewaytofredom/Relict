@@ -854,6 +854,7 @@ nsContainerFrame::SyncFrameViewProperties(nsPresContext*  aPresContext,
       }
     }
   }
+  viewFilter.mBlendMode = display->mMixBlendMode;
   vm->SetViewOpacity(aView, effectiveOpacity);
   vm->SetViewFilter(aView, viewFilter);
 
@@ -920,7 +921,8 @@ nsContainerFrame::FrameNeedsView(nsIFrame* aFrame)
 
   nsStyleContext* sc = aFrame->GetStyleContext();
   const nsStyleDisplay* display = sc->GetStyleDisplay();
-  if (display->mOpacity != 1.0f || display->HasFilter()) {
+  if (display->mOpacity != 1.0f || display->HasFilter() ||
+      display->HasMixBlendMode()) {
     return PR_TRUE;
   }
 

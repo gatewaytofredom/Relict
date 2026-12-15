@@ -398,8 +398,22 @@ struct nsRZBoxShadowItem {
                            const nsRZBoxShadowItem* aB);
 };
 
+struct nsRZBorderImageData {
+  nsCSSValue mSource;
+  nsCOMPtr<imgIRequest> mImageRequest;
+  nsCSSValue mSlice;
+  nsCSSValue mWidth;
+  nsCSSValue mOutset;
+  nsCSSValue mRepeat;
+
+  nsRZBorderImageData();
+  nsRZBorderImageData(const nsRZBorderImageData& aOther);
+  ~nsRZBorderImageData();
+  PRBool Equals(const nsRZBorderImageData& aOther) const;
+};
+
 struct nsStyleBorder: public nsStyleStruct {
-  nsStyleBorder() : mBorderColors(nsnull), mBoxShadow(nsnull) {};
+  nsStyleBorder() : mBorderColors(nsnull), mBoxShadow(nsnull), mBorderImage(nsnull) {};
   nsStyleBorder(nsPresContext* aContext);
   nsStyleBorder(const nsStyleBorder& aBorder);
   ~nsStyleBorder(void) {
@@ -410,6 +424,8 @@ struct nsStyleBorder: public nsStyleStruct {
     }
     nsRZBoxShadowItem::DestroyList(mBoxShadow);
     mBoxShadow = nsnull;
+    delete mBorderImage;
+    mBorderImage = nsnull;
   };
 
   NS_DEFINE_STATIC_STYLESTRUCTID_ACCESSOR(eStyleStruct_Border)
@@ -426,6 +442,16 @@ struct nsStyleBorder: public nsStyleStruct {
   PRUint8       mFloatEdge;       // [reset] see nsStyleConsts.h
   nsBorderColors** mBorderColors; // [reset] multiple levels of color for a border.
   nsRZBoxShadowItem* mBoxShadow;  // [reset] box-shadow list (null = none)
+  nsRZBorderImageData* mBorderImage; // [reset] border-image data (null = none)
+
+  PRBool HasBorderImage() const {
+    if (!mBorderImage) {
+      return PR_FALSE;
+    }
+    nsCSSUnit u = mBorderImage->mSource.GetUnit();
+    return u == eCSSUnit_URL || u == eCSSUnit_Array ||
+           mBorderImage->mImageRequest != nsnull;
+  }
 
   void EnsureBorderColors() {
     if (!mBorderColors) {
@@ -999,12 +1025,17 @@ struct nsStyleDisplay : public nsStyleStruct {
 
   /* RetroZilla (card 214): CSS filter function list or none */
   nsCSSValue mFilter;           // [reset]
+  PRUint8    mMixBlendMode;     // [reset] see NS_STYLE_MIX_BLEND_MODE_*
 
   /* CSS Animations & Transitions (refcounted, null when unused) */
   nsRZAnimData* mAnimData;      // [reset]
 
   PRBool HasFilter() const {
     return eCSSUnit_Array == mFilter.GetUnit();
+  }
+
+  PRBool HasMixBlendMode() const {
+    return NS_STYLE_MIX_BLEND_MODE_NORMAL != mMixBlendMode;
   }
 
   PRBool IsBlockLevel() const {return (NS_STYLE_DISPLAY_BLOCK == mDisplay) ||

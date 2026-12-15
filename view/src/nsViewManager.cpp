@@ -1092,7 +1092,8 @@ static void SortByZOrder(DisplayZTreeNode *aNode, nsVoidArray &aBuffer, nsVoidAr
     // Hixie says only non-translucent elements can have z-index:auto
     autoZIndex = aNode->mView->GetZIndexIsAuto() &&
                  aNode->mView->GetOpacity() == 1.0f &&
-                 !aNode->mView->HasColorFilter();
+                 !aNode->mView->HasColorFilter() &&
+                 !aNode->mView->HasBlendMode();
     explicitZIndex = BuildExtendedZIndex(aNode->mView);
   }
 
@@ -1282,6 +1283,16 @@ extern void RZApplyViewColorFilter(const nsRZViewFilter& aFilter,
                                    PRInt32 aWidth,
                                    PRInt32 aHeight);
 
+extern PRBool RZApplyViewBlendMode(PRUint8 aBlendMode,
+                                   nsIDrawingSurface* aSrcBlack,
+                                   nsIDrawingSurface* aSrcWhite,
+                                   nsIDrawingSurface* aDst,
+                                   PRInt32 aDstX,
+                                   PRInt32 aDstY,
+                                   PRInt32 aWidth,
+                                   PRInt32 aHeight,
+                                   float aOpacity);
+
 PRBool nsViewManager::BuildRenderingDisplayList(nsIView* aRootView,
   const nsRegion& aRegion, nsVoidArray* aDisplayList, PLArenaPool &aPool,
   PRBool aIgnoreCoveringWidgets, PRBool aIgnoreOutsideClipping,
@@ -1408,15 +1419,30 @@ void nsViewManager::RenderViews(nsView *aRootView, nsIRenderingContext& aRC,
                                    damageRectInPixels.width,
                                    damageRectInPixels.height);
           }
-          nsIRenderingContext* targets[2] = { buffers->mBlackCX, buffers->mWhiteCX };
-          for (int j = 0; j < 2; j++) {
-            if (targets[j]) {
-              mBlender->Blend(0, 0,
-                              damageRectInPixels.width, damageRectInPixels.height,
-                              doneBuffers->mBlackCX, targets[j],
-                              damageRectInPixels.x, damageRectInPixels.y,
-                              element->mView->GetOpacity(), doneBuffers->mWhiteCX,
-                              NS_RGB(0, 0, 0), NS_RGB(255, 255, 255));
+          PRBool blended = PR_FALSE;
+          if (element->mView->HasBlendMode() && doneBuffers->mBlack &&
+              buffers->mBlack && !buffers->mWhite) {
+            blended = RZApplyViewBlendMode(element->mView->GetColorFilter().mBlendMode,
+                                           doneBuffers->mBlack,
+                                           doneBuffers->mWhite,
+                                           buffers->mBlack,
+                                           damageRectInPixels.x,
+                                           damageRectInPixels.y,
+                                           damageRectInPixels.width,
+                                           damageRectInPixels.height,
+                                           element->mView->GetOpacity());
+          }
+          if (!blended) {
+            nsIRenderingContext* targets[2] = { buffers->mBlackCX, buffers->mWhiteCX };
+            for (int j = 0; j < 2; j++) {
+              if (targets[j]) {
+                mBlender->Blend(0, 0,
+                                damageRectInPixels.width, damageRectInPixels.height,
+                                doneBuffers->mBlackCX, targets[j],
+                                damageRectInPixels.x, damageRectInPixels.y,
+                                element->mView->GetOpacity(), doneBuffers->mWhiteCX,
+                                NS_RGB(0, 0, 0), NS_RGB(255, 255, 255));
+              }
             }
           }
         }
@@ -3869,7 +3895,9 @@ PRBool nsViewManager::CreateDisplayList(nsView *aView,
     anyChildren = PR_FALSE;
   }
 
-  PRBool hasFilter = aView->GetOpacity() != 1.0f || aView->HasColorFilter();
+  PRBool hasFilter = aView->GetOpacity() != 1.0f ||
+                     aView->HasColorFilter() ||
+                     aView->HasBlendMode();
   if (hasFilter) {
     // -> to refresh-frame coordinates (relative to aRealView)
     bounds.x -= aOriginX;

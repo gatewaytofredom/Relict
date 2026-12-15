@@ -134,6 +134,7 @@ CPPSRCS		= \
 		nsCSSParser.cpp \
 		nsCSSParserAnimations.cpp \
 		nsCSSParserAtRules.cpp \
+		nsCSSParserBorderImage.cpp \
 		nsCSSParserColor.cpp \
 		nsCSSParserGrid.cpp \
 		nsCSSParserValues.cpp \

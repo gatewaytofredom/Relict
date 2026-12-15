@@ -61,6 +61,7 @@
 #include "imgIContainer.h"
 #include "gfxIImageFrame.h"
 #include "nsCSSRendering.h"
+#include "nsRZBorderImage.h"
 #include "nsCSSColorUtils.h"
 #include "nsITheme.h"
 #include "nsThemeConstants.h"
@@ -1708,6 +1709,12 @@ void nsCSSRendering::PaintBorder(nsPresContext* aPresContext,
     return;
   }
 
+  if (aBorderStyle.HasBorderImage() &&
+      RZPaintBorderImage(aPresContext, aRenderingContext, aForFrame,
+                         aDirtyRect, aBorderArea, border, aBorderStyle)) {
+    return;
+  }
+
 
   // get the radius for our border
   aBorderStyle.mBorderRadius.GetTop(bordStyleRadius[0]);      //topleft
@@ -3109,6 +3116,15 @@ RZPaintGradient(nsPresContext* aPresContext, nsIRenderingContext& aRC,
       }
     }
   }
+}
+
+/* static */ void
+nsCSSRendering::PaintGradient(nsPresContext* aPresContext,
+                              nsIRenderingContext& aRenderingContext,
+                              const nsRect& aArea,
+                              const nsCSSValue& aValue)
+{
+  RZPaintGradient(aPresContext, aRenderingContext, aArea, aValue);
 }
 
 PRBool

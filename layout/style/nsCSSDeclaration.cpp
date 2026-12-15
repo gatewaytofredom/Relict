@@ -470,6 +470,21 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
           return PR_TRUE;
         }
       }
+      if (eCSSProperty_border_image_slice == aProperty &&
+          array->Count() == 5) {
+        PRUint16 si;
+        for (si = 0; si < 4; ++si) {
+          if (si > 0) {
+            aResult.Append(PRUnichar(' '));
+          }
+          AppendCSSValueToString(aProperty, array->Item(si), aResult);
+        }
+        if (eCSSUnit_Integer == array->Item(4).GetUnit() &&
+            array->Item(4).GetIntValue() != 0) {
+          aResult.AppendLiteral(" fill");
+        }
+        return PR_TRUE;
+      }
       if (eCSSProperty_background_image == aProperty &&
           array->Count() >= 2 &&
           eCSSUnit_String == array->Item(0).GetUnit()) {
@@ -778,10 +793,14 @@ nsCSSDeclaration::GetValue(nsCSSProperty aProperty,
     case eCSSProperty_margin_right:
     case eCSSProperty_margin_start:
     case eCSSProperty_margin_end:
+    case eCSSProperty_margin_inline_start:
+    case eCSSProperty_margin_inline_end:
     case eCSSProperty_padding_left:
     case eCSSProperty_padding_right:
     case eCSSProperty_padding_start:
-    case eCSSProperty_padding_end: {
+    case eCSSProperty_padding_end:
+    case eCSSProperty_padding_inline_start:
+    case eCSSProperty_padding_inline_end: {
       const nsCSSProperty* subprops =
         nsCSSProps::SubpropertyEntryFor(aProperty);
       NS_ASSERTION(subprops[3] == eCSSProperty_UNKNOWN,

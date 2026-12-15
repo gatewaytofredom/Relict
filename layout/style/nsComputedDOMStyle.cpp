@@ -2792,6 +2792,47 @@ nsComputedDOMStyle::GetFilter(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
   return CallQueryInterface(val, aValue);
 }
 
+extern void RZFormatBorderImageProperty(const nsStyleBorder* aBorder,
+                                        nsCSSProperty aProp,
+                                        nsAString& aOut);
+
+nsresult
+nsComputedDOMStyle::GetMixBlendMode(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleDisplay* displayData = nsnull;
+  GetStyleData(eStyleStruct_Display, (const nsStyleStruct*&)displayData, aFrame);
+  PRInt32 mode = displayData ? displayData->mMixBlendMode : NS_STYLE_MIX_BLEND_MODE_NORMAL;
+  val->SetIdent(nsCSSProps::ValueToKeyword(mode, nsCSSProps::kMixBlendModeKTable));
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
+nsComputedDOMStyle::GetBorderImageProp(nsIFrame *aFrame, nsCSSProperty aProp,
+                                       nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleBorder* borderData = nsnull;
+  GetStyleData(eStyleStruct_Border, (const nsStyleStruct*&)borderData, aFrame);
+  nsAutoString out;
+  RZFormatBorderImageProperty(borderData, aProp, out);
+  val->SetString(out);
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult nsComputedDOMStyle::GetBorderImageSource(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_source, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageSlice(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_slice, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_width, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageOutset(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_outset, aValue); }
+nsresult nsComputedDOMStyle::GetBorderImageRepeat(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{ return GetBorderImageProp(aFrame, eCSSProperty_border_image_repeat, aValue); }
+
 nsresult
 nsComputedDOMStyle::GetTransformOrigin(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
 {
@@ -4479,7 +4520,13 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(user_input,                    UserInput),
     COMPUTED_STYLE_MAP_ENTRY(user_modify,                   UserModify),
     COMPUTED_STYLE_MAP_ENTRY(user_select,                   UserSelect),
-    COMPUTED_STYLE_MAP_ENTRY(_webkit_text_fill_color,       WebkitTextFillColor)
+    COMPUTED_STYLE_MAP_ENTRY(_webkit_text_fill_color,       WebkitTextFillColor),
+    COMPUTED_STYLE_MAP_ENTRY(mix_blend_mode,                MixBlendMode),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_source,           BorderImageSource),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_slice,            BorderImageSlice),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_width,            BorderImageWidth),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_outset,           BorderImageOutset),
+    COMPUTED_STYLE_MAP_ENTRY(border_image_repeat,           BorderImageRepeat)
   };
 
   *aLength = NS_ARRAY_LENGTH(map);

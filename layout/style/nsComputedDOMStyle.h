@@ -303,6 +303,13 @@ private:
   nsresult GetTransform(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetTransformOrigin(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetFilter(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetMixBlendMode(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageProp(nsIFrame *aFrame, nsCSSProperty aProp, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageSource(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageSlice(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageOutset(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetBorderImageRepeat(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
 
   /* User interface properties */
   nsresult GetCursor(nsIFrame *aFrame, nsIDOMCSSValue** aValue);

@@ -306,6 +306,7 @@ struct nsCSSDisplay : public nsCSSStruct  {
 
   /* RetroZilla (card 214) */
   nsCSSValue mFilter;
+  nsCSSValue mMixBlendMode;
 
   /* CSS Animations & Transitions */
   nsCSSValue mAnimationName;
@@ -361,6 +362,17 @@ struct nsCSSMargin : public nsCSSStruct  {
   nsCSSRect   mOutlineRadius; // (extension)
   nsCSSValue  mFloatEdge; // NEW
   nsCSSValue  mBoxShadow;
+  nsCSSValue  mBorderStartWidth;
+  nsCSSValue  mBorderStartStyle;
+  nsCSSValue  mBorderStartColor;
+  nsCSSValue  mBorderEndWidth;
+  nsCSSValue  mBorderEndStyle;
+  nsCSSValue  mBorderEndColor;
+  nsCSSValue  mBorderImageSource;
+  nsCSSValue  mBorderImageSlice;
+  nsCSSValue  mBorderImageWidth;
+  nsCSSValue  mBorderImageOutset;
+  nsCSSValue  mBorderImageRepeat;
 };
 
 struct nsRuleDataMargin : public nsCSSMargin {
@@ -383,6 +395,8 @@ struct nsCSSPosition : public nsCSSStruct  {
   nsCSSValue  mMaxHeight;
   nsCSSValue  mBoxSizing; // NEW
   nsCSSRect   mOffset;
+  nsCSSValue  mOffsetStart;
+  nsCSSValue  mOffsetEnd;
   nsCSSValue  mZIndex;
   /* RetroZilla: CSS Grid (card 030). Track/line/gap lists are stored as
      eCSSUnit_Array nsCSSValue members; single values as plain nsCSSValue. */

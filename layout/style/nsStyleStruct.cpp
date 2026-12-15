@@ -38,6 +38,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsStyleStruct.h"
+#include "imgIRequest.h"
 #include "nsCSSAnimationRuntime.h"
 #include "nsStyleConsts.h"
 #include "nsString.h"
@@ -476,6 +477,35 @@ nsRZBoxShadowItem::ListsEqual(const nsRZBoxShadowItem* aA,
   return aA == aB;
 }
 
+nsRZBorderImageData::nsRZBorderImageData()
+{
+}
+
+nsRZBorderImageData::nsRZBorderImageData(const nsRZBorderImageData& aOther)
+  : mSource(aOther.mSource),
+    mImageRequest(aOther.mImageRequest),
+    mSlice(aOther.mSlice),
+    mWidth(aOther.mWidth),
+    mOutset(aOther.mOutset),
+    mRepeat(aOther.mRepeat)
+{
+}
+
+nsRZBorderImageData::~nsRZBorderImageData()
+{
+}
+
+PRBool
+nsRZBorderImageData::Equals(const nsRZBorderImageData& aOther) const
+{
+  return mSource == aOther.mSource &&
+         mImageRequest == aOther.mImageRequest &&
+         mSlice == aOther.mSlice &&
+         mWidth == aOther.mWidth &&
+         mOutset == aOther.mOutset &&
+         mRepeat == aOther.mRepeat;
+}
+
 nsStyleBorder::nsStyleBorder(nsPresContext* aPresContext)
   : mComputedBorder(0, 0, 0, 0)
 {
@@ -489,6 +519,7 @@ nsStyleBorder::nsStyleBorder(nsPresContext* aPresContext)
 
   mBorderColors = nsnull;
   mBoxShadow = nsnull;
+  mBorderImage = nsnull;
 
   mBorderRadius.Reset();
 
@@ -500,6 +531,7 @@ nsStyleBorder::nsStyleBorder(const nsStyleBorder& aSrc)
   memcpy((nsStyleBorder*)this, &aSrc, sizeof(nsStyleBorder));
   mBorderColors = nsnull;
   mBoxShadow = nsnull;
+  mBorderImage = nsnull;
   if (aSrc.mBorderColors) {
     EnsureBorderColors();
     for (PRInt32 i = 0; i < 4; i++)
@@ -510,6 +542,9 @@ nsStyleBorder::nsStyleBorder(const nsStyleBorder& aSrc)
   }
   if (aSrc.mBoxShadow) {
     mBoxShadow = aSrc.mBoxShadow->CloneList();
+  }
+  if (aSrc.mBorderImage) {
+    mBorderImage = new nsRZBorderImageData(*aSrc.mBorderImage);
   }
 }
 
@@ -548,7 +583,9 @@ nsChangeHint nsStyleBorder::CalcDifference(const nsStyleBorder& aOther) const
 
     if (mBorderRadius != aOther.mBorderRadius ||
         !mBorderColors != !aOther.mBorderColors ||
-        !nsRZBoxShadowItem::ListsEqual(mBoxShadow, aOther.mBoxShadow)) {
+        !nsRZBoxShadowItem::ListsEqual(mBoxShadow, aOther.mBoxShadow) ||
+        !mBorderImage != !aOther.mBorderImage ||
+        (mBorderImage && aOther.mBorderImage && !mBorderImage->Equals(*aOther.mBorderImage))) {
       return NS_STYLE_HINT_VISUAL;
     }
 
@@ -1503,6 +1540,7 @@ nsStyleDisplay::nsStyleDisplay()
   mClipFlags = NS_STYLE_CLIP_AUTO;
   mClip.SetRect(0,0,0,0);
   mOpacity = 1.0f;
+  mMixBlendMode = NS_STYLE_MIX_BLEND_MODE_NORMAL;
   mAnimData = nsnull;
 }
 
@@ -1536,6 +1574,7 @@ nsStyleDisplay::nsStyleDisplay(const nsStyleDisplay& aSource)
   mObjectPosition = aSource.mObjectPosition;
   /* RetroZilla (card 214) */
   mFilter = aSource.mFilter;
+  mMixBlendMode = aSource.mMixBlendMode;
   mAnimData = aSource.mAnimData;
   if (mAnimData) {
     mAnimData->AddRef();
@@ -1555,7 +1594,8 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
       // might need to create a view to handle change from 1.0 to partial opacity
       || (mOpacity != aOther.mOpacity
           && ((mOpacity < 1.0) != (aOther.mOpacity < 1.0)))
-      || (HasFilter() != aOther.HasFilter()))
+      || (HasFilter() != aOther.HasFilter())
+      || (HasMixBlendMode() != aOther.HasMixBlendMode()))
     NS_UpdateHint(hint, nsChangeHint_ReconstructFrame);
 
   if (mFloats != aOther.mFloats)
@@ -1574,8 +1614,8 @@ nsChangeHint nsStyleDisplay::CalcDifference(const nsStyleDisplay& aOther) const
       || mOpacity != aOther.mOpacity)
     NS_UpdateHint(hint, nsChangeHint_SyncFrameView);
 
-  /* RetroZilla (card 214): active filter changes update the view and repaint */
-  if (!(mFilter == aOther.mFilter))
+  /* RetroZilla (card 214): active filter or blend mode changes update the view and repaint */
+  if (!(mFilter == aOther.mFilter) || mMixBlendMode != aOther.mMixBlendMode)
     NS_UpdateHint(hint, NS_CombineHint(nsChangeHint_SyncFrameView, nsChangeHint_RepaintFrame));
 
   /* RetroZilla (card 035/036): transform/object-fit/object-position changes

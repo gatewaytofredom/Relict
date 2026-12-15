@@ -532,6 +532,7 @@ nsCSSDisplay::nsCSSDisplay(const nsCSSDisplay& aCopy)
     mObjectFit(aCopy.mObjectFit),
     /* RetroZilla (card 214) */
     mFilter(aCopy.mFilter),
+    mMixBlendMode(aCopy.mMixBlendMode),
     mAnimationName(aCopy.mAnimationName),
     mAnimationDuration(aCopy.mAnimationDuration),
     mAnimationTimingFunction(aCopy.mAnimationTimingFunction),
@@ -613,7 +614,18 @@ nsCSSMargin::nsCSSMargin(const nsCSSMargin& aCopy)
     mOutlineOffset(aCopy.mOutlineOffset),
     mOutlineRadius(aCopy.mOutlineRadius),
     mFloatEdge(aCopy.mFloatEdge),
-    mBoxShadow(aCopy.mBoxShadow)
+    mBoxShadow(aCopy.mBoxShadow),
+    mBorderStartWidth(aCopy.mBorderStartWidth),
+    mBorderStartStyle(aCopy.mBorderStartStyle),
+    mBorderStartColor(aCopy.mBorderStartColor),
+    mBorderEndWidth(aCopy.mBorderEndWidth),
+    mBorderEndStyle(aCopy.mBorderEndStyle),
+    mBorderEndColor(aCopy.mBorderEndColor),
+    mBorderImageSource(aCopy.mBorderImageSource),
+    mBorderImageSlice(aCopy.mBorderImageSlice),
+    mBorderImageWidth(aCopy.mBorderImageWidth),
+    mBorderImageOutset(aCopy.mBorderImageOutset),
+    mBorderImageRepeat(aCopy.mBorderImageRepeat)
 {
   MOZ_COUNT_CTOR(nsCSSMargin);
 }
@@ -702,6 +714,8 @@ nsCSSPosition::nsCSSPosition(const nsCSSPosition& aCopy)
     mMaxHeight(aCopy.mMaxHeight),
     mBoxSizing(aCopy.mBoxSizing),
     mOffset(aCopy.mOffset),
+    mOffsetStart(aCopy.mOffsetStart),
+    mOffsetEnd(aCopy.mOffsetEnd),
     mZIndex(aCopy.mZIndex)
 {
   MOZ_COUNT_CTOR(nsCSSPosition);

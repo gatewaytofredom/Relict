@@ -1008,6 +1008,7 @@ pref("layout.css.pointer-events-html.enabled", true);
 pref("layout.css.text-shadow.enabled", true);
 pref("layout.css.intrinsic-sizing.enabled", true);
 pref("layout.css.calc-layout-time.enabled", true);
+pref("layout.css.blend-borderimage-rtl.enabled", true);
 
 // pref to permit users to make verified SOAP calls by default
 pref("capability.policy.default.SOAPCall.invokeVerifySourceHeader", "allAccess");
