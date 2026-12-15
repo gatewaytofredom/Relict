@@ -138,12 +138,12 @@ ta_storeElem(JSContext *cx, int type, PRUint8 *p, jsval v)
 
     switch (type) {
       case RZ_TA_INT8:
-        if (!JS_ValueToInt32(cx, v, &i32))
+        if (!JS_ValueToECMAInt32(cx, v, &i32))
             return JS_FALSE;
         p[0] = (PRUint8) (i32 & 0xFF);
         return JS_TRUE;
       case RZ_TA_UINT8:
-        if (!JS_ValueToInt32(cx, v, &i32))
+        if (!JS_ValueToECMAInt32(cx, v, &i32))
             return JS_FALSE;
         p[0] = (PRUint8) (i32 & 0xFF);
         return JS_TRUE;
@@ -154,14 +154,14 @@ ta_storeElem(JSContext *cx, int type, PRUint8 *p, jsval v)
         return JS_TRUE;
       case RZ_TA_INT16:
       case RZ_TA_UINT16:
-        if (!JS_ValueToInt32(cx, v, &i32))
+        if (!JS_ValueToECMAInt32(cx, v, &i32))
             return JS_FALSE;
         u16 = (PRUint16) (i32 & 0xFFFF);
         memcpy(p, &u16, 2);
         return JS_TRUE;
       case RZ_TA_INT32:
       case RZ_TA_UINT32:
-        if (!JS_ValueToInt32(cx, v, &i32))
+        if (!JS_ValueToECMAInt32(cx, v, &i32))
             return JS_FALSE;
         u32 = (PRUint32) i32;
         memcpy(p, &u32, 4);
@@ -1487,7 +1487,7 @@ ta_fill(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
                   &begin, &end);
 
     numVal = JSVAL_VOID;
-    JS_PUSH_TEMP_ROOT_VALUE(cx, numVal, &tvr);
+    JS_PUSH_TEMP_ROOT(cx, 1, &numVal, &tvr);
     if (!JS_NewNumberValue(cx, dval, &numVal)) {
         JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;

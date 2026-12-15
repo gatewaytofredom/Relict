@@ -513,10 +513,6 @@ ParseHTMLFromString(const PRUnichar *aStr,
   rv = NS_NewHTMLDocument(getter_AddRefs(document));
   NS_ENSURE_SUCCESS(rv, rv);
 
-  nsCOMPtr<nsIDocument> ctxDoc = do_QueryInterface(contextDoc);
-  if (ctxDoc) {
-    document->SetScriptHandlingObject(ctxDoc->GetScriptHandlingObject());
-  }
   document->SetDocumentURI(baseURI);
   document->SetBaseURI(baseURI);
   if (principal) {
@@ -737,9 +733,6 @@ nsDOMParser::ParseFromStream(nsIInputStream *stream,
     rv = NS_NewSVGDocument(getter_AddRefs(svgDoc));
     if (NS_FAILED(rv)) return NS_ERROR_FAILURE;
 
-    if (doc) {
-      svgDoc->SetScriptHandlingObject(doc->GetScriptHandlingObject());
-    }
     svgDoc->SetDocumentURI(baseURI);
     svgDoc->SetBaseURI(baseURI);
     domDocument = do_QueryInterface(svgDoc, &rv);
