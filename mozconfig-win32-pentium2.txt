@@ -89,8 +89,8 @@ export HOST_CXX="$_RZ_CROSS_DIR/host-g++"
 export HOST_CFLAGS="-O2 -D_X86_=1"
 export HOST_CXXFLAGS="-O2 -std=gnu++98 -D_X86_=1"
 
-export CFLAGS="-include $_RZ_CROSS_DIR/winshim.h -march=pentium2 -mtune=pentium2 -mno-sse -mno-sse2 -D_X86_=1 -O2 -fomit-frame-pointer -fno-math-errno -fcommon"
-export CXXFLAGS="-include $_RZ_CROSS_DIR/winshim.h -march=pentium2 -mtune=pentium2 -mno-sse -mno-sse2 -std=gnu++98 -D_X86_=1 -fpermissive -fno-delete-null-pointer-checks -fno-strict-aliasing -fcommon -O2 -fomit-frame-pointer -fno-math-errno -fcommon"
+export CFLAGS="-include $_RZ_CROSS_DIR/winshim.h -march=pentium2 -mtune=pentium2 -mno-sse -mno-sse2 -D_X86_=1 -O2 -fomit-frame-pointer -fno-math-errno -fno-strict-overflow -fcommon"
+export CXXFLAGS="-include $_RZ_CROSS_DIR/winshim.h -march=pentium2 -mtune=pentium2 -mno-sse -mno-sse2 -std=gnu++98 -D_X86_=1 -fpermissive -fno-delete-null-pointer-checks -fno-strict-aliasing -fno-strict-overflow -fcommon -O2 -fomit-frame-pointer -fno-math-errno -fcommon"
 export LDFLAGS="-static-libgcc -static-libstdc++"
 
 ac_add_options --target=i686-pc-mingw32
