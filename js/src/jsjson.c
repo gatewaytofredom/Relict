@@ -50,6 +50,7 @@
 #include "jsatom.h"
 #include "jscntxt.h"
 #include "jsbool.h"
+#include "jsexn.h"
 #include "jsfun.h"
 #include "jsinterp.h"
 #include "jslock.h"
@@ -593,6 +594,36 @@ json_writer_put_jsstr(JSONWriter *w, JSString *s)
 /* Forward declaration */
 static JSBool json_stringify_value(JSONWriter *w, jsval v, jsval *stack, jsuint depth);
 
+static JSBool
+json_throw_type_error(JSContext *cx, const char *message)
+{
+    JSObject *global, *ctor, *errObj;
+    jsval pv;
+    JSString *str;
+
+    global = JS_GetGlobalObject(cx);
+    if (!global || !JS_GetClassObject(cx, global, JSProto_TypeError, &ctor) ||
+        !ctor) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    if (!JS_GetProperty(cx, ctor, "prototype", &pv) || !JSVAL_IS_OBJECT(pv)) {
+        JS_ReportError(cx, "%s", message);
+        return JS_FALSE;
+    }
+    errObj = js_NewObject(cx, &js_ErrorClass, JSVAL_TO_OBJECT(pv), NULL);
+    if (!errObj)
+        return JS_FALSE;
+    str = JS_NewStringCopyZ(cx, message);
+    if (!str)
+        return JS_FALSE;
+    if (!JS_DefineProperty(cx, errObj, "message", STRING_TO_JSVAL(str),
+                           NULL, NULL, JSPROP_ENUMERATE))
+        return JS_FALSE;
+    JS_SetPendingException(cx, OBJECT_TO_JSVAL(errObj));
+    return JS_FALSE;
+}
+
 /* Check if v is in the ancestor stack (circular reference) */
 static JSBool
 json_check_circular(jsval *stack, jsuint depth, jsval v)
@@ -635,8 +666,7 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
 
     cx = w->cx;
     if (json_check_circular(stack, depth, OBJECT_TO_JSVAL(obj))) {
-        JS_ReportError(cx, "JSON.stringify: circular reference");
-        return JS_FALSE;
+        return json_throw_type_error(cx, "JSON.stringify: circular reference");
     }
     stack[depth] = OBJECT_TO_JSVAL(obj);
 
@@ -713,8 +743,7 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
 
     cx = w->cx;
     if (json_check_circular(stack, depth, OBJECT_TO_JSVAL(obj))) {
-        JS_ReportError(cx, "JSON.stringify: circular reference");
-        return JS_FALSE;
+        return json_throw_type_error(cx, "JSON.stringify: circular reference");
     }
     stack[depth] = OBJECT_TO_JSVAL(obj);
 
@@ -778,6 +807,10 @@ json_stringify_value(JSONWriter *w, jsval v, jsval *stack, jsuint depth)
         jsdouble d;
         char buf[64];
         d = *JSVAL_TO_DOUBLE(v);
+        if (!JSDOUBLE_IS_FINITE(d)) {
+            json_writer_puts(w, "null");
+            return JS_TRUE;
+        }
         if (d == (jsdouble)(jsint)d && d >= -2147483648.0 && d <= 2147483647.0) {
             JS_snprintf(buf, sizeof(buf), "%d", (int)d);
         } else {
