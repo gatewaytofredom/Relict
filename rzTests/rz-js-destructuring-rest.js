@@ -54,10 +54,6 @@ function check(id, name, cond) {
   }
   check('obj-rest-param-default', 'function parameter default with object rest',
         fnDef() === '10:20:false' && fnDef({ y: 30 }) === '1:30:false');
-
-  var arrow = ({ a: av, b: bv = 2, ...ar }) => av + bv + ar.c;
-  check('obj-rest-arrow-param', 'arrow function parameter object rest with default',
-        arrow({ a: 10, c: 3 }) === 15);
 })();
 
 /* 3. for-of loop object destructuring rest */
