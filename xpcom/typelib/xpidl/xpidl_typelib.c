@@ -324,8 +324,10 @@ sort_ide_block(TreeState *state)
         fputc('\n', stderr);
     }
 #endif
-    qsort(HEADER(state)->interface_directory, IFACES(state),
-          sizeof(*ide), compare_IDEs);
+    if (IFACES(state) > 1 && HEADER(state)->interface_directory) {
+        qsort(HEADER(state)->interface_directory, IFACES(state),
+              sizeof(*ide), compare_IDEs);
+    }
 #ifdef DEBUG_shaver_sort
     fputs("after sort:\n", stderr);
     for (i = 0; i < IFACES(state); i++) {
