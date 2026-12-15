@@ -17,15 +17,15 @@ Pre-built binaries are on **[GitHub Releases](https://github.com/gatewaytofredom
 
 | Feature | Status | Notes |
 | :--- | :---: | :--- |
-| **CSS Layout** | Yes | Grid, Flexbox, `position: sticky`, `aspect-ratio`, `min/max/clamp`, `min/max/fit-content`, `ch` |
-| **CSS Cascade & Styling** | Yes | Variables (`--*`, `light-dark()`), `@layer`, Nesting, `:is()`/`:where()`, Media Queries L4, `unset`/`revert`, `oklch`/`oklab`/`hwb`, gradients |
-| **CSS Transforms & Animations** | ~ | 2D `transform`, `@keyframes`, transitions, `CSS.supports()`; no 3D transforms |
-| **Web Fonts (`@font-face`)** | ~ | Parsing supported; live WOFF/TTF loading partial |
-| **JavaScript (ES6+)** | ~ | `let`/`const`, classes, arrows, destructuring, spread, `?.`/`??`, `Promise`, `async`/`await`, generators, ES modules, `Map`/`Set`/`WeakMap`, `JSON`; no `TypedArray`, `Proxy`, or Wasm |
-| **DOM & Web APIs** | Yes | `fetch`, `WebSocket`, `URL`, `querySelector`, `classList`, `Mutation`/`Intersection`/`ResizeObserver`, `localStorage`, `crypto.getRandomValues` |
-| **HTML5 & Graphics** | Yes | HTML5 parser & elements (`<dialog>`, `<details>`, `<template>`, `<picture>`), inline SVG, Canvas 2D, JPEG/PNG/GIF (MMX fast paths) |
-| **Networking & TLS** | Yes | HTTP/2 (ALPN, multiplexing, flow control) and modern TLS |
-| **WebP & Media Playback** | No | No WebP decoder or `<video>`/`<audio>` playback |
+| **CSS Layout** | Yes | Grid (longhands, RTL), Flexbox (`gap`, RTL), `position: sticky`, `aspect-ratio`, `min/max/clamp`, `min/max/fit-content`, `ch`, `object-fit`/`object-position`, `border-image` |
+| **CSS Cascade & Styling** | Yes | `--*` vars, `light-dark()`, `@layer`, Nesting, `@container`, `@supports`, `:is()`/`:where()`/`:has()`, Media Queries L4, `unset`/`revert`, `oklch`/`oklab`/`hwb`/`color-mix()`, `round()`/`abs()`, `filter`, `mix-blend-mode`, gradients |
+| **CSS Transforms & Animations** | ~ | 2D `transform` (3D functions projected to 2D), `@keyframes`, transitions, `CSS.supports()`; no perspective/3D rotation |
+| **Web Fonts (`@font-face`)** | Yes | Async WOFF2, WOFF, and TTF/OTF loading with family/weight/style matching |
+| **JavaScript (ES6-ES2023)** | ~ | `let`/`const` TDZ, classes (private fields, static blocks), arrows, destructuring, spread, `?.`/`??`/`??=`, `Promise`, `async`/`await`, generators/`for-await-of`, ES modules, `Map`/`Set`/`WeakMap`/`WeakSet`, `TypedArray`/`ArrayBuffer`/`DataView`, `Proxy`/`Reflect`, `Symbol`, RegExp lookbehind/`\p{}`, `JSON`, ES2023 Array/Object methods; no `BigInt`, Wasm, or JIT |
+| **DOM & Web APIs** | Yes | `fetch`/`Headers`/`AbortController`, XHR2/CORS, `FormData`, `Blob`/`File`/`blob:`, `WebSocket`, `URL`/`URLSearchParams`, `querySelector`, `classList`, `Mutation`/`Intersection`/`ResizeObserver`, Shadow DOM/Custom Elements, `history.pushState`, `matchMedia`, `postMessage`/`MessageChannel`, `TextEncoder`/`TextDecoder`, `Intl`, `structuredClone`, `localStorage`, `crypto.getRandomValues`; no WebGL/WebRTC/WebAudio/Service Workers/IndexedDB |
+| **HTML5 & Graphics** | Yes | HTML5 parser & elements (`<dialog>`, `<details>`, `<template>`, `<picture>`, `<math>`, HTML5 entities), inline SVG (`<use>`/`<a>`), SVG-in-`<img>`, Canvas 2D (text, transforms, `ImageData`, `toBlob`), WebP, APNG, JPEG (EXIF), PNG, GIF, PNG-in-ICO (MMX fast paths) |
+| **Networking & TLS** | Yes | HTTP/2 (ALPN, multiplexing, flow control), Brotli (`br`), CORS, `SameSite` cookies, `Referrer-Policy`, modern TLS (TLS 1.3) |
+| **Video & Audio Playback** | No | Minimal `HTMLMediaElement` DOM stub only; no `<video>`/`<audio>` decoding or playback |
 | **Heavy SPAs & Anti-Bot Walls** | No | YouTube player, Discord, Google Docs, and JS anti-bot challenges |
 | **Modern OS Sandbox** | No | Single-process Gecko 1.8.1; use for general browsing, not banking |
 
