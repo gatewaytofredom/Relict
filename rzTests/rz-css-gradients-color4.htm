@@ -67,10 +67,10 @@ try {
   var g5 = decl('#g5', 'background-image');
   check('gradient with #RGBA/#RRGGBBAA stops parses',
         g5.indexOf('rgb(0, 255, 0)') != -1 && g5.indexOf('rgb(0, 0, 0)') != -1);
-  check('#0f08 parses to rgb(0, 255, 0)', cs('h1').color == 'rgb(0, 255, 0)');
-  check('#f008 parses to rgb(255, 0, 0)', cs('h2').color == 'rgb(255, 0, 0)');
-  check('#000000F2 parses to rgb(0, 0, 0)', cs('h3').backgroundColor == 'rgb(0, 0, 0)');
-  check('#11223344 parses to rgb(17, 34, 51)', cs('h4').color == 'rgb(17, 34, 51)');
+  check('#0f08 parses to rgba(0, 255, 0, 0.533)', cs('h1').color == 'rgba(0, 255, 0, 0.533)');
+  check('#f008 parses to rgba(255, 0, 0, 0.533)', cs('h2').color == 'rgba(255, 0, 0, 0.533)');
+  check('#000000F2 parses to rgba(0, 0, 0, 0.95)', cs('h3').backgroundColor == 'rgba(0, 0, 0, 0.95)');
+  check('#11223344 parses to rgba(17, 34, 51, 0.267)', cs('h4').color == 'rgba(17, 34, 51, 0.267)');
   check('color-mix(in srgb, red 50%, blue 50%) = rgb(128, 0, 128)', cs('m1').color == 'rgb(128, 0, 128)');
   check('color-mix(in srgb, red, blue) defaults 50/50 = rgb(128, 0, 128)', cs('m2').color == 'rgb(128, 0, 128)');
   check('color-mix(in srgb, white 25%, black) = rgb(64, 64, 64)', cs('m3').color == 'rgb(64, 64, 64)');
@@ -80,7 +80,7 @@ try {
   check('oklch(70% 0.1 30) = rgb(213, 134, 121)', cs('o4').color == 'rgb(213, 134, 121)');
   check('oklab(1 0 0) = rgb(255, 255, 255)', cs('o5').color == 'rgb(255, 255, 255)');
   check('oklab(0.5 0.1 -0.1) = rgb(129, 69, 154)', cs('o6').color == 'rgb(129, 69, 154)');
-  check('oklch(100% 0 0 / 0.5) alpha syntax parses', cs('o7').color == 'rgb(255, 255, 255)');
+  check('oklch(100% 0 0 / 0.5) alpha syntax parses', cs('o7').color == 'rgba(255, 255, 255, 0.5)');
 } catch (ex) {
   check('exception: ' + ex, false);
 }

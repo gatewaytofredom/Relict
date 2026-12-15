@@ -211,27 +211,32 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
           return PR_FALSE;
         }
         if (ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
-          // Comma-separated: rgb(r, g, b) or rgba(r, g, b, a)
-          if (!ParseColorComponent(aErrorCode, g, type, ',')) {
+          // Comma-separated: rgb(r, g, b) or rgba(r, g, b, a). CSS Color 4
+          // makes rgb() and rgba() aliases, so either takes an optional alpha.
+          if (!ParseColorComponent(aErrorCode, g, type, ',') ||
+              !ParseColorComponent(aErrorCode, b, type, 0)) {
             return PR_FALSE;
           }
-          if (!isRgba) {
-            if (ParseColorComponent(aErrorCode, b, type, ')')) {
-              aValue.SetColorValue(NS_RGB(r, g, b));
-              return PR_TRUE;
-            }
-          } else {
-            if (ParseColorComponent(aErrorCode, b, type, ',') &&
-                ParseColorOpacity(aErrorCode, a)) {
-              aValue.SetColorValue(NS_RGBA(r, g, b, a));
-              return PR_TRUE;
-            }
+          if (ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
+            aValue.SetColorValue(NS_RGB(r, g, b));
+            return PR_TRUE;
+          }
+          if ((isRgba || mHandleAlphaColors) &&
+              ExpectSymbol(aErrorCode, ',', PR_TRUE) &&
+              ParseColorOpacity(aErrorCode, a)) {
+            aValue.SetColorValue(NS_RGBA(r, g, b, a));
+            return PR_TRUE;
           }
           return PR_FALSE;
         }
-        // Space-separated CSS Color 4: rgb(r g b) or rgb(r g b / a)
-        if (!ParseColorComponent(aErrorCode, g, type, 0) ||
-            !ParseColorComponent(aErrorCode, b, type, 0)) {
+        // Space-separated CSS Color 4: rgb(r g b) or rgb(r g b / a). This
+        // syntax may mix numbers and percentages, so reset the type.
+        type = COLOR_TYPE_UNKNOWN;
+        if (!ParseColorComponent(aErrorCode, g, type, 0)) {
+          return PR_FALSE;
+        }
+        type = COLOR_TYPE_UNKNOWN;
+        if (!ParseColorComponent(aErrorCode, b, type, 0)) {
           return PR_FALSE;
         }
         if (ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
@@ -256,19 +261,9 @@ PRBool CSSParserImpl::ParseColor(nsresult& aErrorCode, nsCSSValue& aValue)
       else if (mToken.mIdent.LowerCaseEqualsLiteral("-moz-hsla") ||
                (mHandleAlphaColors && mToken.mIdent.LowerCaseEqualsLiteral("hsla"))) {
         // hsla ( hue , saturation , lightness , opacity ) or hsla(h s l [/ a])
-        if (ParseHSLColor(aErrorCode, rgba, ',')) {
-          // Comma-separated hsla(..., a) still needs the 4th alpha component
-          // when ParseHSLColor stopped at ','. For space-separated hsla(h s l)
-          // or hsla(h s l / a), ParseHSLColor already consumed ')'.
-          if (eCSSToken_Symbol == mToken.mType && ',' == mToken.mSymbol) {
-            PRUint8 a;
-            if (ParseColorOpacity(aErrorCode, a)) {
-              aValue.SetColorValue(NS_RGBA(NS_GET_R(rgba), NS_GET_G(rgba),
-                                           NS_GET_B(rgba), a));
-              return PR_TRUE;
-            }
-            return PR_FALSE;
-          }
+        // CSS Color 4 makes hsl() and hsla() aliases: ParseHSLColor takes
+        // the optional alpha in both syntaxes and consumes the ')'.
+        if (ParseHSLColor(aErrorCode, rgba, ')')) {
           aValue.SetColorValue(rgba);
           return PR_TRUE;
         }
@@ -627,11 +622,7 @@ PRBool CSSParserImpl::ParseColorComponent(nsresult& aErrorCode,
         NS_NOTREACHED("Someone forgot to add the new color component type in here");
     }
 
-    if (!mToken.mIntegerValid && aStop != 0) {
-      REPORT_UNEXPECTED_TOKEN(PEExpectedInt);
-      UngetToken();
-      return PR_FALSE;
-    }
+    // CSS Color 4 allows non-integer numbers in every rgb() syntax.
     value = tk->mNumber;
     break;
   case eCSSToken_Percentage:
@@ -658,7 +649,7 @@ PRBool CSSParserImpl::ParseColorComponent(nsresult& aErrorCode,
   if (aStop == 0 || ExpectSymbol(aErrorCode, aStop, PR_TRUE)) {
     if (value < 0.0f) value = 0.0f;
     if (value > 255.0f) value = 255.0f;
-    aComponent = (PRUint8) value;
+    aComponent = (PRUint8) NSToIntRound(value);
     return PR_TRUE;
   }
   const PRUnichar stopString[] = { PRUnichar(aStop), PRUnichar(0) };
@@ -1088,9 +1079,18 @@ PRBool CSSParserImpl::ParseHSLColor(nsresult& aErrorCode, nscolor& aColor,
   if (l > 1.0f) l = 1.0f;
         
   if (commaSep) {
-    if (ExpectSymbol(aErrorCode, aStop, PR_TRUE)) {
+    if (ExpectSymbol(aErrorCode, ')', PR_TRUE)) {
       aColor = NS_HSL2RGB(h, s, l);
       return PR_TRUE;
+    }
+    if (ExpectSymbol(aErrorCode, ',', PR_TRUE)) {
+      PRUint8 a = 255;
+      if (ParseColorOpacity(aErrorCode, a)) {
+        nscolor rgb = NS_HSL2RGB(h, s, l);
+        aColor = NS_RGBA(NS_GET_R(rgb), NS_GET_G(rgb), NS_GET_B(rgb), a);
+        return PR_TRUE;
+      }
+      return PR_FALSE;
     }
   } else {
     if (ExpectSymbol(aErrorCode, ')', PR_TRUE)) {

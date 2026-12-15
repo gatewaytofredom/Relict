@@ -45,7 +45,7 @@
 nsDOMCSSRGBColor::nsDOMCSSRGBColor(nsIDOMCSSPrimitiveValue* aRed,
                                    nsIDOMCSSPrimitiveValue* aGreen,
                                    nsIDOMCSSPrimitiveValue* aBlue)
-  : mRed(aRed), mGreen(aGreen), mBlue(aBlue)
+  : mAlpha(255), mRed(aRed), mGreen(aGreen), mBlue(aBlue)
 {
 }
 

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas: getImageData/putImageData use straight (not premultiplied) alpha</title>
+</head>
+<body>
+<canvas id="c" width="4" height="4"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function near(p, want, tol) {
+    var i;
+    for (i = 0; i < 4; i++) {
+      if (Math.abs(p[i] - want[i]) > tol) return false;
+    }
+    return true;
+  }
+  function px(ctx, x, y) {
+    var d = ctx.getImageData(x, y, 1, 1).data;
+    return [d[0], d[1], d[2], d[3]];
+  }
+  function check(id, got, want, tol, desc) {
+    out.push((near(got, want, tol) ? "PASS" : "FAIL") + " [" + id + "]: " + desc +
+             " (got " + got.join(",") + " want " + want.join(",") + ")");
+  }
+  try {
+    var ctx = document.getElementById("c").getContext("2d");
+    ctx.clearRect(0, 0, 4, 4);
+
+    ctx.fillStyle = "rgba(255, 0, 0, 0.5)";
+    ctx.fillRect(0, 0, 1, 1);
+    check("get-half-red", px(ctx, 0, 0), [255, 0, 0, 128], 1,
+          "half transparent red reads back unpremultiplied");
+
+    ctx.fillStyle = "rgba(0, 128, 255, 0.25)";
+    ctx.fillRect(1, 0, 1, 1);
+    check("get-quarter", px(ctx, 1, 0), [0, 128, 255, 64], 3,
+          "quarter alpha color reads back unpremultiplied");
+
+    check("get-clear", px(ctx, 2, 0), [0, 0, 0, 0], 0, "untouched pixel is 0,0,0,0");
+
+    ctx.fillStyle = "rgb(10, 20, 30)";
+    ctx.fillRect(3, 0, 1, 1);
+    check("get-opaque", px(ctx, 3, 0), [10, 20, 30, 255], 0, "opaque pixel unchanged");
+
+    var img = ctx.createImageData ? ctx.createImageData(1, 1) : ctx.getImageData(0, 1, 1, 1);
+    img.data[0] = 200; img.data[1] = 100; img.data[2] = 50; img.data[3] = 128;
+    ctx.putImageData(img, 0, 1);
+    check("put-roundtrip", px(ctx, 0, 1), [200, 100, 50, 128], 2,
+          "putImageData then getImageData keeps straight alpha values");
+
+    /* A put pixel must composite like the same color drawn with fillRect. */
+    ctx.fillStyle = "rgba(200, 100, 50, " + (128 / 255) + ")";
+    ctx.fillRect(1, 1, 1, 1);
+    check("put-matches-fill", px(ctx, 0, 1), px(ctx, 1, 1), 1,
+          "putImageData pixel matches the same color painted by fillRect");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

@@ -981,7 +981,9 @@ nsRuleNode::GetTextData(nsStyleContext* aContext)
   nsRuleData ruleData(eStyleStruct_Text, mPresContext, aContext);
   ruleData.mTextData = &textData;
 
-  return WalkRuleTree(eStyleStruct_Text, aContext, &ruleData, &textData);
+  const nsStyleStruct* res = WalkRuleTree(eStyleStruct_Text, aContext, &ruleData, &textData);
+  textData.mTextShadow = nsnull; // We are sharing with some style rule.  It really owns the data.
+  return res;
 }
 
 const nsStyleStruct*
@@ -4852,8 +4854,10 @@ nsRuleNode::ComputeContentData(nsStyleStruct* aStartStruct,
   if (contentValue) {
     if (eCSSUnit_Normal == contentValue->mValue.GetUnit() ||
 	    eCSSUnit_None == contentValue->mValue.GetUnit() ||
-        eCSSUnit_Initial == contentValue->mValue.GetUnit()) {
-      // "normal", "none", and "initial" all mean no content
+        eCSSUnit_Initial == contentValue->mValue.GetUnit() ||
+        eCSSUnit_Unset == contentValue->mValue.GetUnit()) {
+      // "normal", "none", "initial" and "unset" (content is not inherited)
+      // all mean no content
       content->AllocateContents(0);
     }
     else if (eCSSUnit_Inherit == contentValue->mValue.GetUnit()) {
@@ -4930,7 +4934,8 @@ nsRuleNode::ComputeContentData(nsStyleStruct* aStartStruct,
   nsCSSCounterData* ourIncrement = contentData.mCounterIncrement;
   if (ourIncrement) {
     if (eCSSUnit_None == ourIncrement->mCounter.GetUnit() ||
-        eCSSUnit_Initial == ourIncrement->mCounter.GetUnit()) {
+        eCSSUnit_Initial == ourIncrement->mCounter.GetUnit() ||
+        eCSSUnit_Unset == ourIncrement->mCounter.GetUnit()) {
       content->AllocateCounterIncrements(0);
     }
     else if (eCSSUnit_Inherit == ourIncrement->mCounter.GetUnit()) {
@@ -4973,7 +4978,8 @@ nsRuleNode::ComputeContentData(nsStyleStruct* aStartStruct,
   nsCSSCounterData* ourReset = contentData.mCounterReset;
   if (ourReset) {
     if (eCSSUnit_None == ourReset->mCounter.GetUnit() ||
-        eCSSUnit_Initial == ourReset->mCounter.GetUnit()) {
+        eCSSUnit_Initial == ourReset->mCounter.GetUnit() ||
+        eCSSUnit_Unset == ourReset->mCounter.GetUnit()) {
       content->AllocateCounterResets(0);
     }
     else if (eCSSUnit_Inherit == ourReset->mCounter.GetUnit()) {

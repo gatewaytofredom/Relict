@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>unset on content, counter-increment and counter-reset</title>
+<style>
+  .gen { display: inline-block; }
+  .gen::before { content: "XXXXXXXX"; }
+  .gen.unset-content::before { content: unset; }
+  .ctr { counter-increment: rzc 2; counter-reset: rzd 5; }
+  .ctr.unset-counters { counter-increment: unset; counter-reset: unset; }
+  .reset-me { counter-increment: rzr 1; counter-reset: rzs 3; }
+  .reset-me::before { content: "R"; }
+  .reset-me.u { counter-increment: unset; counter-reset: unset; }
+  .reset-me.u::before { content: unset; }
+</style>
+</head>
+<body>
+<span class="gen" id="ref"></span>
+<span class="gen unset-content" id="uc"></span>
+<div class="ctr" id="c-ref">c</div>
+<div class="ctr unset-counters" id="c-unset">c</div>
+<div id="many"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var refW = document.getElementById("ref").offsetWidth;
+    var ucW = document.getElementById("uc").offsetWidth;
+    assert("content-unset", refW > 0 && ucW === 0,
+           "content: unset removes ::before (ref=" + refW + " unset=" + ucW + ")");
+
+    var csRef = getComputedStyle(document.getElementById("c-ref"), null);
+    var csUnset = getComputedStyle(document.getElementById("c-unset"), null);
+    assert("counter-unset",
+           csRef.getPropertyValue("counter-increment") !== "none" &&
+           csUnset.getPropertyValue("counter-increment") === "none" &&
+           csUnset.getPropertyValue("counter-reset") === "none",
+           "counter-increment/reset: unset compute to none (ref inc=" +
+           csRef.getPropertyValue("counter-increment") + " unset inc=" +
+           csUnset.getPropertyValue("counter-increment") + " reset=" +
+           csUnset.getPropertyValue("counter-reset") + ")");
+
+    /* content: unset used to leave the content type uninitialized and
+       crash while restyling. Build many unset elements and restyle them. */
+    var many = document.getElementById("many");
+    var i;
+    for (i = 0; i < 40; i++) {
+      var d = document.createElement("div");
+      d.className = "reset-me u";
+      d.appendChild(document.createTextNode("r" + i));
+      many.appendChild(d);
+    }
+    for (i = 0; i < 10; i++) {
+      document.body.className = (i % 2) ? "odd" : "even";
+      many.style.color = (i % 2) ? "rgb(0, 0, 255)" : "rgb(0, 128, 0)";
+      document.body.offsetWidth;
+    }
+    var csReset = getComputedStyle(many.firstChild, null);
+    assert("unset-restyle",
+           csReset.getPropertyValue("counter-increment") === "none" &&
+           csReset.getPropertyValue("counter-reset") === "none",
+           "unset elements survive restyles (inc=" +
+           csReset.getPropertyValue("counter-increment") + ")");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

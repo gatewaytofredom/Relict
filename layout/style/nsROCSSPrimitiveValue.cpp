@@ -238,7 +238,12 @@ nsROCSSPrimitiveValue::GetCssText(nsAString& aCssText)
         NS_NAMED_LITERAL_STRING(comma, ", ");
         nsCOMPtr<nsIDOMCSSPrimitiveValue> colorCSSValue;
         nsAutoString colorValue;
-        tmpStr.AssignLiteral("rgb(");
+        PRUint8 alpha = mValue.mColor->Alpha();
+        if (alpha == 255) {
+          tmpStr.AssignLiteral("rgb(");
+        } else {
+          tmpStr.AssignLiteral("rgba(");
+        }
 
         // get the red component
         result = mValue.mColor->GetRed(getter_AddRefs(colorCSSValue));
@@ -265,7 +270,22 @@ nsROCSSPrimitiveValue::GetCssText(nsAString& aCssText)
         result = colorCSSValue->GetCssText(colorValue);
         if (NS_FAILED(result))
           break;
-        tmpStr.Append(colorValue + NS_LITERAL_STRING(")"));
+        tmpStr.Append(colorValue);
+        if (alpha != 255) {
+          // Shortest of 2 or 3 decimals that maps back to the same byte.
+          char buf[16];
+          float a = alpha / 255.0f;
+          float a2 = NSToIntRound(a * 100.0f) / 100.0f;
+          if (NSToIntRound(a2 * 255.0f) == alpha) {
+            PR_snprintf(buf, sizeof(buf), "%g", a2);
+          } else {
+            PR_snprintf(buf, sizeof(buf), "%g",
+                        NSToIntRound(a * 1000.0f) / 1000.0f);
+          }
+          tmpStr.Append(comma);
+          tmpStr.AppendASCII(buf);
+        }
+        tmpStr.Append(NS_LITERAL_STRING(")"));
 
         break;
       }
