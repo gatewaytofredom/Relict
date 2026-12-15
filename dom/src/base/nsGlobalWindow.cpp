@@ -5232,11 +5232,20 @@ nsGlobalWindow::Atob(const nsAString& aAsciiBase64String,
     return NS_ERROR_OUT_OF_MEMORY;
   }
 
-  PRUint32 dataLen = aAsciiBase64String.Length();
+  PRUint32 rawLen = aAsciiBase64String.Length();
+  PRUint32 dataLen = 0;
+  PRUint32 i;
+  for (i = 0; i < rawLen; ++i) {
+    char c = base64[i];
+    if (c != ' ' && c != '\t' && c != '\n' && c != '\f' && c != '\r') {
+      base64[dataLen++] = c;
+    }
+  }
+  base64[dataLen] = '\0';
 
   PRInt32 resultLen = dataLen;
-  if (!aAsciiBase64String.IsEmpty() && base64[dataLen - 1] == '=') {
-    if (aAsciiBase64String.Length() > 1 && base64[dataLen - 2] == '=') {
+  if (dataLen > 0 && base64[dataLen - 1] == '=') {
+    if (dataLen > 1 && base64[dataLen - 2] == '=') {
       resultLen = dataLen - 2;
     } else {
       resultLen = dataLen - 1;
@@ -5250,7 +5259,7 @@ nsGlobalWindow::Atob(const nsAString& aAsciiBase64String,
   if (!bin_data) {
     nsMemory::Free(base64);
 
-    return NS_ERROR_OUT_OF_MEMORY;
+    return NS_ERROR_DOM_INVALID_CHARACTER_ERR;
   }
 
   CopyASCIItoUCS2(Substring(bin_data, bin_data + resultLen), aBinaryData);

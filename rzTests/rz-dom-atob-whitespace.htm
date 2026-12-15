@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla window.atob() ASCII Whitespace Stripping Test</title>
+</head>
+<body>
+  <h1>RetroZilla window.atob() ASCII Whitespace Stripping Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, name, cond) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+
+    function isInvalidCharError(e) {
+      if (!e) return false;
+      if (typeof DOMException !== 'undefined' && e.code === DOMException.INVALID_CHARACTER_ERR) {
+        return true;
+      }
+      if (e.code === 5) return true;
+      if (e.name === 'InvalidCharacterError' || e.name === 'NS_ERROR_DOM_INVALID_CHARACTER_ERR') {
+        return true;
+      }
+      return false;
+    }
+
+    function expectInvalidChar(id, name, input) {
+      var threw = false;
+      var err = null;
+      try {
+        atob(input);
+      } catch (e) {
+        threw = true;
+        err = e;
+      }
+      check(id, name + (threw ? ' (got ' + (err && err.name) + ' code=' + (err && err.code) + ')' : ' (did not throw)'),
+            threw && isInvalidCharError(err));
+    }
+
+    try {
+      var wsRes = null;
+      var wsThrew = false;
+      try {
+        wsRes = atob(' Zm \n 9v \t ');
+      } catch (e1) {
+        wsThrew = true;
+      }
+      check('atob-whitespace', "atob(' Zm \\n 9v \\t ') returns 'foo' without throwing",
+            !wsThrew && wsRes === 'foo');
+
+      check('atob-all-ascii-ws', 'atob strips all HTML ASCII whitespace (\\t, \\n, \\f, \\r, space)',
+            atob(' \t\n\f\r Z\tg\n=\f=\r ') === 'f');
+
+      check('atob-whitespace-only', 'atob of only ASCII whitespace returns empty string',
+            atob(' \t\n\f\r ') === '');
+
+      check('atob-multiline-pem', 'atob decodes multiline CRLF/LF base64 payload',
+            atob('SGVs\r\nbG8s\nIHdv\ncmxk\nIQ==') === 'Hello, world!');
+
+      expectInvalidChar('atob-invalid', 'atob("!!!notbase64!!!") throws InvalidCharacterError', '!!!notbase64!!!');
+      expectInvalidChar('atob-invalid-tail', 'atob("Zm9v!") throws InvalidCharacterError', 'Zm9v!');
+      expectInvalidChar('atob-invalid-len1', 'atob("a") throws InvalidCharacterError', 'a');
+      expectInvalidChar('atob-invalid-nonlatin1', 'atob("\\u0100") throws InvalidCharacterError', '\u0100');
+      expectInvalidChar('atob-invalid-vtab', 'atob("\\vZm9v") does not strip vertical tab', '\vZm9v');
+      expectInvalidChar('atob-invalid-nbsp', 'atob("\\u00a0Zm9v") does not strip NBSP', '\u00a0Zm9v');
+    } catch (e) {
+      check('atob-unexpected', 'unexpected exception: ' + e, false);
+    }
+
+    var summary = document.createElement('div');
+    summary.appendChild(document.createTextNode('SUMMARY: failures=' + failures));
+    document.getElementById('results').appendChild(summary);
+  </script>
+</body>
+</html>
