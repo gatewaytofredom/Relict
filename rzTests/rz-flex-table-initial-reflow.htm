@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Flex item table initial reflow on resize</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; }
+  iframe { border: 0; height: 220px; display: block; }
+  .col { display: flex; flex-direction: column; width: 420px; }
+  .col.wide { width: 720px; }
+  .dyn { width: calc(100% - 20px); margin-left: 20px; border-spacing: 0; }
+  .dyn.linear, .dyn.linear tbody, .dyn.linear tr, .dyn.linear td { display: block; }
+  .dyn.linear td.num { display: inline; }
+  .dyn td { border-bottom: 1px solid #99c; padding: 4px 8px; }
+  .dyn td.num { vertical-align: middle; width: 80px; }
+</style>
+</head>
+<body>
+<iframe id="frame" style="width: 500px"></iframe>
+<div id="col" class="col">
+  <table id="dyn" class="dyn linear">
+    <tbody>
+      <tr>
+        <td>Line 1<br>Line 2<br>Line 3</td>
+        <td class="num">3394</td>
+        <td class="num">28482</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<pre id="out"></pre>
+<script>
+(function() {
+  var log = [];
+  function assert(id, cond, detail) {
+    log.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  function finish() {
+    document.getElementById("out").textContent = log.join("\n");
+    if (window.rzTestDone) window.rzTestDone();
+  }
+
+  var frame = document.getElementById("frame");
+  var iframeHtml = '<!DOCTYPE html><html><head><style>' +
+    'body { margin: 0; font: 14px sans-serif; }' +
+    '.root { display: flex; flex-direction: column; min-height: 100vh; }' +
+    '.wrap { display: flex; flex: 1 0 auto; flex-direction: column; width: 100%; box-sizing: border-box; }' +
+    '.main { display: flex; flex: 1 0 auto; flex-direction: column; }' +
+    '.t { margin-left: 20px; width: calc(100% - 20px); border-spacing: 0; }' +
+    '.t td { border-bottom: 1px solid #99c; padding: 4px 8px; }' +
+    '.t td.num { vertical-align: middle; width: 80px; }' +
+    '.t td.post { vertical-align: middle; width: 25vw; }' +
+    '@media (max-width: 767px) {' +
+    '  .t, .t tbody, .t tr, .t td { display: block; }' +
+    '  .t td.num { display: inline; }' +
+    '}' +
+    '</style></head><body>' +
+    '<div class="root"><div class="wrap"><main class="main">' +
+    '  <table id="tbl" class="t"><tbody><tr>' +
+    '    <td>Line 1<br>Line 2<br>Line 3</td>' +
+    '    <td class="num">3394</td>' +
+    '    <td class="post">Post title<br>Yesterday</td>' +
+    '  </tr></tbody></table>' +
+    '</main></div></div></body></html>';
+
+  window.addEventListener("load", function() {
+    var doc = frame.contentDocument;
+    doc.open();
+    doc.write(iframeHtml);
+    doc.close();
+
+    // Force initial layout at 500px (linearized block/inline mode)
+    var initialW = doc.getElementById("tbl").getBoundingClientRect().width;
+    assert("iframe-initial-linear", initialW > 0 && initialW <= 500,
+           "initial width=" + Math.round(initialW));
+
+    // Resize iframe across @media breakpoint (500px -> 900px) so the table
+    // is reconstructed with NS_FRAME_FIRST_REFLOW during a flex Resize reflow.
+    frame.style.width = "900px";
+    var tr = doc.querySelector("#tbl tbody tr");
+    var tds = tr.querySelectorAll("td");
+    var rh = Math.round(tr.getBoundingClientRect().height);
+    var c0 = Math.round(tds[0].getBoundingClientRect().height);
+    var c1 = Math.round(tds[1].getBoundingClientRect().height);
+    var c2 = Math.round(tds[2].getBoundingClientRect().height);
+
+    assert("iframe-row-height", rh >= 45, "row height=" + rh);
+    assert("iframe-cell0-matches-row", Math.abs(c0 - rh) <= 1, "c0=" + c0 + " rh=" + rh);
+    assert("iframe-cell1-matches-row", Math.abs(c1 - rh) <= 1, "c1=" + c1 + " rh=" + rh);
+    assert("iframe-cell2-matches-row", Math.abs(c2 - rh) <= 1, "c2=" + c2 + " rh=" + rh);
+
+    // Also verify dynamic class switch + flex container resize in main doc
+    var col = document.getElementById("col");
+    var dyn = document.getElementById("dyn");
+    col.getBoundingClientRect();
+    col.className = "col wide";
+    dyn.className = "dyn";
+    var dtr = dyn.querySelector("tbody tr");
+    var dtds = dtr.querySelectorAll("td");
+    var drh = Math.round(dtr.getBoundingClientRect().height);
+    var dc0 = Math.round(dtds[0].getBoundingClientRect().height);
+    var dc1 = Math.round(dtds[1].getBoundingClientRect().height);
+    var dc2 = Math.round(dtds[2].getBoundingClientRect().height);
+
+    assert("dyn-cell0-matches-row", Math.abs(dc0 - drh) <= 1, "dc0=" + dc0 + " drh=" + drh);
+    assert("dyn-cell1-matches-row", Math.abs(dc1 - drh) <= 1, "dc1=" + dc1 + " drh=" + drh);
+    assert("dyn-cell2-matches-row", Math.abs(dc2 - drh) <= 1, "dc2=" + dc2 + " drh=" + drh);
+
+    finish();
+  }, false);
+})();
+</script>
+</body>
+</html>

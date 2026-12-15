@@ -291,6 +291,9 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
       RZApplyBlockifiedInlineSize(child, *childRS, availW, widthDefinite,
                                   availH, heightDefinite, PR_FALSE);
       nsReflowStatus childStatus = NS_FRAME_COMPLETE;
+      if (child->GetStateBits() & NS_FRAME_FIRST_REFLOW) {
+        childRS->reason = eReflowReason_Initial;
+      }
       child->AddStateBits(NS_FRAME_IS_DIRTY);
       {
         nsAutoSpaceManager itemSM(*childRS);
@@ -322,7 +325,8 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
           if (fitW != childMetrics->width) {
             nsSize fitAvail(fitW, NS_UNCONSTRAINEDSIZE);
             nsHTMLReflowState fitRS(aPresContext, aReflowState, child, fitAvail);
-            fitRS.reason = eReflowReason_Resize;
+            fitRS.reason = (child->GetStateBits() & NS_FRAME_FIRST_REFLOW)
+                             ? eReflowReason_Initial : eReflowReason_Resize;
             nscoord fitCW = fitW - it->crossBP;
             if (fitCW < 0) fitCW = 0;
             fitRS.mComputedWidth = fitCW;
@@ -414,6 +418,9 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
           nsSize probeAvail(availW, NS_UNCONSTRAINEDSIZE);
           nsHTMLReflowState probeRS(aPresContext, aReflowState, child, probeAvail);
           probeRS.mComputedHeight = NS_UNCONSTRAINEDSIZE;
+          if (child->GetStateBits() & NS_FRAME_FIRST_REFLOW) {
+            probeRS.reason = eReflowReason_Initial;
+          }
           nsHTMLReflowMetrics probeMetrics(PR_FALSE);
           nsReflowStatus probeStatus = NS_FRAME_COMPLETE;
           child->AddStateBits(NS_FRAME_IS_DIRTY);

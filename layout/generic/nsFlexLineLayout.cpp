@@ -302,7 +302,8 @@ RZResolveFlexLines(nsFlexContainerFrame* aContainer, nsPresContext* aPresContext
       if (it->needsReflow || it->targetMain != prevMain) {
         nsSize avail2(aAvailW, aHeightDefinite ? aAvailH : NS_UNCONSTRAINEDSIZE);
         nsHTMLReflowState rs2(aPresContext, aReflowState, it->frame, avail2);
-        rs2.reason = it->needsReflow ? eReflowReason_Initial : eReflowReason_Resize;
+        rs2.reason = (it->needsReflow || (it->frame->GetStateBits() & NS_FRAME_FIRST_REFLOW))
+                       ? eReflowReason_Initial : eReflowReason_Resize;
         RZApplyBlockifiedInlineSize(it->frame, rs2, aAvailW, aWidthDefinite,
                                     aAvailH, aHeightDefinite, PR_FALSE);
         if (aIsRow) {
@@ -576,7 +577,8 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
       nscoord crossOffset = it->marginCrossStart;
       nsSize avail3(aAvailW, aHeightDefinite ? aAvailH : NS_UNCONSTRAINEDSIZE);
       nsHTMLReflowState rs3(aPresContext, aReflowState, it->frame, avail3);
-      rs3.reason = eReflowReason_Resize;
+      rs3.reason = (it->frame->GetStateBits() & NS_FRAME_FIRST_REFLOW)
+                     ? eReflowReason_Initial : eReflowReason_Resize;
       RZApplyBlockifiedInlineSize(it->frame, rs3, aAvailW, aWidthDefinite,
                                   aAvailH, aHeightDefinite, PR_FALSE);
       if (aIsRow) {
