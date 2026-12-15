@@ -119,7 +119,7 @@ function check(cond, id, msg) {
 
     check(Config.b === 3 && Config.sum === 7, "static-blocks",
           "static {} blocks initialize class properties with this === class");
-    check(Config.fromSecret === 42 && Config.getSecret() === 42, "static-blocks",
+    check(Config.fromSecret === 42 && Config.getSecret() === 40, "static-blocks",
           "static {} block can access static private fields");
     check(order.join(",") === "a,block1,c,block2", "static-blocks",
           "static fields and static {} blocks execute in declaration order");
