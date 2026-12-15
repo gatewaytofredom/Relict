@@ -444,7 +444,7 @@ RewriteSuperTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
    current token must be '('. */
 static JSParseNode *
 ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
-                    JSAtom *funAtom)
+                    JSAtom *funAtom, JSBool isGenerator)
 {
     JSParseNode *pn, *body, *item, *list = NULL;
     JSTreeContext funtc;
@@ -461,6 +461,10 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (!objAtom)
         return NULL;
     TREE_CONTEXT_INIT(&funtc);
+#if JS_HAS_GENERATORS
+    if (isGenerator)
+        funtc.flags |= TCF_FUN_IS_GENERATOR;
+#endif
     pn = NewParseNode(cx, ts, PN_FUNC, tc);
     if (!pn)
         return NULL;
@@ -945,8 +949,10 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         JSAtom *methodAtom;
         JSParseNode *methodFn, *nameNode, *base, *lhs, *assign, *semi;
         JSParseNode *nameExpr;
+        JSBool isGenerator;
 
         nameExpr = NULL;
+        isGenerator = JS_FALSE;
         tt = js_GetToken(cx, ts);
         if (tt == TOK_RC)
             break;
@@ -961,6 +967,16 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             if (tt == TOK_ERROR)
                 return NULL;
         }
+#if JS_HAS_GENERATORS
+        if (tt == TOK_STAR) {
+            isGenerator = JS_TRUE;
+            ts->flags |= TSF_KEYWORD_IS_NAME;
+            tt = js_GetToken(cx, ts);
+            ts->flags &= ~TSF_KEYWORD_IS_NAME;
+            if (tt == TOK_ERROR)
+                return NULL;
+        }
+#endif
         /* RetroZilla (card 160): computed member name, e.g.
            class C { [sym]() {} static [key]() {} }. */
         if (tt == TOK_LB) {
@@ -972,15 +988,13 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         } else {
             if (tt != TOK_NAME && tt != TOK_STRING) {
                 js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
-                                            JSMSG_BAD_FORMAL,
-                                            js_AtomToPrintableString(cx,
-                                                CURRENT_TOKEN(ts).t_atom));
+                                            JSMSG_BAD_PROP_ID);
                 return NULL;
             }
             methodAtom = CURRENT_TOKEN(ts).t_atom;
         }
         accKind = 0;
-        if (tt == TOK_NAME &&
+        if (!isGenerator && tt == TOK_NAME &&
             (methodAtom == getAtom || methodAtom == setAtom) &&
             js_PeekToken(cx, ts) != TOK_LP) {
             JSTokenType ptt;
@@ -1004,9 +1018,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 ts->flags &= ~TSF_KEYWORD_IS_NAME;
                 if (tt != TOK_NAME && tt != TOK_STRING) {
                     js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
-                                                JSMSG_BAD_FORMAL,
-                                                js_AtomToPrintableString(cx,
-                                                    CURRENT_TOKEN(ts).t_atom));
+                                                JSMSG_BAD_PROP_ID);
                     return NULL;
                 }
                 methodAtom = CURRENT_TOKEN(ts).t_atom;
@@ -1022,7 +1034,8 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
          * on the class object after the class definition.
          */
         {
-            JSTokenType ftt = (accKind == 0) ? js_PeekToken(cx, ts) : TOK_ERROR;
+            JSTokenType ftt = (!isGenerator && accKind == 0)
+                              ? js_PeekToken(cx, ts) : TOK_ERROR;
             if (ftt == TOK_ASSIGN || ftt == TOK_SEMI || ftt == TOK_RC) {
             JSParseNode *init, *field, **listp;
 
@@ -1060,8 +1073,14 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             continue;
             }
         }
-        isCtor = (!isStatic && !accKind && !nameExpr && methodAtom == ctorAtom);
-        methodFn = ParseMethodFunction(cx, ts, tc, methodAtom);
+        if (!isStatic && isGenerator && !nameExpr && methodAtom == ctorAtom) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_BAD_PROP_ID);
+            return NULL;
+        }
+        isCtor = (!isStatic && !isGenerator && !accKind && !nameExpr &&
+                  methodAtom == ctorAtom);
+        methodFn = ParseMethodFunction(cx, ts, tc, methodAtom, isGenerator);
         if (!methodFn)
             return NULL;
         if (superExpr &&
