@@ -149,17 +149,22 @@ public:
 static JSObject*
 MakeDOMRect(JSContext* aCx, const RZRectD& aR)
 {
+  if (!JS_EnterLocalRootScope(aCx)) return nsnull;
   JSObject* o = JS_NewObject(aCx, nsnull, nsnull, nsnull);
-  if (!o) return nsnull;
+  if (!o) { JS_LeaveLocalRootScope(aCx); return nsnull; }
   jsval v;
   if (!JS_NewNumberValue(aCx, aR.x, &v) || !JS_SetProperty(aCx, o, "x", &v) ||
-      !JS_SetProperty(aCx, o, "left", &v)) return nsnull;
-  if (!JS_NewNumberValue(aCx, aR.y, &v) || !JS_SetProperty(aCx, o, "y", &v) ||
-      !JS_SetProperty(aCx, o, "top", &v)) return nsnull;
-  if (!JS_NewNumberValue(aCx, aR.w, &v) || !JS_SetProperty(aCx, o, "width", &v)) return nsnull;
-  if (!JS_NewNumberValue(aCx, aR.h, &v) || !JS_SetProperty(aCx, o, "height", &v)) return nsnull;
-  if (!JS_NewNumberValue(aCx, aR.x + aR.w, &v) || !JS_SetProperty(aCx, o, "right", &v)) return nsnull;
-  if (!JS_NewNumberValue(aCx, aR.y + aR.h, &v) || !JS_SetProperty(aCx, o, "bottom", &v)) return nsnull;
+      !JS_SetProperty(aCx, o, "left", &v) ||
+      !JS_NewNumberValue(aCx, aR.y, &v) || !JS_SetProperty(aCx, o, "y", &v) ||
+      !JS_SetProperty(aCx, o, "top", &v) ||
+      !JS_NewNumberValue(aCx, aR.w, &v) || !JS_SetProperty(aCx, o, "width", &v) ||
+      !JS_NewNumberValue(aCx, aR.h, &v) || !JS_SetProperty(aCx, o, "height", &v) ||
+      !JS_NewNumberValue(aCx, aR.x + aR.w, &v) || !JS_SetProperty(aCx, o, "right", &v) ||
+      !JS_NewNumberValue(aCx, aR.y + aR.h, &v) || !JS_SetProperty(aCx, o, "bottom", &v)) {
+    JS_LeaveLocalRootScope(aCx);
+    return nsnull;
+  }
+  JS_LeaveLocalRootScopeWithResult(aCx, OBJECT_TO_JSVAL(o));
   return o;
 }
 
@@ -209,7 +214,10 @@ DeliverObserver(RZObserver* aObs)
   if (aObs->disconnected || !aObs->shell || aObs->pending.Count() == 0) {
     JSContext* cx = GetContextFromShell(aObs->shell);
     if (cx) {
-      UnrootObserverSelf(cx, aObs);
+      if (inScope) {
+    JS_LeaveLocalRootScope(cx);
+  }
+  UnrootObserverSelf(cx, aObs);
     }
     aObs->ClearPending();
     return;
@@ -228,7 +236,8 @@ DeliverObserver(RZObserver* aObs)
     pushed = PR_TRUE;
   }
 
-  JSObject* arr = JS_NewArrayObject(cx, 0, nsnull);
+  PRBool inScope = JS_EnterLocalRootScope(cx);
+  JSObject* arr = inScope ? JS_NewArrayObject(cx, 0, nsnull) : nsnull;
   if (arr) {
     PRInt32 i;
     for (i = 0; i < aObs->pending.Count(); i++) {
@@ -284,6 +293,9 @@ DeliverObserver(RZObserver* aObs)
     aObs->ClearPending();
   }
 
+  if (inScope) {
+    JS_LeaveLocalRootScope(cx);
+  }
   UnrootObserverSelf(cx, aObs);
   if (pushed) {
     JSContext* popped = nsnull;
@@ -341,7 +353,10 @@ ScheduleObserverDelivery(RZObserver* aObs)
   PL_InitEvent(ev, nsnull, HandleObserverPLEvent, DestroyObserverPLEvent);
   if (NS_FAILED(eq->PostEvent(ev))) {
     aObs->eventPending = PR_FALSE;
-    UnrootObserverSelf(cx, aObs);
+    if (inScope) {
+    JS_LeaveLocalRootScope(cx);
+  }
+  UnrootObserverSelf(cx, aObs);
     delete ev;
   }
 }
@@ -704,17 +719,20 @@ Obs_CtorCommon(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv,
       double* p = new double(0.0);
       if (p) obs->thresholds.AppendElement(p);
     }
-    JSObject* thArr = JS_NewArrayObject(aCx, 0, nsnull);
-    if (thArr) {
-      PRInt32 i;
-      for (i = 0; i < obs->thresholds.Count(); i++) {
-        jsval nv;
-        if (JS_NewNumberValue(aCx, *(double*)obs->thresholds.ElementAt(i), &nv)) {
-          JS_SetElement(aCx, thArr, (jsint)i, &nv);
+    if (JS_EnterLocalRootScope(aCx)) {
+      JSObject* thArr = JS_NewArrayObject(aCx, 0, nsnull);
+      if (thArr) {
+        PRInt32 i;
+        for (i = 0; i < obs->thresholds.Count(); i++) {
+          jsval nv;
+          if (JS_NewNumberValue(aCx, *(double*)obs->thresholds.ElementAt(i), &nv)) {
+            JS_SetElement(aCx, thArr, (jsint)i, &nv);
+          }
         }
+        jsval thArrVal = OBJECT_TO_JSVAL(thArr);
+        JS_SetProperty(aCx, aObj, "thresholds", &thArrVal);
       }
-      jsval thArrVal = OBJECT_TO_JSVAL(thArr);
-      JS_SetProperty(aCx, aObj, "thresholds", &thArrVal);
+      JS_LeaveLocalRootScope(aCx);
     }
   }
 

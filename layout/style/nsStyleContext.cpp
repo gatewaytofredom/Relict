@@ -1156,8 +1156,9 @@ struct nsVarResolveState {
   static PRUint32 HashName(const nsAString& aName)
   {
     PRUint32 h = 5381;
-    const PRUnichar* p = PromiseFlatString(aName).get();
-    PRUint32 len = aName.Length();
+    const nsPromiseFlatString& flat = PromiseFlatString(aName);
+    const PRUnichar* p = flat.get();
+    PRUint32 len = flat.Length();
     PRUint32 k;
     for (k = 0; k < len; ++k) {
       h = ((h << 5) + h) + NS_STATIC_CAST(PRUint32, p[k]);

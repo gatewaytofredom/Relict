@@ -502,6 +502,7 @@ static JSBool RZWsCtor(JSContext* cx, JSObject* obj, PRUint32 argc, jsval* argv,
   JSObject* self = JS_NewObject(cx, &gRZWsClass, nsnull, parent);
   if (!self)
     return JS_FALSE;
+  *rval = OBJECT_TO_JSVAL(self);
   RZWebSocket* ws = new RZWebSocket();
   ws->sock = nsnull;
   ws->state = RZWS_CONNECTING;

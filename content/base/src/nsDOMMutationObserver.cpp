@@ -261,8 +261,13 @@ WrapContentToJS(JSContext* aCx, nsIContent* aContent)
 static JSObject*
 BuildRecordsArray(JSContext* aCx, RZMutationObserver* aMO)
 {
+  if (!JS_EnterLocalRootScope(aCx)) {
+    aMO->ClearRecords();
+    return nsnull;
+  }
   JSObject* arr = JS_NewArrayObject(aCx, 0, nsnull);
   if (!arr) {
+    JS_LeaveLocalRootScope(aCx);
     aMO->ClearRecords();
     return nsnull;
   }
@@ -331,6 +336,7 @@ BuildRecordsArray(JSContext* aCx, RZMutationObserver* aMO)
     JS_SetElement(aCx, arr, (jsint)i, &recVal);
   }
   aMO->ClearRecords();
+  JS_LeaveLocalRootScopeWithResult(aCx, OBJECT_TO_JSVAL(arr));
   return arr;
 }
 
