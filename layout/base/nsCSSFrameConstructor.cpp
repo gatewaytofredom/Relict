@@ -3662,6 +3662,12 @@ nsCSSFrameConstructor::ConstructTableFrame(nsFrameConstructorState& aState,
       return rv;
     }
 
+    nsFrameConstructorSaveState absoluteSaveState;
+    if (disp->IsPositioned() &&
+        !aNewOuterFrame->IsFrameOfType(nsIFrame::eMathML)) {
+      aState.PushAbsoluteContainingBlock(aNewOuterFrame, absoluteSaveState);
+    }
+
     nsFrameItems childItems;
     nsIFrame* captionFrame;
 
@@ -4053,6 +4059,12 @@ nsCSSFrameConstructor::ConstructTableCellFrame(nsFrameConstructorState& aState,
     nsFrameConstructorSaveState floatSaveState;
     aState.PushFloatContainingBlock(aNewCellInnerFrame, floatSaveState,
                                     haveFirstLetterStyle, haveFirstLineStyle);
+
+    nsFrameConstructorSaveState absoluteSaveState;
+    if (aStyleContext->GetStyleDisplay()->IsPositioned() &&
+        !aNewCellOuterFrame->IsFrameOfType(nsIFrame::eMathML)) {
+      aState.PushAbsoluteContainingBlock(aNewCellOuterFrame, absoluteSaveState);
+    }
 
     // Process the child content
     nsFrameItems childItems;
@@ -8314,29 +8326,34 @@ nsCSSFrameConstructor::GetAbsoluteContainingBlock(nsIFrame* aFrame)
     }
 
     // Is it positioned?
-    // If it's table-related then ignore it, because for the time
-    // being table-related frames are not containers for absolutely
-    // positioned child frames.
+    // Positioned outer tables and table cells act as absolute containing blocks.
     const nsStyleDisplay* disp = frame->GetStyleDisplay();
 
-    if (disp->IsPositioned() && !IsTableRelated(disp->mDisplay, PR_TRUE)) {
-      // Find the outermost wrapped block under this frame
-      for (nsIFrame* wrappedFrame = aFrame; wrappedFrame != frame->GetParent();
-           wrappedFrame = wrappedFrame->GetParent()) {
-        nsIAtom* frameType = wrappedFrame->GetType();
-        if (nsLayoutAtoms::areaFrame == frameType ||
-            nsLayoutAtoms::blockFrame == frameType ||
-            nsLayoutAtoms::positionedInlineFrame == frameType) {
-          containingBlock = wrappedFrame;
-        } else if (nsLayoutAtoms::fieldSetFrame == frameType) {
-          // If the positioned frame is a fieldset, use the area frame inside it.
-          // We don't use GetContentInsertionFrame for fieldsets yet.
-          containingBlock = GetFieldSetAreaFrame(wrappedFrame);
+    if (disp->IsPositioned()) {
+      nsIAtom* frameType = frame->GetType();
+      if (nsLayoutAtoms::tableOuterFrame == frameType ||
+          nsLayoutAtoms::tableCellFrame == frameType ||
+          nsLayoutAtoms::bcTableCellFrame == frameType) {
+        containingBlock = frame;
+      } else if (!IsTableRelated(disp->mDisplay, PR_TRUE)) {
+        // Find the outermost wrapped block under this frame
+        for (nsIFrame* wrappedFrame = aFrame; wrappedFrame != frame->GetParent();
+             wrappedFrame = wrappedFrame->GetParent()) {
+          nsIAtom* wrappedType = wrappedFrame->GetType();
+          if (nsLayoutAtoms::areaFrame == wrappedType ||
+              nsLayoutAtoms::blockFrame == wrappedType ||
+              nsLayoutAtoms::positionedInlineFrame == wrappedType) {
+            containingBlock = wrappedFrame;
+          } else if (nsLayoutAtoms::fieldSetFrame == wrappedType) {
+            // If the positioned frame is a fieldset, use the area frame inside it.
+            // We don't use GetContentInsertionFrame for fieldsets yet.
+            containingBlock = GetFieldSetAreaFrame(wrappedFrame);
+          }
         }
       }
 
 #ifdef DEBUG
-      if (!containingBlock)
+      if (!containingBlock && !IsTableRelated(disp->mDisplay, PR_TRUE))
         NS_WARNING("Positioned frame that does not handle positioned kids; looking further up the parent chain");
 #endif
     }

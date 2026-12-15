@@ -40,6 +40,7 @@
 #include "nscore.h"
 #include "nsHTMLContainerFrame.h"
 #include "nsBlockFrame.h"
+#include "nsAbsoluteContainingBlock.h"
 #include "nsITableLayout.h"
 
 #ifdef DEBUG_TABLE_REFLOW_TIMING
@@ -115,6 +116,10 @@ public:
 
   NS_IMETHOD RemoveFrame(nsIAtom*        aListName,
                          nsIFrame*       aOldFrame);
+
+  NS_IMETHOD ReplaceFrame(nsIAtom*        aListName,
+                          nsIFrame*       aOldFrame,
+                          nsIFrame*       aNewFrame);
 
   virtual nsIFrame* GetContentInsertionFrame() {
     return GetFirstChild(nsnull)->GetContentInsertionFrame();
@@ -405,6 +410,7 @@ private:
   nsTableFrame* mInnerTableFrame; 
   nsFrameList   mCaptionFrames;
   nsIFrame*     mCaptionFrame;
+  nsAbsoluteContainingBlock mAbsoluteContainer;
 
   // used to track caption max element size 
   PRInt32   mMinCaptionWidth;

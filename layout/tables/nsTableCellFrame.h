@@ -40,6 +40,7 @@
 #include "nsITableCellLayout.h"
 #include "nscore.h"
 #include "nsHTMLContainerFrame.h"
+#include "nsAbsoluteContainingBlock.h"
 #include "nsTableRowFrame.h"  // need to actually include this here to inline GetRowIndex
 #include "nsStyleContext.h"
 #include "nsIPercentHeightObserver.h"
@@ -87,6 +88,8 @@ public:
                   nsStyleContext*  aContext,
                   nsIFrame*        aPrevInFlow);
 
+  NS_IMETHOD Destroy(nsPresContext* aPresContext);
+
 #ifdef ACCESSIBILITY
   NS_IMETHOD GetAccessible(nsIAccessible** aAccessible);
 #endif
@@ -97,9 +100,16 @@ public:
                                nsIAtom*        aAttribute,
                                PRInt32         aModType);
 
-  // table cells contain an area frame which does most of the work, and
-  // so these functions should never be called. They assert and return
-  // NS_ERROR_NOT_IMPLEMENTED
+  NS_IMETHOD SetInitialChildList(nsPresContext* aPresContext,
+                                 nsIAtom*        aListName,
+                                 nsIFrame*       aChildList);
+
+  virtual nsIFrame* GetFirstChild(nsIAtom* aListName) const;
+
+  virtual nsIAtom* GetAdditionalChildListName(PRInt32 aIndex) const;
+
+  // Flow children live in the anonymous inner block frame; only the
+  // absolute child list is managed directly by the cell frame.
   NS_IMETHOD AppendFrames(nsIAtom*        aListName,
                           nsIFrame*       aFrameList);
   NS_IMETHOD InsertFrames(nsIAtom*        aListName,
@@ -107,6 +117,9 @@ public:
                           nsIFrame*       aFrameList);
   NS_IMETHOD RemoveFrame(nsIAtom*        aListName,
                          nsIFrame*       aOldFrame);
+  NS_IMETHOD ReplaceFrame(nsIAtom*        aListName,
+                          nsIFrame*       aOldFrame,
+                          nsIFrame*       aNewFrame);
 
   virtual nsIFrame* GetContentInsertionFrame() {
     return GetFirstChild(nsnull)->GetContentInsertionFrame();
@@ -317,6 +330,7 @@ protected:
   nscoord      mDesiredAscent;        // the last desired ascent
   nscoord      mMaximumWidth;         // the last preferred width
   nscoord      mPass1MaxElementWidth; // the last max element width
+  nsAbsoluteContainingBlock mAbsoluteContainer;
 
 public:
 

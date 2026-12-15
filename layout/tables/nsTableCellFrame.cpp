@@ -131,6 +131,46 @@ nsTableCellFrame::Init(nsPresContext*  aPresContext,
   return rv;
 }
 
+NS_IMETHODIMP
+nsTableCellFrame::Destroy(nsPresContext* aPresContext)
+{
+  mAbsoluteContainer.DestroyFrames(this, aPresContext);
+  return nsHTMLContainerFrame::Destroy(aPresContext);
+}
+
+NS_IMETHODIMP
+nsTableCellFrame::SetInitialChildList(nsPresContext* aPresContext,
+                                      nsIAtom*        aListName,
+                                      nsIFrame*       aChildList)
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.SetInitialChildList(this, aPresContext,
+                                                  aListName, aChildList);
+  }
+  return nsHTMLContainerFrame::SetInitialChildList(aPresContext, aListName,
+                                                   aChildList);
+}
+
+nsIFrame*
+nsTableCellFrame::GetFirstChild(nsIAtom* aListName) const
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    nsIFrame* result = nsnull;
+    mAbsoluteContainer.FirstChild(this, aListName, &result);
+    return result;
+  }
+  return nsHTMLContainerFrame::GetFirstChild(aListName);
+}
+
+nsIAtom*
+nsTableCellFrame::GetAdditionalChildListName(PRInt32 aIndex) const
+{
+  if (0 == aIndex) {
+    return mAbsoluteContainer.GetChildListName();
+  }
+  return nsnull;
+}
+
 // nsIPercentHeightObserver methods
 
 void
@@ -239,6 +279,9 @@ NS_IMETHODIMP
 nsTableCellFrame::AppendFrames(nsIAtom*        aListName,
                                nsIFrame*       aFrameList)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.AppendFrames(this, aListName, aFrameList);
+  }
   NS_PRECONDITION(PR_FALSE, "unsupported operation");
   return NS_ERROR_NOT_IMPLEMENTED;
 }
@@ -248,6 +291,10 @@ nsTableCellFrame::InsertFrames(nsIAtom*        aListName,
                                nsIFrame*       aPrevFrame,
                                nsIFrame*       aFrameList)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.InsertFrames(this, aListName, aPrevFrame,
+                                           aFrameList);
+  }
   NS_PRECONDITION(PR_FALSE, "unsupported operation");
   return NS_ERROR_NOT_IMPLEMENTED;
 }
@@ -256,8 +303,23 @@ NS_IMETHODIMP
 nsTableCellFrame::RemoveFrame(nsIAtom*        aListName,
                               nsIFrame*       aOldFrame)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.RemoveFrame(this, aListName, aOldFrame);
+  }
   NS_PRECONDITION(PR_FALSE, "unsupported operation");
   return NS_ERROR_NOT_IMPLEMENTED;
+}
+
+NS_IMETHODIMP
+nsTableCellFrame::ReplaceFrame(nsIAtom*        aListName,
+                               nsIFrame*       aOldFrame,
+                               nsIFrame*       aNewFrame)
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.ReplaceFrame(this, aListName, aOldFrame,
+                                           aNewFrame);
+  }
+  return nsHTMLContainerFrame::ReplaceFrame(aListName, aOldFrame, aNewFrame);
 }
 
 void nsTableCellFrame::SetColIndex(PRInt32 aColIndex)
@@ -593,6 +655,21 @@ void nsTableCellFrame::VerticallyAlignChild(const nsHTMLReflowState& aReflowStat
   desiredSize.height = mRect.height;
   GetSelfOverflow(desiredSize.mOverflowArea);
   ConsiderChildOverflow(desiredSize.mOverflowArea, firstKid);
+  if (mAbsoluteContainer.HasAbsoluteFrames()) {
+    nsMargin absBorder;
+    GetBorderWidth(p2t, absBorder);
+    nscoord cbWidth = PR_MAX(0, mRect.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, mRect.height - absBorder.TopBottom());
+    nsHTMLReflowState cellRS(presContext, aReflowState, this,
+                             nsSize(mRect.width, mRect.height),
+                             eReflowReason_Resize);
+    cellRS.mComputedWidth = cbWidth;
+    cellRS.mComputedHeight = cbHeight;
+    nsRect childBounds;
+    mAbsoluteContainer.Reflow(this, presContext, cellRS,
+                              cbWidth, cbHeight, &childBounds);
+    desiredSize.mOverflowArea.UnionRect(desiredSize.mOverflowArea, childBounds);
+  }
   FinishAndStoreOverflow(&desiredSize);
   if (kidYTop != kidRect.y) {
     // Make sure any child views are correctly positioned. We know the inner table
@@ -723,6 +800,32 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
 #endif
   float p2t = aPresContext->ScaledPixelsToTwips();
 
+  if (mAbsoluteContainer.HasAbsoluteFrames() &&
+      eReflowReason_Incremental == aReflowState.reason &&
+      mAbsoluteContainer.ReflowingAbsolutesOnly(this, aReflowState)) {
+    nsMargin absBorder;
+    GetBorderWidth(p2t, absBorder);
+    nscoord cbWidth = PR_MAX(0, mRect.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, mRect.height - absBorder.TopBottom());
+    mAbsoluteContainer.IncrementalReflow(this, aPresContext, aReflowState,
+                                         cbWidth, cbHeight);
+    aDesiredSize.width = mRect.width;
+    aDesiredSize.height = mRect.height;
+    aDesiredSize.ascent = mDesiredAscent;
+    aDesiredSize.descent = mRect.height - mDesiredAscent;
+    GetSelfOverflow(aDesiredSize.mOverflowArea);
+    nsIFrame* absFirstKid = mFrames.FirstChild();
+    if (absFirstKid) {
+      ConsiderChildOverflow(aDesiredSize.mOverflowArea, absFirstKid);
+    }
+    nsRect childBounds;
+    mAbsoluteContainer.CalculateChildBounds(aPresContext, childBounds);
+    aDesiredSize.mOverflowArea.UnionRect(aDesiredSize.mOverflowArea, childBounds);
+    FinishAndStoreOverflow(&aDesiredSize);
+    aStatus = NS_FRAME_COMPLETE;
+    return NS_OK;
+  }
+
   // work around pixel rounding errors, round down to ensure we don't exceed the avail height in
   nscoord availHeight = aReflowState.availableHeight;
   if (NS_UNCONSTRAINEDSIZE != availHeight) {
@@ -772,9 +875,16 @@ NS_METHOD nsTableCellFrame::Reflow(nsPresContext*          aPresContext,
 
   PRBool  isStyleChanged = PR_FALSE;
   if (eReflowReason_Incremental == aReflowState.reason) {
+    if (mAbsoluteContainer.HasAbsoluteFrames()) {
+      nscoord cbWidth = PR_MAX(0, mRect.width - border.LeftRight());
+      nscoord cbHeight = PR_MAX(0, mRect.height - border.TopBottom());
+      mAbsoluteContainer.IncrementalReflow(this, aPresContext, aReflowState,
+                                           cbWidth, cbHeight);
+    }
     // if the path has a reflow command then the cell must be the target of a style change 
     nsHTMLReflowCommand* command = aReflowState.path->mReflowCommand;
-    if (command) {
+    if (command &&
+        command->GetChildListName() != mAbsoluteContainer.GetChildListName()) {
       // if there are other reflow commands targeted at the cell's block, these will
       // be subsumed by the style change reflow
       nsReflowType type;

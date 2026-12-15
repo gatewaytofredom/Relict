@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Positioned tables and cells as absolute containing blocks</title>
+<style>
+  body { margin: 0; padding: 0; font: 14px/1.2 sans-serif; }
+  .spacer { height: 60px; }
+  .gap { height: 30px; }
+  .pos-table {
+    position: relative;
+    width: 320px;
+    border-collapse: collapse;
+    border: 0;
+    margin: 0;
+  }
+  .pos-table td {
+    height: 70px;
+    padding: 8px;
+    background: #eef;
+  }
+  .abs-cap-1 {
+    position: absolute;
+    display: block;
+    top: 10px;
+    left: 15px;
+    width: 140px;
+    height: 20px;
+    background: #cfc;
+  }
+  .abs-cap-2 {
+    position: absolute;
+    display: block;
+    top: 8px;
+    left: 12px;
+    width: 140px;
+    height: 20px;
+    background: #fcc;
+  }
+  #cell-table {
+    width: 320px;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 0;
+  }
+  #rel-cell {
+    position: relative;
+    width: 200px;
+    height: 80px;
+    padding: 12px;
+    vertical-align: middle;
+    border: 0;
+    background: #ffe;
+  }
+  #cell-badge {
+    position: absolute;
+    display: block;
+    top: 6px;
+    left: 10px;
+    width: 40px;
+    height: 16px;
+    background: #9cf;
+  }
+  #cell-bottom {
+    position: absolute;
+    display: block;
+    bottom: 5px;
+    right: 8px;
+    width: 30px;
+    height: 14px;
+    background: #f9c;
+  }
+  #outer-cb {
+    position: relative;
+    margin-top: 20px;
+    padding: 20px;
+    width: 360px;
+    background: #f4f4f4;
+  }
+  #static-table {
+    width: 300px;
+    border: 0;
+    border-collapse: collapse;
+  }
+  #static-table td {
+    height: 50px;
+    background: #ddd;
+  }
+  #static-cap {
+    position: absolute;
+    display: block;
+    top: 4px;
+    left: 6px;
+    width: 100px;
+    height: 18px;
+    background: #cf9;
+  }
+  #static-span {
+    position: absolute;
+    display: block;
+    top: 24px;
+    left: 6px;
+    width: 100px;
+    height: 18px;
+    background: #fc9;
+  }
+</style>
+</head>
+<body>
+<div class="spacer"></div>
+
+<table id="t1" class="pos-table">
+  <caption id="c1" class="abs-cap-1">Caption One</caption>
+  <tr><td>Table 1 Row</td></tr>
+</table>
+
+<div class="gap"></div>
+
+<table id="t2" class="pos-table">
+  <caption id="c2" class="abs-cap-2">Caption Two</caption>
+  <tr><td>Table 2 Row</td></tr>
+</table>
+
+<div class="gap"></div>
+
+<table id="cell-table">
+  <tr>
+    <td>Left Col</td>
+    <td id="rel-cell">
+      Cell Text
+      <span id="cell-badge">TL</span>
+      <span id="cell-bottom">BR</span>
+    </td>
+  </tr>
+</table>
+
+<div id="outer-cb">
+  <table id="static-table">
+    <caption id="static-cap">Outer Cap</caption>
+    <tr>
+      <td id="static-cell">
+        Static Cell
+        <span id="static-span">Outer Span</span>
+      </td>
+    </tr>
+  </table>
+</div>
+
+<div id="results"></div>
+<script>
+function check(id, cond, msg) {
+  var el = document.createElement("div");
+  el.textContent = (cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg;
+  document.getElementById("results").appendChild(el);
+}
+function near(a, b, tol) {
+  return Math.abs(a - b) <= (tol || 2);
+}
+
+window.addEventListener("load", function() {
+  var t1 = document.getElementById("t1");
+  var c1 = document.getElementById("c1");
+  var t2 = document.getElementById("t2");
+  var c2 = document.getElementById("c2");
+
+  var t1r = t1.getBoundingClientRect();
+  var c1r = c1.getBoundingClientRect();
+  var t2r = t2.getBoundingClientRect();
+  var c2r = c2.getBoundingClientRect();
+
+  check("caption-in-table",
+        t1r.top >= 55 && near(c1r.top, t1r.top + 10) && near(c1r.left, t1r.left + 15),
+        "t1=(" + t1r.left.toFixed(1) + "," + t1r.top.toFixed(1) + ") c1=(" + c1r.left.toFixed(1) + "," + c1r.top.toFixed(1) + ")");
+
+  check("two-tables",
+        t2r.top > t1r.bottom + 20 &&
+        near(c2r.top, t2r.top + 8) && near(c2r.left, t2r.left + 12) &&
+        c2r.top > c1r.bottom + 20,
+        "t2=(" + t2r.left.toFixed(1) + "," + t2r.top.toFixed(1) + ") c2=(" + c2r.left.toFixed(1) + "," + c2r.top.toFixed(1) + ") c1Bottom=" + c1r.bottom.toFixed(1));
+
+  var cell = document.getElementById("rel-cell");
+  var badge = document.getElementById("cell-badge");
+  var br = document.getElementById("cell-bottom");
+  var cellr = cell.getBoundingClientRect();
+  var badr = badge.getBoundingClientRect();
+  var brr = br.getBoundingClientRect();
+
+  check("abspos-in-cell",
+        near(badr.top, cellr.top + 6) && near(badr.left, cellr.left + 10) &&
+        near(brr.bottom, cellr.bottom - 5) && near(brr.right, cellr.right - 8),
+        "cell=(" + cellr.left.toFixed(1) + "," + cellr.top.toFixed(1) + "," + cellr.right.toFixed(1) + "," + cellr.bottom.toFixed(1) + ")" +
+        " badge=(" + badr.left.toFixed(1) + "," + badr.top.toFixed(1) + ")" +
+        " br=(" + brr.right.toFixed(1) + "," + brr.bottom.toFixed(1) + ")");
+
+  var outer = document.getElementById("outer-cb");
+  var st = document.getElementById("static-table");
+  var scap = document.getElementById("static-cap");
+  var sspan = document.getElementById("static-span");
+  var or = outer.getBoundingClientRect();
+  var str = st.getBoundingClientRect();
+  var scapr = scap.getBoundingClientRect();
+  var sspanr = sspan.getBoundingClientRect();
+
+  check("static-table-unchanged",
+        str.left >= or.left + 18 &&
+        near(scapr.top, or.top + 4) && near(scapr.left, or.left + 6) &&
+        near(sspanr.top, or.top + 24) && near(sspanr.left, or.left + 6),
+        "outer=(" + or.left.toFixed(1) + "," + or.top.toFixed(1) + ")" +
+        " table=(" + str.left.toFixed(1) + "," + str.top.toFixed(1) + ")" +
+        " cap=(" + scapr.left.toFixed(1) + "," + scapr.top.toFixed(1) + ")" +
+        " span=(" + sspanr.left.toFixed(1) + "," + sspanr.top.toFixed(1) + ")");
+
+  var dyn = document.createElement("div");
+  dyn.style.position = "absolute";
+  dyn.style.top = "20px";
+  dyn.style.left = "30px";
+  dyn.style.width = "50px";
+  dyn.style.height = "15px";
+  dyn.textContent = "Dyn";
+  cell.appendChild(dyn);
+  var dynr = dyn.getBoundingClientRect();
+  check("dynamic-abspos-in-cell",
+        near(dynr.top, cellr.top + 20) && near(dynr.left, cellr.left + 30),
+        "cell=(" + cellr.left.toFixed(1) + "," + cellr.top.toFixed(1) + ") dyn=(" + dynr.left.toFixed(1) + "," + dynr.top.toFixed(1) + ")");
+});
+</script>
+</body>
+</html>

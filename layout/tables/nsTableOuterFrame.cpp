@@ -58,6 +58,7 @@
 /* ----------- nsTableCaptionFrame ---------- */
 
 #define NS_TABLE_FRAME_CAPTION_LIST_INDEX 0
+#define NS_TABLE_FRAME_ABSOLUTE_LIST_INDEX 1
 #define NO_SIDE 100
 
 // caption frame
@@ -74,6 +75,7 @@ nsTableCaptionFrame::~nsTableCaptionFrame()
 NS_IMETHODIMP
 nsTableOuterFrame::Destroy(nsPresContext* aPresContext)
 {
+  mAbsoluteContainer.DestroyFrames(this, aPresContext);
   mCaptionFrames.DestroyFrames(aPresContext);
   return nsHTMLContainerFrame::Destroy(aPresContext);
 }
@@ -177,6 +179,11 @@ nsTableOuterFrame::GetFirstChild(nsIAtom* aListName) const
   if (nsLayoutAtoms::captionList == aListName) {
     return mCaptionFrames.FirstChild();
   }
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    nsIFrame* result = nsnull;
+    mAbsoluteContainer.FirstChild(this, aListName, &result);
+    return result;
+  }
   if (!aListName) {
     return mFrames.FirstChild();
   }
@@ -188,6 +195,9 @@ nsTableOuterFrame::GetAdditionalChildListName(PRInt32 aIndex) const
 {
   if (aIndex == NS_TABLE_FRAME_CAPTION_LIST_INDEX) {
     return nsLayoutAtoms::captionList;
+  }
+  if (aIndex == NS_TABLE_FRAME_ABSOLUTE_LIST_INDEX) {
+    return mAbsoluteContainer.GetChildListName();
   }
   return nsnull;
 }
@@ -201,6 +211,10 @@ nsTableOuterFrame::SetInitialChildList(nsPresContext* aPresContext,
     // the frame constructor already checked for table-caption display type
     mCaptionFrames.SetFrames(aChildList);
     mCaptionFrame  = mCaptionFrames.FirstChild();
+  }
+  else if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.SetInitialChildList(this, aPresContext,
+                                                  aListName, aChildList);
   }
   else {
     NS_ASSERTION(!aListName, "wrong childlist");
@@ -223,7 +237,11 @@ nsTableOuterFrame::AppendFrames(nsIAtom*        aListName,
 {
   nsresult rv;
 
-  // We only have two child frames: the inner table and a caption frame.
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.AppendFrames(this, aListName, aFrameList);
+  }
+
+  // We only have two flow child frames: the inner table and a caption frame.
   // The inner frame is provided when we're initialized, and it cannot change
   if (nsLayoutAtoms::captionList == aListName) {
     mCaptionFrames.AppendFrames(this, aFrameList);
@@ -249,6 +267,10 @@ nsTableOuterFrame::InsertFrames(nsIAtom*        aListName,
                                 nsIFrame*       aPrevFrame,
                                 nsIFrame*       aFrameList)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.InsertFrames(this, aListName, aPrevFrame,
+                                           aFrameList);
+  }
   if (nsLayoutAtoms::captionList == aListName) {
     mCaptionFrames.InsertFrames(nsnull, aPrevFrame, aFrameList);
     mCaptionFrame = mCaptionFrames.FirstChild();
@@ -269,7 +291,11 @@ NS_IMETHODIMP
 nsTableOuterFrame::RemoveFrame(nsIAtom*        aListName,
                                nsIFrame*       aOldFrame)
 {
-  // We only have two child frames: the inner table and one caption frame.
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.RemoveFrame(this, aListName, aOldFrame);
+  }
+
+  // We only have two flow child frames: the inner table and one caption frame.
   // The inner frame can't be removed so this should be the caption
   NS_PRECONDITION(nsLayoutAtoms::captionList == aListName, "can't remove inner frame");
 
@@ -296,6 +322,18 @@ nsTableOuterFrame::RemoveFrame(nsIAtom*        aListName,
                                                      nsnull);
 
   return NS_OK;
+}
+
+NS_IMETHODIMP
+nsTableOuterFrame::ReplaceFrame(nsIAtom*        aListName,
+                                nsIFrame*       aOldFrame,
+                                nsIFrame*       aNewFrame)
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.ReplaceFrame(this, aListName, aOldFrame,
+                                           aNewFrame);
+  }
+  return nsHTMLContainerFrame::ReplaceFrame(aListName, aOldFrame, aNewFrame);
 }
 
 NS_METHOD 
@@ -1373,14 +1411,20 @@ nsTableOuterFrame::IncrementalReflow(nsPresContext*          aPresContext,
 {
   // the outer table is a target if its path has a reflow command
   nsHTMLReflowCommand* command = aReflowState.path->mReflowCommand;
-  if (command)
+  if (command &&
+      command->GetChildListName() != mAbsoluteContainer.GetChildListName())
     IR_TargetIsMe(aPresContext, aDesiredSize, aReflowState, aStatus);
 
   // see if the chidren are targets as well
   nsReflowPath::iterator iter = aReflowState.path->FirstChild();
   nsReflowPath::iterator end  = aReflowState.path->EndChildren();
-  for (; iter != end; ++iter)
+  for (; iter != end; ++iter) {
+    if (mAbsoluteContainer.HasAbsoluteFrames() &&
+        (*iter)->GetStyleDisplay()->IsAbsolutelyPositioned()) {
+      continue;
+    }
     IR_TargetIsChild(aPresContext, aDesiredSize, aReflowState, aStatus, *iter);
+  }
 
   return NS_OK;
 }
@@ -1914,6 +1958,30 @@ NS_METHOD nsTableOuterFrame::Reflow(nsPresContext*          aPresContext,
   }
   aStatus = NS_FRAME_COMPLETE;
 
+  if (mAbsoluteContainer.HasAbsoluteFrames() &&
+      eReflowReason_Incremental == aOuterRS.reason &&
+      mAbsoluteContainer.ReflowingAbsolutesOnly(this, aOuterRS)) {
+    const nsMargin& absBorder = aOuterRS.mStyleBorder->GetBorder();
+    nscoord cbWidth = PR_MAX(0, mRect.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, mRect.height - absBorder.TopBottom());
+    mAbsoluteContainer.IncrementalReflow(this, aPresContext, aOuterRS,
+                                         cbWidth, cbHeight);
+    aDesiredSize.width = mRect.width;
+    aDesiredSize.height = mRect.height;
+    aDesiredSize.ascent = aDesiredSize.height;
+    aDesiredSize.descent = 0;
+    aDesiredSize.mOverflowArea = nsRect(0, 0, mRect.width, mRect.height);
+    ConsiderChildOverflow(aDesiredSize.mOverflowArea, mInnerTableFrame);
+    if (mCaptionFrame) {
+      ConsiderChildOverflow(aDesiredSize.mOverflowArea, mCaptionFrame);
+    }
+    nsRect childBounds;
+    mAbsoluteContainer.CalculateChildBounds(aPresContext, childBounds);
+    aDesiredSize.mOverflowArea.UnionRect(aDesiredSize.mOverflowArea, childBounds);
+    FinishAndStoreOverflow(&aDesiredSize);
+    return NS_OK;
+  }
+
   PRBool needUpdateMetrics = PR_TRUE;
   PRBool isPctWidth;
   IsAutoWidth(*mInnerTableFrame, &isPctWidth);
@@ -2053,6 +2121,24 @@ NS_METHOD nsTableOuterFrame::Reflow(nsPresContext*          aPresContext,
     }
     UpdateReflowMetrics(captionSide, aDesiredSize, innerMargin, innerMarginNoAuto, 
                         innerPadding, capMargin, capMarginNoAuto, aOuterRS.availableWidth);
+  }
+
+  if (NS_SUCCEEDED(rv) && mAbsoluteContainer.HasAbsoluteFrames()) {
+    const nsMargin& absBorder = aOuterRS.mStyleBorder->GetBorder();
+    nscoord cbWidth = PR_MAX(0, aDesiredSize.width - absBorder.LeftRight());
+    nscoord cbHeight = PR_MAX(0, aDesiredSize.height - absBorder.TopBottom());
+    if (eReflowReason_Incremental == aOuterRS.reason) {
+      mAbsoluteContainer.IncrementalReflow(this, aPresContext, aOuterRS,
+                                           cbWidth, cbHeight);
+    }
+    nsHTMLReflowState outerAbsRS(aOuterRS);
+    outerAbsRS.mComputedWidth = cbWidth;
+    outerAbsRS.mComputedHeight = cbHeight;
+    nsRect childBounds;
+    rv = mAbsoluteContainer.Reflow(this, aPresContext, outerAbsRS,
+                                   cbWidth, cbHeight, &childBounds);
+    aDesiredSize.mOverflowArea.UnionRect(aDesiredSize.mOverflowArea, childBounds);
+    FinishAndStoreOverflow(&aDesiredSize);
   }
 #ifdef CHECK_THIS_AND_REMOVE
   // See if we are supposed to compute our maximum width
