@@ -1966,10 +1966,13 @@ array_includes(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
             start = 0;
     }
     *rval = JSVAL_FALSE;
+    val = JSVAL_VOID;
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
     for (i = start; i < length; i++) {
-        if (!JS_GetElement(cx, obj, i, &val))
+        if (!JS_GetElement(cx, obj, i, &val)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
+        }
         if (rz_same_value_zero(val, search)) {
             *rval = JSVAL_TRUE;
             JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2225,10 +2228,12 @@ static JSBool
 array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSObject *src, *arr;
-    jsval mapfn, thisArg, val, mapped, lengthv;
+    jsval mapfn, thisArg, lengthv;
+    jsval roots[3];
+    jsdouble dlen;
     jsuint length;
     jsint i;
-    JSBool hasMap;
+    JSBool hasMap, ok;
     JSTempValueRooter tvr;
 
     if (argc < 1 || !js_ValueToObject(cx, argv[0], &src))
@@ -2237,7 +2242,6 @@ array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
              JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[1]));
     mapfn = hasMap ? argv[1] : JSVAL_VOID;
     thisArg = argc > 2 ? argv[2] : JSVAL_VOID;
-    jsdouble dlen;
     if (!JS_GetProperty(cx, src, "length", &lengthv))
         return JS_FALSE;
     if (!js_ValueToNumber(cx, lengthv, &dlen))
@@ -2250,24 +2254,35 @@ array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     arr = JS_NewArrayObject(cx, 0, NULL);
     if (!arr)
         return JS_FALSE;
-    JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
+    roots[0] = OBJECT_TO_JSVAL(arr);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    ok = JS_TRUE;
+    JS_PUSH_TEMP_ROOT(cx, 3, roots, &tvr);
     for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, src, i, &val))
-            return JS_FALSE;
+        if (!JS_GetElement(cx, src, i, &roots[1])) {
+            ok = JS_FALSE;
+            goto out;
+        }
         if (hasMap) {
             jsval callargs[2];
-            callargs[0] = val;
+            callargs[0] = roots[1];
             callargs[1] = INT_TO_JSVAL(i);
-            if (!JS_CallFunctionValue(cx, src, mapfn, 2, callargs, &mapped))
-                return JS_FALSE;
-            val = mapped;
+            if (!JS_CallFunctionValue(cx, src, mapfn, 2, callargs, &roots[2])) {
+                ok = JS_FALSE;
+                goto out;
+            }
+            roots[1] = roots[2];
         }
-        if (!JS_SetElement(cx, arr, i, &val))
-            return JS_FALSE;
+        if (!JS_SetElement(cx, arr, i, &roots[1])) {
+            ok = JS_FALSE;
+            goto out;
+        }
     }
+    *rval = roots[0];
+out:
     JS_POP_TEMP_ROOT(cx, &tvr);
-    *rval = OBJECT_TO_JSVAL(arr);
-    return JS_TRUE;
+    return ok;
 }
 
 static JSBool
@@ -2282,23 +2297,30 @@ rz_flat_into(JSContext *cx, JSObject *src, JSObject *dst, jsint depth,
 
     if (!js_GetLengthProperty(cx, src, &length))
         return JS_FALSE;
+    val = JSVAL_VOID;
+    ok = JS_TRUE;
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
     for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, src, i, &val))
-            return JS_FALSE;
+        if (!JS_GetElement(cx, src, i, &val)) {
+            ok = JS_FALSE;
+            goto out;
+        }
         if (depth > 0 && JSVAL_IS_OBJECT(val) &&
             JS_IsArrayObject(cx, JSVAL_TO_OBJECT(val))) {
             ok = rz_flat_into(cx, JSVAL_TO_OBJECT(val), dst, depth - 1, dstLen);
             if (!ok)
-                return JS_FALSE;
+                goto out;
         } else {
-            if (!JS_SetElement(cx, dst, *dstLen, &val))
-                return JS_FALSE;
+            if (!JS_SetElement(cx, dst, *dstLen, &val)) {
+                ok = JS_FALSE;
+                goto out;
+            }
             (*dstLen)++;
         }
     }
+out:
     JS_POP_TEMP_ROOT(cx, &tvr);
-    return JS_TRUE;
+    return ok;
 }
 
 static JSBool
