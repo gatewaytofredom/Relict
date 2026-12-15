@@ -2256,6 +2256,8 @@ str_search_helper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     search = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
     if (!search)
         return JS_FALSE;
+    if (argc > 0)
+        argv[0] = STRING_TO_JSVAL(search);
     pos = 0;
     if (argc > 1 && !JSVAL_IS_VOID(argv[1])) {
         if (!js_ValueToNumber(cx, argv[1], &pos))
@@ -2647,7 +2649,7 @@ str_raw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSObject *cooked, *raw;
     jsval rawv, elemv;
-    jsval roots[2];
+    jsval roots[3];
     JSTempValueRooter tvr;
     jsuint literalSegments, i, numSubst;
     JSString *acc, *part, *s;
@@ -2667,7 +2669,8 @@ str_raw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     acc = cx->runtime->emptyString;
     roots[0] = OBJECT_TO_JSVAL(raw);
     roots[1] = STRING_TO_JSVAL(acc);
-    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    roots[2] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 3, roots, &tvr);
 
     if (!js_GetLengthProperty(cx, raw, &literalSegments)) {
         JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2684,6 +2687,7 @@ str_raw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
             JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
         }
+        roots[2] = STRING_TO_JSVAL(part);
         acc = js_ConcatStrings(cx, JSVAL_TO_STRING(roots[1]), part);
         if (!acc) {
             JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2698,6 +2702,7 @@ str_raw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
                 JS_POP_TEMP_ROOT(cx, &tvr);
                 return JS_FALSE;
             }
+            roots[2] = STRING_TO_JSVAL(s);
             acc = js_ConcatStrings(cx, JSVAL_TO_STRING(roots[1]), s);
             if (!acc) {
                 JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2917,9 +2922,13 @@ str_replaceAll(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     search = js_ValueToString(cx, argc > 0 ? argv[0] : JSVAL_VOID);
     if (!search)
         return JS_FALSE;
+    if (argc > 0)
+        argv[0] = STRING_TO_JSVAL(search);
     rep = js_ValueToString(cx, argc > 1 ? argv[1] : JSVAL_VOID);
     if (!rep)
         return JS_FALSE;
+    if (argc > 1)
+        argv[1] = STRING_TO_JSVAL(rep);
     len = (jsint)JSSTRING_LENGTH(str);
     slen = (jsint)JSSTRING_LENGTH(search);
     rlen = (jsint)JSSTRING_LENGTH(rep);

@@ -2810,16 +2810,21 @@ obj_hasOwn(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     JSObject *target, *obj2;
     JSProperty *prop;
     jsid id;
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     target = js_ValueToNonNullObject(cx, argc > 0 ? argv[0] : JSVAL_VOID);
     if (!target)
         return JS_FALSE;
-    if (!JS_ValueToId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id))
-        return JS_FALSE;
-    if (!target->map->ops->lookupProperty(cx, target, id, &obj2, &prop))
-        return JS_FALSE;
-    *rval = BOOLEAN_TO_JSVAL(prop != NULL && obj2 == target);
-    return JS_TRUE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, target, &tvr);
+    ok = JS_FALSE;
+    if (JS_ValueToId(cx, argc > 1 ? argv[1] : JSVAL_VOID, &id) &&
+        target->map->ops->lookupProperty(cx, target, id, &obj2, &prop)) {
+        *rval = BOOLEAN_TO_JSVAL(prop != NULL && obj2 == target);
+        ok = JS_TRUE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 /* SameValue (ECMA-262 7.2.10): like ===, but NaN equals NaN and +0/-0
@@ -3123,6 +3128,7 @@ obj_getOwnPropertyNames(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     arr = JS_NewArrayObject(cx, 0, NULL);
     if (!arr)
         return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
 
     JS_PUSH_TEMP_ROOT(cx, 1, &key, &tvr);
     if (JS_IsArrayObject(cx, target)) {
@@ -3293,6 +3299,7 @@ obj_getOwnPropertySymbols(JSContext *cx, JSObject *obj, uintN argc,
     arr = JS_NewArrayObject(cx, 0, NULL);
     if (!arr)
         return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
     JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvr);
 
     if (OBJ_IS_NATIVE(target)) {

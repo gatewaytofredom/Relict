@@ -2214,13 +2214,13 @@ array_of(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     arr = JS_NewArrayObject(cx, (jsint)argc, vector);
     if (!arr)
         return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
     if (argc > 0) {
         for (i = 0; i < argc; i++) {
             if (!JS_SetElement(cx, arr, (jsint)i, &argv[i]))
                 return JS_FALSE;
         }
     }
-    *rval = OBJECT_TO_JSVAL(arr);
     return JS_TRUE;
 }
 
@@ -2524,12 +2524,24 @@ array_flatMap(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     (void)thisArg;
     if (!js_GetLengthProperty(cx, obj, &length))
         return JS_FALSE;
+    if (!JS_EnterLocalRootScope(cx))
+        return JS_FALSE;
+    *rval = JSVAL_VOID;
     mapped = JS_NewArrayObject(cx, 0, NULL);
-    if (!mapped)
+    if (!mapped) {
+        JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
+    }
     result = JS_NewArrayObject(cx, 0, NULL);
-    if (!result)
+    if (!result) {
+        JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
+    }
+    val = JSVAL_VOID;
+    mappedVal = JSVAL_VOID;
+    callargs[0] = JSVAL_VOID;
+    callargs[1] = JSVAL_VOID;
+    callargs[2] = OBJECT_TO_JSVAL(obj);
     JS_PUSH_TEMP_ROOT(cx, 2, callargs, &tvr);
     ok = JS_TRUE;
     for (i = 0; i < (jsint)length && ok; i++) {
@@ -2552,10 +2564,10 @@ array_flatMap(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         ok = rz_flat_into(cx, mapped, result, 1, &dstLen);
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
-    if (!ok)
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(result);
-    return JS_TRUE;
+    if (ok)
+        *rval = OBJECT_TO_JSVAL(result);
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 /* RetroZilla (ES2015): Array.prototype.keys/values/entries iterators.
@@ -2588,9 +2600,14 @@ array_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!js_GetLengthProperty(cx, arr, &len))
         return JS_FALSE;
 
-    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
-    if (!res)
+    if (!JS_EnterLocalRootScope(cx))
         return JS_FALSE;
+    *rval = JSVAL_VOID;
+    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res) {
+        JS_LeaveLocalRootScope(cx);
+        return JS_FALSE;
+    }
     if (i >= len) {
         donev = JSVAL_TRUE;
         valuev = JSVAL_VOID;
@@ -2599,33 +2616,41 @@ array_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         if (mode == 0) {
             valuev = INT_TO_JSVAL((jsint)i);
         } else {
-            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &val))
+            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &val)) {
+                JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
+            }
             if (mode == 2) {
                 JSObject *pair = JS_NewArrayObject(cx, 0, NULL);
                 jsval iv2, vv;
-                if (!pair)
+                if (!pair) {
+                    JS_LeaveLocalRootScope(cx);
                     return JS_FALSE;
+                }
                 iv2 = INT_TO_JSVAL((jsint)i);
                 vv = val;
                 if (!JS_SetElement(cx, pair, 0, &iv2) ||
-                    !JS_SetElement(cx, pair, 1, &vv))
+                    !JS_SetElement(cx, pair, 1, &vv)) {
+                    JS_LeaveLocalRootScope(cx);
                     return JS_FALSE;
+                }
                 valuev = OBJECT_TO_JSVAL(pair);
             } else {
                 valuev = val;
             }
         }
         iv = INT_TO_JSVAL((jsint)(i + 1));
-        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv))
+        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv)) {
+            JS_LeaveLocalRootScope(cx);
             return JS_FALSE;
+        }
     }
     ok = OBJ_DEFINE_PROPERTY(cx, res, doneId, donev, NULL, NULL, 0, NULL) &&
          OBJ_DEFINE_PROPERTY(cx, res, valueId, valuev, NULL, NULL, 0, NULL);
-    if (!ok)
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(res);
-    return JS_TRUE;
+    if (ok)
+        *rval = OBJECT_TO_JSVAL(res);
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 /* @@iterator on an iterator object returns the iterator itself, so the
