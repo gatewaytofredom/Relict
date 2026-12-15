@@ -3368,6 +3368,8 @@ ParseES6Import(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     JSAtom *tmpAtom;
     PRInt32 i;
 
+    memset(impNames, 0, sizeof(impNames));
+    memset(locNames, 0, sizeof(locNames));
     fromAtom = js_Atomize(cx, "from", 4, 0);
     asAtom = js_Atomize(cx, "as", 2, 0);
     if (!fromAtom || !asAtom) return NULL;

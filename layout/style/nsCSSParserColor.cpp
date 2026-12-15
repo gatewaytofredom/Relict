@@ -1107,7 +1107,7 @@ PRBool CSSParserImpl::ParseColorMix(nsresult& aErrorCode, nsCSSValue& aValue)
     double alphaMult = (total < 1.0) ? total : 1.0;
     double w1 = (double)p1 / total;
     double w2 = (double)p2 / total;
-    nscolor mixed;
+    nscolor mixed = 0;
     if (RZComputeColorMix(c1, c2, w1, w2, alphaMult, space, hueMethod, mixed)) {
       aValue.SetColorValue(mixed);
       return PR_TRUE;

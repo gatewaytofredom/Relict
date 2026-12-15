@@ -76,7 +76,7 @@ extern const PRUnichar kIsoLatin1ToUCS2[256];
     }                                                                  \
     return rv;                                                         \
   }                                                                    \
-  void operator delete(void* ptr) {                                    \
+  NS_ZEROING_NEW_NOINLINE void operator delete(void* ptr) {            \
     ::operator delete(ptr);                                            \
   }
 

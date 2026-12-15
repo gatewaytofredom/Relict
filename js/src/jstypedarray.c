@@ -2131,7 +2131,7 @@ static JSBool                                                                  \
 name(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)       \
 {                                                                              \
     RZViewData *vd;                                                            \
-    jsuint off;                                                                \
+    jsuint off = 0;                                                            \
     JSBool le;                                                                 \
     jsdouble d;                                                                \
     if (!(vd = dv_require(cx, obj, "DataView." #name)))                        \
@@ -2152,7 +2152,7 @@ static JSBool                                                                  \
 name(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)       \
 {                                                                              \
     RZViewData *vd;                                                            \
-    jsuint off;                                                                \
+    jsuint off = 0;                                                            \
     JSBool le;                                                                 \
     jsdouble d;                                                                \
     ctype val;                                                                 \

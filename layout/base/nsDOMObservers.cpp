@@ -214,10 +214,7 @@ DeliverObserver(RZObserver* aObs)
   if (aObs->disconnected || !aObs->shell || aObs->pending.Count() == 0) {
     JSContext* cx = GetContextFromShell(aObs->shell);
     if (cx) {
-      if (inScope) {
-    JS_LeaveLocalRootScope(cx);
-  }
-  UnrootObserverSelf(cx, aObs);
+      UnrootObserverSelf(cx, aObs);
     }
     aObs->ClearPending();
     return;
@@ -353,10 +350,7 @@ ScheduleObserverDelivery(RZObserver* aObs)
   PL_InitEvent(ev, nsnull, HandleObserverPLEvent, DestroyObserverPLEvent);
   if (NS_FAILED(eq->PostEvent(ev))) {
     aObs->eventPending = PR_FALSE;
-    if (inScope) {
-    JS_LeaveLocalRootScope(cx);
-  }
-  UnrootObserverSelf(cx, aObs);
+    UnrootObserverSelf(cx, aObs);
     delete ev;
   }
 }

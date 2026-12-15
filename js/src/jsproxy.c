@@ -803,7 +803,7 @@ static JSBool
 proxy_checkAccess(JSContext *cx, JSObject *obj, jsid id, JSAccessMode mode,
                   jsval *vp, uintN *attrsp)
 {
-    uintN attrs;
+    uintN attrs = 0;
 
     (void)mode;
     if (!proxy_getAttributes(cx, obj, id, NULL, &attrs))
@@ -1372,6 +1372,7 @@ reflect_require_target(JSContext *cx, uintN argc, jsval *argv,
                        JSObject **targetp, const char *method)
 {
     (void)method;
+    *targetp = NULL;
     if (argc < 1 || !JSVAL_IS_OBJECT(argv[0]) || JSVAL_IS_NULL(argv[0]))
         return proxy_report_type_error(cx, "Reflect target must be an object");
     *targetp = JSVAL_TO_OBJECT(argv[0]);

@@ -147,7 +147,7 @@ static rz_u8* RzDecodeAlpha(const rz_u8* data, rz_u32 size, int w, int h) {
   }
   {
     size_t alpha_bytes = (size_t)(rz_u32)w * (size_t)(rz_u32)h;
-    alpha = (rz_u8*)malloc(alpha_bytes);
+    alpha = (rz_u8*)calloc(alpha_bytes, 1);
   }
   if (alpha == NULL) return NULL;
 

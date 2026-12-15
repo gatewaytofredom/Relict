@@ -1255,6 +1255,7 @@ js_InitExceptionClasses(JSContext *cx, JSObject *obj)
         return NULL;
 
     /* Initialize the prototypes first. */
+    memset(protos, 0, sizeof(protos));
     for (i = 0; exceptions[i].name != 0; i++) {
         JSAtom *atom;
         JSFunction *fun;

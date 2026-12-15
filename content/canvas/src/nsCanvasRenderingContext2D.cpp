@@ -4198,7 +4198,7 @@ nsresult
 nsCanvasRenderingContext2D::MakeImageDataObject(JSContext* aCtx, PRInt32 aW,
                                                 PRInt32 aH, jsval* aRetval)
 {
-    nsresult rv;
+    nsresult rv = NS_OK;
     PRUint32 count = (PRUint32)aW * (PRUint32)aH * 4;
     nsAutoArrayPtr<jsval> jsvector(new jsval[count]);
     if (!jsvector)

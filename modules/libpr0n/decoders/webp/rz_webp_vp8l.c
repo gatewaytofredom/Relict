@@ -486,7 +486,7 @@ static int RzReadHuffmanCodes(RzVP8LDecoder* dec, int xsize, int ysize,
 static int RzExpandColorMap(int num_colors, RzTransform* transform) {
   int i;
   int final_num_colors = 1 << (8 >> transform->bits);
-  rz_u32* new_map = (rz_u32*)malloc((size_t)final_num_colors * sizeof(rz_u32));
+  rz_u32* new_map = (rz_u32*)calloc((size_t)final_num_colors, sizeof(rz_u32));
   rz_u8* data;
   rz_u8* new_data;
   if (new_map == NULL) return 0;
@@ -976,7 +976,7 @@ static int RzDecodeImageStream(int xsize, int ysize, int is_level0,
     goto End;
   }
 
-  data = (rz_u32*)malloc(data_bytes);
+  data = (rz_u32*)calloc(1, data_bytes);
   if (data == NULL) { ok = 0; goto End; }
   ok = RzDecodeImageData(dec, data, transform_xsize, transform_ysize);
 

@@ -268,7 +268,9 @@ RZSelectSrcsetCandidate(const nsAString& aSrcset, PRInt32 aViewportPx,
       else if (w < aViewportPx && bw < aViewportPx && w > bw)
         best = i;
     }
-    aOut = urls[best];
+    if (best >= 0) {
+      aOut = urls[best];
+    }
     return;
   }
   if (!aImplicit1xSrc.IsEmpty() && n < RZ_MAX_SRCSET) {

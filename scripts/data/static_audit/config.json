@@ -113,7 +113,7 @@
       "args": [
         "gcc",
         "-DRELICT_STANDALONE_MAIN",
-        "-Imodules/libpr0n/decoders/webp",
+        "-I../modules/libpr0n/decoders/webp",
         "-Wall",
         "-Wextra",
         "-O1"
