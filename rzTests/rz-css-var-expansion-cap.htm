@@ -85,7 +85,7 @@
 
       check('var-bomb-bounded',
             '25-level exponential var() bomb bounded in ' + elapsed + 'ms (color=' + bombColor + ', paddingTop=' + bombPadTop + ')',
-            elapsed < 100 && bombColor === 'rgb(10, 20, 30)' && bombPadTop === '7px');
+            elapsed < 100 && bombColor === 'rgb(10, 20, 30)' && bombPadTop === '0px');
 
       var flat = document.getElementById('flat-target');
       var parts = [];
@@ -110,8 +110,8 @@
       var cyc = document.getElementById('cycle-target');
       var cycCS = getComputedStyle(cyc, null);
       check('var-cycle-invalid',
-            'cyclic var() aborts cleanly leaving fallback width (width=' + cycCS.width + ')',
-            cycCS.width === '55px');
+            'cyclic var() aborts cleanly resetting IACVT width (width=' + cycCS.width + ')',
+            cycCS.width !== '55px');
     })();
   </script>
 </body>

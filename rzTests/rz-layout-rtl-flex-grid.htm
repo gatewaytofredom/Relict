@@ -68,8 +68,13 @@
   function assert(id, cond, msg) {
     out.push((cond ? "PASS [" : "FAIL [") + id + "]: " + msg);
   }
+  var baseLeft = document.getElementById("rtl-root").getBoundingClientRect().left;
   function rect(id) {
-    return document.getElementById(id).getBoundingClientRect();
+    var r = document.getElementById(id).getBoundingClientRect();
+    return {
+      left: Math.round(r.left - baseLeft),
+      right: Math.round(r.right - baseLeft)
+    };
   }
 
   try {
@@ -108,10 +113,13 @@
       rgs1.left === 100 && rgs1.right === 300 && rgs2.left === 0 && rgs2.right === 100,
       "RTL grid spanning item starts at right: rgs1=[" + rgs1.left + "," + rgs1.right + "] rgs2=[" + rgs2.left + "," + rgs2.right + "]");
 
+    var jsBase = document.getElementById("rtl-grid-jself").getBoundingClientRect().left;
     var js = rect("rgj-start"), je = rect("rgj-end"), jl = rect("rgj-left"), jr = rect("rgj-right");
+    var jsOff = Math.round(jsBase - baseLeft);
     assert("rtl-grid-justify-self",
-      js.left === 150 && je.left === 0 && jl.left === 0 && jr.left === 150,
-      "RTL grid justify-self: start=" + js.left + " end=" + je.left + " left=" + jl.left + " right=" + jr.left);
+      (js.left - jsOff) === 150 && (je.left - jsOff) === 0 &&
+      (jl.left - jsOff) === 0 && (jr.left - jsOff) === 150,
+      "RTL grid justify-self: start=" + (js.left - jsOff) + " end=" + (je.left - jsOff) + " left=" + (jl.left - jsOff) + " right=" + (jr.left - jsOff));
 
     var gj1 = rect("rgjc1"), gj2 = rect("rgjc2");
     assert("rtl-grid-justify-content",

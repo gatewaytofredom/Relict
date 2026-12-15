@@ -50,7 +50,7 @@ if (hasSymbol) {
     var syms = Object.getOwnPropertySymbols(so);
     check("symbols", "getown-list",
           "Object.getOwnPropertySymbols lists only symbol keys",
-          syms.length === 1 && typeof syms[0] === "object");
+          syms.length === 1 && typeof syms[0] === "symbol");
     check("symbols", "getown-roundtrip",
           "returned symbol reads back the property it keys",
           so[syms[0]] === 42);

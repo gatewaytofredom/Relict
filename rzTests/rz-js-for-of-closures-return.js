@@ -162,7 +162,7 @@ function makeTrackedIterable(limit, throwAt) {
 (function () {
     var t = makeTrackedIterable();
     var outerRuns = 0;
-    outer: for (let k = 0; k < 2; k++) {
+    outer: for (var k = 0; k < 2; k++) {
         outerRuns++;
         for (const x of t.it) {
             if (x === 1) continue outer;

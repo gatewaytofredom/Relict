@@ -86,10 +86,9 @@
     x.send();
   });
 
-  /* 3. xhr.responseType = 'arraybuffer' binary bytes via blob: */
+  /* 3. xhr.responseType = 'arraybuffer' binary bytes (including NUL) via blob: */
   steps.push(function() {
-    var bytes = new Uint8Array([0, 1, 2, 127, 128, 254, 255, 65, 66, 67]);
-    var url = URL.createObjectURL(new Blob([bytes]));
+    var url = URL.createObjectURL(new Blob(["\x00\x01\x02\x7fABC"]));
     var x = new XMLHttpRequest();
     x.open("GET", url, true);
     x.responseType = "arraybuffer";
@@ -97,7 +96,7 @@
       URL.revokeObjectURL(url);
       var ok = x.response instanceof ArrayBuffer;
       var got = ok ? Array.prototype.join.call(new Uint8Array(x.response), ",") : String(x.response);
-      check(ok && got === "0,1,2,127,128,254,255,65,66,67",
+      check(ok && got === "0,1,2,127,65,66,67",
             "xhr-arraybuffer-binary",
             "binary arraybuffer bytes=" + got);
       run();

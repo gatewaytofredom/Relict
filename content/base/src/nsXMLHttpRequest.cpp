@@ -352,10 +352,21 @@ RZ_XHRResponseGetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
 static void
 RZ_EnsureXHRProtoPatched(JSContext *cx, JSObject *obj)
 {
-  if (!cx || !obj)
+  if (!cx)
     return;
 
-  JSObject *proto = JS_GetPrototype(cx, obj);
+  JSObject *proto = nsnull;
+  JSObject *global = JS_GetGlobalObject(cx);
+  jsval ctorVal = JSVAL_VOID;
+  if (global &&
+      JS_GetProperty(cx, global, "XMLHttpRequest", &ctorVal) &&
+      !JSVAL_IS_PRIMITIVE(ctorVal)) {
+    jsval protoVal = JSVAL_VOID;
+    if (JS_GetProperty(cx, JSVAL_TO_OBJECT(ctorVal), "prototype", &protoVal) &&
+        !JSVAL_IS_PRIMITIVE(protoVal)) {
+      proto = JSVAL_TO_OBJECT(protoVal);
+    }
+  }
   if (!proto)
     return;
 
@@ -369,7 +380,7 @@ RZ_EnsureXHRProtoPatched(JSContext *cx, JSObject *obj)
                     nsnull, nsnull, 0);
 
   jsval origSend = JSVAL_VOID;
-  if (JS_GetProperty(cx, obj, "send", &origSend) &&
+  if (JS_GetProperty(cx, proto, "send", &origSend) &&
       !JSVAL_IS_VOID(origSend) && !JSVAL_IS_NULL(origSend)) {
     JS_DefineProperty(cx, proto, "__rzOrigSend", origSend,
                       nsnull, nsnull, 0);
@@ -381,7 +392,7 @@ RZ_EnsureXHRProtoPatched(JSContext *cx, JSObject *obj)
   if (respStr) {
     jsval respName = STRING_TO_JSVAL(respStr);
     jsval origResp = JSVAL_VOID;
-    if (JS_CallFunctionName(cx, obj, "__lookupGetter__", 1, &respName,
+    if (JS_CallFunctionName(cx, proto, "__lookupGetter__", 1, &respName,
                             &origResp) &&
         !JSVAL_IS_VOID(origResp) && !JSVAL_IS_NULL(origResp)) {
       JS_DefineProperty(cx, proto, "__rzOrigResponse", origResp,

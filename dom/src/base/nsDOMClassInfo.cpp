@@ -3741,6 +3741,19 @@ nsEventReceiverSH::NewResolve(nsIXPConnectWrappedNative *wrapper,
   }
 
   if (id == sAddEventListener_id && !(flags & JSRESOLVE_ASSIGNING)) {
+    JSObject *proto = ::JS_GetPrototype(cx, obj);
+    if (proto) {
+      jsval protoVal = JSVAL_VOID;
+      if (::JS_LookupProperty(cx, proto, "addEventListener", &protoVal) &&
+          !JSVAL_IS_PRIMITIVE(protoVal)) {
+        jsval markVal = JSVAL_VOID;
+        if (::JS_GetProperty(cx, JSVAL_TO_OBJECT(protoVal),
+                             "__rzIsWrapper", &markVal) &&
+            JSVAL_IS_BOOLEAN(markVal) && JSVAL_TO_BOOLEAN(markVal)) {
+          return NS_OK;
+        }
+      }
+    }
     JSString *str = JSVAL_TO_STRING(id);
     // addEventListener always takes at least 3 arguments.
     JSFunction *fnc =

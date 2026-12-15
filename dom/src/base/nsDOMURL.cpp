@@ -1101,6 +1101,13 @@ URL_GetPort(JSContext* aCx, JSObject* aObj, jsval aId, jsval* aVp)
   if (!data) return JS_FALSE;
   PRInt32 port = -1;
   data->uri->GetPort(&port);
+  if (port >= 0) {
+    nsCAutoString scheme;
+    data->uri->GetScheme(scheme);
+    if (port == DefaultPortForScheme(scheme)) {
+      port = -1;
+    }
+  }
   nsCAutoString portStr;
   if (port >= 0) {
     char buf[32];
