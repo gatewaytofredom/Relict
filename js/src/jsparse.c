@@ -2478,6 +2478,8 @@ CheckDestructuring(JSContext *cx, BindData *data,
             /* RetroZilla (card 039): unwrap a default-value wrapper. */
             if (pn->pn_type == TOK_ASSIGN && pn->pn_op == JSOP_NOP)
                 pn = pn->pn_left;
+            if (pn->pn_type == TOK_SPREAD)
+                pn = pn->pn_kid;
 
             /* Nullary comma is an elision; binary comma is an expression.*/
             if (pn->pn_type != TOK_COMMA || pn->pn_arity != PN_NULLARY) {
@@ -5152,6 +5154,11 @@ ArrowFunctionEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         JSParseNode *p = paramArr[i];
         JSParseNode *defExpr = NULL;
         JSBool isRest = JS_FALSE;
+        JSBool isDestr = JS_FALSE;
+        jsint slot;
+        JSAtom *argAtom;
+        JSParseNode *lhs = NULL;
+        JSParseNode *rhs = NULL;
 
         if (p->pn_type == TOK_RESTARG) {
             if (i != nParams - 1) {
@@ -5167,7 +5174,7 @@ ArrowFunctionEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         }
 
         if (p->pn_type == TOK_NAME) {
-            jsint slot = fun->nargs;
+            slot = fun->nargs;
             if (!BumpFormalCount(cx, fun))
                 return NULL;
             if (!js_AddHiddenProperty(cx, fun->object, ATOM_TO_JSID(p->pn_atom),
@@ -5177,69 +5184,100 @@ ArrowFunctionEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                                       SPROP_HAS_SHORTID, slot)) {
                 return NULL;
             }
-            if (isRest) {
-                JSParseNode *lhs, *rest, *item2;
+            argAtom = p->pn_atom;
+            if (isRest || defExpr) {
                 lhs = NewParseNode(cx, ts, PN_NAME, &funtc);
-                rest = NewParseNode(cx, ts, PN_NULLARY, &funtc);
-                if (!lhs || !rest)
+                if (!lhs)
                     return NULL;
                 lhs->pn_type = TOK_NAME;
                 lhs->pn_op = JSOP_SETARG;
-                lhs->pn_atom = p->pn_atom;
+                lhs->pn_atom = argAtom;
                 lhs->pn_slot = slot;
                 lhs->pn_expr = NULL;
-                rest->pn_type = TOK_RESTARG;
-                rest->pn_op = JSOP_RESTARGS;
-                rest->pn_slot = slot;
-                item2 = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, rest, &funtc);
-                if (!item2)
-                    return NULL;
-                if (!initList) {
-                    initList = NewParseNode(cx, ts, PN_LIST, &funtc);
-                    if (!initList) return NULL;
-                    initList->pn_type = TOK_COMMA;
-                    PN_INIT_LIST_1(initList, item2);
-                } else {
-                    PN_APPEND(initList, item2);
-                }
-            } else if (defExpr) {
-                JSParseNode *get1, *get2, *num, *voidN, *cond, *tern, *lhs, *item2;
-                get1 = NewParseNode(cx, ts, PN_NAME, &funtc);
-                get2 = NewParseNode(cx, ts, PN_NAME, &funtc);
-                lhs  = NewParseNode(cx, ts, PN_NAME, &funtc);
-                num  = NewParseNode(cx, ts, PN_NULLARY, &funtc);
-                voidN = NewParseNode(cx, ts, PN_UNARY, &funtc);
-                if (!get1 || !get2 || !lhs || !num || !voidN)
-                    return NULL;
-                num->pn_type = TOK_NUMBER; num->pn_dval = 0;
-                voidN->pn_type = TOK_UNARYOP; voidN->pn_op = JSOP_VOID; voidN->pn_kid = num;
-                get1->pn_type = TOK_NAME; get1->pn_op = JSOP_GETARG; get1->pn_atom = p->pn_atom; get1->pn_slot = slot; get1->pn_expr = NULL;
-                get2->pn_type = TOK_NAME; get2->pn_op = JSOP_GETARG; get2->pn_atom = p->pn_atom; get2->pn_slot = slot; get2->pn_expr = NULL;
-                lhs->pn_type  = TOK_NAME; lhs->pn_op  = JSOP_SETARG; lhs->pn_atom  = p->pn_atom; lhs->pn_slot  = slot; lhs->pn_expr  = NULL;
-                cond = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, get1, voidN, &funtc);
-                if (!cond) return NULL;
-                tern = NewParseNode(cx, ts, PN_TERNARY, &funtc);
-                if (!tern) return NULL;
-                tern->pn_type = TOK_HOOK;
-                tern->pn_op = JSOP_NOP;
-                tern->pn_kid1 = cond;
-                tern->pn_kid2 = defExpr;
-                tern->pn_kid3 = get2;
-                item2 = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, tern, &funtc);
-                if (!item2) return NULL;
-                if (!initList) {
-                    initList = NewParseNode(cx, ts, PN_LIST, &funtc);
-                    if (!initList) return NULL;
-                    initList->pn_type = TOK_COMMA;
-                    PN_INIT_LIST_1(initList, item2);
-                } else {
-                    PN_APPEND(initList, item2);
-                }
             }
+#if JS_HAS_DESTRUCTURING
+        } else if (p->pn_type == TOK_RC || p->pn_type == TOK_RB) {
+            BindData data;
+
+            data.pn = NULL;
+            data.ts = ts;
+            data.obj = fun->object;
+            data.op = JSOP_DEFVAR;
+            data.binder = BindDestructuringArg;
+            data.u.var.fun = fun;
+            data.u.var.clasp = &js_FunctionClass;
+            data.u.var.getter = js_GetLocalVariable;
+            data.u.var.setter = js_SetLocalVariable;
+            data.u.var.attrs = JSPROP_PERMANENT;
+            if (!CheckDestructuring(cx, &data, p, NULL, &funtc))
+                return NULL;
+
+            slot = fun->nargs;
+            if (!BumpFormalCount(cx, fun))
+                return NULL;
+            isDestr = JS_TRUE;
+            argAtom = cx->runtime->atomState.emptyAtom;
+            lhs = p;
+#endif /* JS_HAS_DESTRUCTURING */
         } else {
             js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
                                         JSMSG_SYNTAX_ERROR);
             return NULL;
+        }
+
+        if (isRest) {
+            rhs = NewParseNode(cx, ts, PN_NULLARY, &funtc);
+            if (!rhs)
+                return NULL;
+            rhs->pn_type = TOK_RESTARG;
+            rhs->pn_op = JSOP_RESTARGS;
+            rhs->pn_slot = slot;
+        } else if (defExpr) {
+            JSParseNode *get1, *get2, *num, *voidN, *cond, *tern;
+            get1 = NewParseNode(cx, ts, PN_NAME, &funtc);
+            get2 = NewParseNode(cx, ts, PN_NAME, &funtc);
+            num  = NewParseNode(cx, ts, PN_NULLARY, &funtc);
+            voidN = NewParseNode(cx, ts, PN_UNARY, &funtc);
+            if (!get1 || !get2 || !num || !voidN)
+                return NULL;
+            num->pn_type = TOK_NUMBER; num->pn_dval = 0;
+            voidN->pn_type = TOK_UNARYOP; voidN->pn_op = JSOP_VOID; voidN->pn_kid = num;
+            get1->pn_type = TOK_NAME; get1->pn_op = JSOP_GETARG; get1->pn_atom = argAtom; get1->pn_slot = slot; get1->pn_expr = NULL;
+            get2->pn_type = TOK_NAME; get2->pn_op = JSOP_GETARG; get2->pn_atom = argAtom; get2->pn_slot = slot; get2->pn_expr = NULL;
+            cond = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, get1, voidN, &funtc);
+            if (!cond) return NULL;
+            tern = NewParseNode(cx, ts, PN_TERNARY, &funtc);
+            if (!tern) return NULL;
+            tern->pn_type = TOK_HOOK;
+            tern->pn_op = JSOP_NOP;
+            tern->pn_kid1 = cond;
+            tern->pn_kid2 = defExpr;
+            tern->pn_kid3 = get2;
+            rhs = tern;
+        } else if (isDestr) {
+            rhs = NewParseNode(cx, ts, PN_NAME, &funtc);
+            if (!rhs)
+                return NULL;
+            rhs->pn_type = TOK_NAME;
+            rhs->pn_op = JSOP_GETARG;
+            rhs->pn_atom = argAtom;
+            rhs->pn_slot = slot;
+            rhs->pn_expr = NULL;
+        }
+
+        if (rhs) {
+            JSParseNode *item2 = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, rhs, &funtc);
+            if (!item2)
+                return NULL;
+            if (!initList) {
+                initList = NewParseNode(cx, ts, PN_LIST, &funtc);
+                if (!initList)
+                    return NULL;
+                initList->pn_type = TOK_COMMA;
+                PN_INIT_LIST_1(initList, item2);
+            } else {
+                PN_APPEND(initList, item2);
+            }
         }
     }
 

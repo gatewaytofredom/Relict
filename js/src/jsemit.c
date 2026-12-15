@@ -2109,7 +2109,8 @@ BindNameToSlot(JSContext *cx, JSTreeContext *tc, JSParseNode *pn,
          * object.
          */
         if (pn->pn_op == JSOP_NAME &&
-            atom == cx->runtime->atomState.argumentsAtom) {
+            atom == cx->runtime->atomState.argumentsAtom &&
+            !(fp->fun && (fp->fun->flags & JSFUN_ARROW))) {
             pn->pn_op = JSOP_ARGUMENTS;
             return JS_TRUE;
         }

@@ -457,6 +457,60 @@ EmitObjectRestDestructuring(JSContext *cx, JSCodeGenerator *cg,
 }
 
 /*
+ * Emit array-rest destructuring ([a, b, ...rest] = src).
+ *
+ * Stack at entry holds [..., src]. Creates a new Array, spreads src into it
+ * via JSOP_SPREADINIT, slices from |index| when index > 0, and stores the
+ * resulting array into pnSpread->pn_kid.
+ */
+static JSBool
+EmitArrayRestDestructuring(JSContext *cx, JSCodeGenerator *cg,
+                           JSParseNode *pnSpread, jsuint index)
+{
+    JSAtomListElement *ale;
+    JSAtom *sliceAtom;
+    jsuint baseSlot;
+
+    JS_ASSERT(pnSpread->pn_type == TOK_SPREAD);
+    JS_ASSERT(cg->stackDepth > 0);
+
+    baseSlot = (jsuint)(cg->stackDepth - 1);
+
+    ale = js_IndexAtom(cx, CLASS_ATOM(cx, Array), &cg->atomList);
+    if (!ale)
+        return JS_FALSE;
+    EMIT_ATOM_INDEX_OP(JSOP_NAME, ALE_INDEX(ale));
+    if (js_Emit1(cx, cg, JSOP_PUSHOBJ) < 0)
+        return JS_FALSE;
+    if (js_Emit1(cx, cg, JSOP_NEWINIT) < 0)
+        return JS_FALSE;
+    if (js_Emit1(cx, cg, JSOP_ENDINIT) < 0)
+        return JS_FALSE;
+
+    EMIT_UINT16_IMM_OP(JSOP_GETLOCAL, baseSlot);
+    if (js_Emit1(cx, cg, JSOP_SPREADINIT) < 0)
+        return JS_FALSE;
+
+    if (index > 0) {
+        sliceAtom = js_Atomize(cx, "slice", 5, 0);
+        if (!sliceAtom)
+            return JS_FALSE;
+        ale = js_IndexAtom(cx, sliceAtom, &cg->atomList);
+        if (!ale)
+            return JS_FALSE;
+        EMIT_ATOM_INDEX_OP(JSOP_GETPROP, ALE_INDEX(ale));
+        if (js_Emit1(cx, cg, JSOP_PUSHOBJ) < 0)
+            return JS_FALSE;
+        if (!EmitNumberOp(cx, (jsdouble)index, cg))
+            return JS_FALSE;
+        if (js_Emit3(cx, cg, JSOP_CALL, 0, 1) < 0)
+            return JS_FALSE;
+    }
+
+    return EmitDestructuringLHS(cx, cg, pnSpread->pn_kid, JS_TRUE);
+}
+
+/*
  * Recursive helper for EmitDestructuringOps.
  *
  * Given a value to destructure on the stack, walk over an object or array
@@ -489,6 +543,11 @@ EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
         if (pn2->pn_type == TOK_SPREAD) {
             if (pn->pn_type == TOK_RC) {
                 if (!EmitObjectRestDestructuring(cx, cg, pn, pn2))
+                    return JS_FALSE;
+                JS_ASSERT(cg->stackDepth == stackDepth);
+            } else {
+                JS_ASSERT(pn->pn_type == TOK_RB);
+                if (!EmitArrayRestDestructuring(cx, cg, pn2, index))
                     return JS_FALSE;
                 JS_ASSERT(cg->stackDepth == stackDepth);
             }

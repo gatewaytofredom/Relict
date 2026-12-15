@@ -612,6 +612,13 @@ js_GetCallObject(JSContext *cx, JSStackFrame *fp, JSObject *parent)
         cx->weakRoots.newborn[GCX_OBJECT] = NULL;
         return NULL;
     }
+    /*
+     * Arrow functions do not have their own 'arguments' or '__callee__'
+     * bindings, so unlink Call.prototype from an arrow's Call object to
+     * avoid shadowing an enclosing function's Call.prototype.arguments.
+     */
+    if (fp->fun->flags & JSFUN_ARROW)
+        OBJ_SET_PROTO(cx, callobj, NULL);
     fp->callobj = callobj;
 
     /* Make callobj be the scope chain and the variables object. */
@@ -643,7 +650,14 @@ js_PutCallObject(JSContext *cx, JSStackFrame *fp)
 
     /*
      * Get the arguments object to snapshot fp's actual argument values.
+     * Also materialize arguments if not overridden in non-arrow heavyweight
+     * functions so returned arrow closures can still read lexical arguments.
      */
+    if (!fp->argsobj && !(fp->fun->flags & JSFUN_ARROW) &&
+        !TEST_OVERRIDE_BIT(fp, CALL_ARGUMENTS)) {
+        if (!js_GetArgsObject(cx, fp))
+            ok = JS_FALSE;
+    }
     if (fp->argsobj) {
         argsid = ATOM_TO_JSID(cx->runtime->atomState.argumentsAtom);
         ok &= js_GetProperty(cx, callobj, argsid, &aval);
@@ -1109,7 +1123,7 @@ fun_resolve(JSContext *cx, JSObject *obj, jsval id, uintN flags,
 
     /* No valid function object should lack private data, but check anyway. */
     fun = (JSFunction *)JS_GetInstancePrivate(cx, obj, &js_FunctionClass, NULL);
-    if (!fun || !fun->object)
+    if (!fun || !fun->object || (fun->flags & JSFUN_ARROW))
         return JS_TRUE;
 
     /*
