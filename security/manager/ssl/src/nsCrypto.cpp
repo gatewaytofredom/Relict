@@ -72,6 +72,7 @@
 #include "nsIProxyObjectManager.h"
 #include "nsIJSContextStack.h"
 #include "jsapi.h"
+#include "jstypedarray.h"
 #include "jsdbgapi.h"
 #include <ctype.h>
 #include "nsReadableUtils.h"
@@ -2068,10 +2069,44 @@ nsCrypto::Random(PRInt32 aNumBytes, nsAString& aReturn)
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 
-/* RetroZilla (card 063): window.crypto.getRandomValues(arrayLike).
-   Fills the given array-like JS object in place with bytes from the NSS
-   CSPRNG (PK11_GenerateRandom, works on Win95/NT4) and returns the object.
-   Rejects non-object arguments and buffers larger than 65536 bytes. */
+static void
+SetCryptoTypeMismatchError(JSContext* aCx)
+{
+  JSObject* global = JS_GetGlobalObject(aCx);
+  jsval ctorVal = JSVAL_VOID;
+  if (global &&
+      JS_GetProperty(aCx, global, "Error", &ctorVal) &&
+      JSVAL_IS_OBJECT(ctorVal) && !JSVAL_IS_NULL(ctorVal)) {
+    JSString* msgStr = JS_NewStringCopyZ(
+      aCx, "crypto.getRandomValues requires an integer TypedArray");
+    if (msgStr) {
+      jsval msgVal = STRING_TO_JSVAL(msgStr);
+      jsval errVal = JSVAL_VOID;
+      if (JS_AddRoot(aCx, &errVal)) {
+        if (JS_CallFunctionValue(aCx, nsnull, ctorVal, 1, &msgVal, &errVal) &&
+            JSVAL_IS_OBJECT(errVal) && !JSVAL_IS_NULL(errVal)) {
+          JSObject* errObj = JSVAL_TO_OBJECT(errVal);
+          JSString* nameStr = JS_NewStringCopyZ(aCx, "TypeMismatchError");
+          if (nameStr) {
+            jsval nameVal = STRING_TO_JSVAL(nameStr);
+            JS_SetProperty(aCx, errObj, "name", &nameVal);
+          }
+          jsval codeVal = INT_TO_JSVAL(17);
+          JS_SetProperty(aCx, errObj, "code", &codeVal);
+          JS_SetPendingException(aCx, errVal);
+        }
+        JS_RemoveRoot(aCx, &errVal);
+      }
+    }
+  }
+}
+
+/* RetroZilla: window.crypto.getRandomValues(arrayLike).
+   Fills the given integer TypedArray (or legacy plain Array) in place with
+   bytes from the NSS CSPRNG (PK11_GenerateRandom, works on Win95/NT4) and
+   returns the object.  Rejects Float32Array, Float64Array, DataView,
+   ArrayBuffer, and non-array-like objects with TypeMismatchError/TypeError,
+   and buffers larger than 65536 bytes with QuotaExceededError. */
 NS_IMETHODIMP
 nsCrypto::GetRandomValues()
 {
@@ -2100,33 +2135,53 @@ nsCrypto::GetRandomValues()
 
   JSObject* obj = JSVAL_TO_OBJECT(argv[0]);
   JS_BeginRequest(cx);
-  jsval lenval;
-  PRInt32 len = 0;
-  PRUint8* buf = nsnull;
-  if (!JS_GetProperty(cx, obj, "length", &lenval) ||
-      !JSVAL_IS_NUMBER(lenval) ||
-      !JS_ValueToInt32(cx, lenval, &len)) {
-    rv = NS_ERROR_DOM_NOT_OBJECT_ERR; /* TypeError: not an array-like object */
-  } else if (len < 0 || len > 65536) {
-    rv = NS_ERROR_DOM_QUOTA_REACHED; /* QuotaExceededError */
-  } else {
-    buf = new PRUint8[len > 0 ? len : 1];
-    if (!buf) {
-      rv = NS_ERROR_OUT_OF_MEMORY;
-    } else if (len > 0 && PK11_GenerateRandom(buf, len) != SECSuccess) {
+
+  if (JS_IsArrayBufferObject(cx, obj) || JS_IsDataViewObject(cx, obj)) {
+    SetCryptoTypeMismatchError(cx);
+    rv = NS_ERROR_DOM_TYPE_MISMATCH_ERR;
+  } else if (JS_IsTypedArrayObject(cx, obj)) {
+    RZViewData* vd = NS_REINTERPRET_CAST(RZViewData*, JS_GetPrivate(cx, obj));
+    if (!vd ||
+        vd->elemType == RZ_TA_FLOAT32 ||
+        vd->elemType == RZ_TA_FLOAT64) {
+      SetCryptoTypeMismatchError(cx);
+      rv = NS_ERROR_DOM_TYPE_MISMATCH_ERR;
+    } else if (vd->byteLength > 65536) {
+      rv = NS_ERROR_DOM_QUOTA_REACHED; /* QuotaExceededError */
+    } else if (vd->byteLength > 0 &&
+               PK11_GenerateRandom(vd->data, vd->byteLength) != SECSuccess) {
       rv = NS_ERROR_FAILURE;
+    }
+  } else {
+    jsval lenval;
+    PRInt32 len = 0;
+    PRUint8* buf = nsnull;
+    if (!JS_GetProperty(cx, obj, "length", &lenval) ||
+        !JSVAL_IS_NUMBER(lenval) ||
+        !JS_ValueToInt32(cx, lenval, &len)) {
+      rv = NS_ERROR_DOM_NOT_OBJECT_ERR; /* TypeError: not an array-like object */
+    } else if (len < 0 || len > 65536) {
+      rv = NS_ERROR_DOM_QUOTA_REACHED; /* QuotaExceededError */
     } else {
-      PRInt32 i;
-      for (i = 0; i < len; i++) {
-        jsval v = INT_TO_JSVAL((PRInt32)buf[i]);
-        if (!JS_SetElement(cx, obj, i, &v)) {
-          rv = NS_ERROR_FAILURE;
-          break;
+      buf = new PRUint8[len > 0 ? len : 1];
+      if (!buf) {
+        rv = NS_ERROR_OUT_OF_MEMORY;
+      } else if (len > 0 && PK11_GenerateRandom(buf, len) != SECSuccess) {
+        rv = NS_ERROR_FAILURE;
+      } else {
+        PRInt32 i;
+        for (i = 0; i < len; i++) {
+          jsval v = INT_TO_JSVAL((PRInt32)buf[i]);
+          if (!JS_SetElement(cx, obj, i, &v)) {
+            rv = NS_ERROR_FAILURE;
+            break;
+          }
         }
       }
     }
+    delete [] buf;
   }
-  delete [] buf;
+
   JS_EndRequest(cx);
 
   if (NS_SUCCEEDED(rv)) {
@@ -2138,6 +2193,37 @@ nsCrypto::GetRandomValues()
     }
   }
   return rv;
+}
+
+/* RetroZilla: window.crypto.randomUUID() per W3C Web Crypto API. */
+NS_IMETHODIMP
+nsCrypto::RandomUUID(nsAString& aReturn)
+{
+  static const char kHex[] = "0123456789abcdef";
+  PRUint8 bytes[16];
+  char out[37];
+  PRInt32 i;
+  PRInt32 pos = 0;
+
+  if (PK11_GenerateRandom(bytes, 16) != SECSuccess) {
+    return NS_ERROR_FAILURE;
+  }
+
+  /* RFC 4122 version 4 (0100) and variant 1 (10xx). */
+  bytes[6] = (PRUint8)((bytes[6] & 0x0f) | 0x40);
+  bytes[8] = (PRUint8)((bytes[8] & 0x3f) | 0x80);
+
+  for (i = 0; i < 16; i++) {
+    if (i == 4 || i == 6 || i == 8 || i == 10) {
+      out[pos++] = '-';
+    }
+    out[pos++] = kHex[(bytes[i] >> 4) & 0x0f];
+    out[pos++] = kHex[bytes[i] & 0x0f];
+  }
+  out[pos] = '\0';
+
+  CopyASCIItoUTF16(nsDependentCString(out, 36), aReturn);
+  return NS_OK;
 }
 
 static void

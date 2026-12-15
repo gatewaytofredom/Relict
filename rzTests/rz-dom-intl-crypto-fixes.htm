@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla Intl Currency/formatToParts and Crypto randomUUID/TypeMismatch Test</title>
+</head>
+<body>
+  <h1>Intl Currency/formatToParts &amp; Crypto randomUUID/TypeMismatch</h1>
+  <div id="out"></div>
+  <script type="text/javascript">
+  (function () {
+    var out = document.getElementById("out");
+    function report(ok, id, msg) {
+      var line = document.createElement("div");
+      line.appendChild(document.createTextNode((ok ? "PASS [" : "FAIL [") + id + "]: " + msg));
+      if (!ok) line.style.color = "red";
+      out.appendChild(line);
+    }
+
+    // 1. Intl.NumberFormat currency digits + formatToParts
+    var intlOk = true;
+    var intlDetails = [];
+    try {
+      var nfUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+      var fmtUsd = nfUsd.format(1234.5);
+      if (fmtUsd !== "$1,234.50") {
+        intlOk = false;
+        intlDetails.push("USD 1234.5=" + fmtUsd);
+      }
+      var fmtUsdInt = nfUsd.format(1234);
+      if (fmtUsdInt !== "$1,234.00") {
+        intlOk = false;
+        intlDetails.push("USD 1234=" + fmtUsdInt);
+      }
+      var nfJpy = new Intl.NumberFormat("en-US", { style: "currency", currency: "JPY" });
+      var fmtJpy = nfJpy.format(1234);
+      if (fmtJpy !== "\u00A51,234") {
+        intlOk = false;
+        intlDetails.push("JPY 1234=" + fmtJpy);
+      }
+      if (typeof nfUsd.formatToParts !== "function") {
+        intlOk = false;
+        intlDetails.push("formatToParts missing");
+      } else {
+        var parts = nfUsd.formatToParts(1234.5);
+        var joined = "";
+        var i;
+        for (i = 0; i < parts.length; i++) joined += parts[i].value;
+        if (joined !== "$1,234.50") {
+          intlOk = false;
+          intlDetails.push("parts joined=" + joined);
+        }
+        if (parts.length !== 6 ||
+            parts[0].type !== "currency" || parts[0].value !== "$" ||
+            parts[1].type !== "integer" || parts[1].value !== "1" ||
+            parts[2].type !== "group" || parts[2].value !== "," ||
+            parts[3].type !== "integer" || parts[3].value !== "234" ||
+            parts[4].type !== "decimal" || parts[4].value !== "." ||
+            parts[5].type !== "fraction" || parts[5].value !== "50") {
+          intlOk = false;
+          intlDetails.push("unexpected parts structure");
+        }
+        var nfPct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
+        var pctParts = nfPct.formatToParts(0.256);
+        var pctJoined = "";
+        for (i = 0; i < pctParts.length; i++) pctJoined += pctParts[i].value;
+        if (pctJoined !== "25.6%" || pctParts[pctParts.length - 1].type !== "percentSign") {
+          intlOk = false;
+          intlDetails.push("percent parts=" + pctJoined);
+        }
+      }
+    } catch (e) {
+      intlOk = false;
+      intlDetails.push("threw " + e);
+    }
+    report(intlOk, "intl-currency-parts",
+           intlOk ? "USD=$1,234.50, JPY=0 digits, formatToParts structured" : intlDetails.join("; "));
+
+    // 2. crypto.randomUUID() + getRandomValues type check
+    var cryptoOk = true;
+    var cryptoDetails = [];
+    try {
+      if (typeof window.crypto !== "object" || !window.crypto) {
+        cryptoOk = false;
+        cryptoDetails.push("crypto missing");
+      } else {
+        if (typeof window.crypto.randomUUID !== "function") {
+          cryptoOk = false;
+          cryptoDetails.push("randomUUID missing");
+        } else {
+          var id1 = window.crypto.randomUUID();
+          var id2 = window.crypto.randomUUID();
+          var uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+          if (!uuidRe.test(id1) || !uuidRe.test(id2) || id1 === id2) {
+            cryptoOk = false;
+            cryptoDetails.push("invalid/duplicate uuid: " + id1 + " / " + id2);
+          }
+        }
+
+        var f32Err = null;
+        try { window.crypto.getRandomValues(new Float32Array(4)); } catch (e) { f32Err = e; }
+        if (!f32Err || (f32Err.name !== "TypeMismatchError" && f32Err.code !== 17)) {
+          cryptoOk = false;
+          cryptoDetails.push("Float32Array err=" + (f32Err ? f32Err.name : "NONE"));
+        }
+
+        var f64Err = null;
+        try { window.crypto.getRandomValues(new Float64Array(2)); } catch (e) { f64Err = e; }
+        if (!f64Err || (f64Err.name !== "TypeMismatchError" && f64Err.code !== 17)) {
+          cryptoOk = false;
+          cryptoDetails.push("Float64Array err=" + (f64Err ? f64Err.name : "NONE"));
+        }
+
+        var dvErr = null;
+        try { window.crypto.getRandomValues(new DataView(new ArrayBuffer(8))); } catch (e) { dvErr = e; }
+        if (!dvErr || (dvErr.name !== "TypeMismatchError" && dvErr.code !== 17)) {
+          cryptoOk = false;
+          cryptoDetails.push("DataView err=" + (dvErr ? dvErr.name : "NONE"));
+        }
+
+        var u8 = new Uint8Array(16);
+        var retU8 = window.crypto.getRandomValues(u8);
+        var i32 = new Int32Array(4);
+        var retI32 = window.crypto.getRandomValues(i32);
+        if (retU8 !== u8 || retI32 !== i32) {
+          cryptoOk = false;
+          cryptoDetails.push("valid TypedArray return mismatch");
+        }
+      }
+    } catch (e) {
+      cryptoOk = false;
+      cryptoDetails.push("threw " + e);
+    }
+    report(cryptoOk, "crypto-uuid-type",
+           cryptoOk ? "randomUUID v4 valid & Float32/Float64/DataView throw TypeMismatchError" : cryptoDetails.join("; "));
+  })();
+  </script>
+</body>
+</html>

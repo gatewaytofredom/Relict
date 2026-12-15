@@ -50,10 +50,9 @@ interface nsIDOMCrypto : nsISupports
                                                    in boolean doForcedBackup);
   DOMString                 popChallengeResponse(in DOMString challenge);
   DOMString                 random(in long numBytes);
-  /* RetroZilla (card 063): WebCrypto-style getRandomValues. Accepts any
-     array-like JS object (typed array or plain Array) and fills it in place
-     with CSPRNG bytes; returns the same object. */
+  /* RetroZilla: WebCrypto-style getRandomValues and randomUUID. */
   void                      getRandomValues();
+  DOMString                 randomUUID();
   DOMString                 signText(in DOMString stringToSign,
                                      in DOMString caOption /* ... */);
   void                      alert(in DOMString message);
