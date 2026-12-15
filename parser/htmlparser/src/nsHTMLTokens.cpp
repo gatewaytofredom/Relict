@@ -89,7 +89,8 @@ nsresult ConsumeEntity(nsScannerSharedSubstring& aString,
     if (nsCRT::IsAsciiAlpha(ch) && !(aFlag & NS_IPARSER_FLAG_VIEW_SOURCE)) {
       result=CEntityToken::ConsumeEntity(ch,entity,aScanner);
       if (NS_SUCCEEDED(result)) {
-        theNCRValue = nsHTMLEntities::EntityToUnicode(entity);
+        nsAutoString decoded;
+        PRBool found = nsHTMLEntities::EntityToUnicodeString(entity, decoded);
         PRUnichar theTermChar=entity.Last();
         // HTML5 13.2.5.73: In an attribute, do not decode a legacy named
         // character reference without a trailing ';' when followed by '='
@@ -104,21 +105,22 @@ nsresult ConsumeEntity(nsScannerSharedSubstring& aString,
             rejectAttrEntity = PR_TRUE;
           }
         }
-        // If an entity value is greater than 255 then:
+        // If an entity value is greater than 255 (or multi-codepoint) then:
         // Nav 4.x does not treat it as an entity,
         // IE treats it as an entity if terminated with a semicolon.
         // Resembling IE!!
 
         nsSubstring &writable = aString.writable();
-        if(rejectAttrEntity || theNCRValue < 0 ||
-           (theNCRValue > 255 && theTermChar != ';')) {
+        if (rejectAttrEntity || !found ||
+            (theTermChar != ';' &&
+             (decoded.Length() != 1 || decoded.CharAt(0) > 255))) {
           // Looks like we're not dealing with an entity
           writable.Append(kAmpersand);
           writable.Append(entity);
         }
         else {
           // A valid entity so reduce it.
-          writable.Append(PRUnichar(theNCRValue));
+          writable.Append(decoded);
         }
       }
     }
@@ -2374,6 +2376,10 @@ static const PRUint16 PA_HackTable[] = {
 
 static void AppendNCR(nsSubstring& aString, PRInt32 aNCRValue)
 {
+  /* HTML5 13.2.5.80: NUL (U+0000) numeric character reference maps to U+FFFD */
+  if (aNCRValue == 0) {
+    aNCRValue = UCS2_REPLACEMENT_CHAR;
+  }
 #ifdef PA_REMAP_128_TO_160_ILLEGAL_NCR
   /* for some illegal, but popular usage */
   if ((aNCRValue >= 0x0080) && (aNCRValue <= 0x009f)) {
@@ -2408,10 +2414,12 @@ PRInt32 CEntityToken::TranslateToUnicodeStr(nsString& aString) {
       }
     }
     else{
-      value = nsHTMLEntities::EntityToUnicode(mTextValue);
-      if(-1<value) {
+      if (nsHTMLEntities::EntityToUnicodeString(mTextValue, aString)) {
         //we found a named entity...
-        aString.Assign(PRUnichar(value));
+        value = aString.CharAt(0);
+      }
+      else {
+        value = -1;
       }
     }//else
   }//if

@@ -40,13 +40,15 @@
 
 
 #include "nsString.h"
+#include "nsReadableUtils.h"
 #include "nsCRT.h"
 #include "prtypes.h"
 #include "pldhash.h"
 
 struct EntityNode {
   const char* mStr; // never owns buffer
-  PRInt32       mUnicode;
+  PRInt32     mUnicode;
+  PRInt32     mUnicode2; // non-zero for 2-codepoint HTML5 entities
 };
 
 struct EntityNodeEntry : public PLDHashEntryHdr
@@ -122,11 +124,13 @@ static PLDHashTable gEntityToUnicode = { 0 };
 static PLDHashTable gUnicodeToEntity = { 0 };
 static nsrefcnt gTableRefCnt = 0;
 
-#define HTML_ENTITY(_name, _value) { #_name, _value },
+#define HTML_ENTITY(_name, _value) { #_name, _value, 0 },
+#define HTML_ENTITY2(_name, _value1, _value2) { #_name, _value1, _value2 },
 static const EntityNode gEntityArray[] = {
 #include "nsHTMLEntityList.h"
 };
 #undef HTML_ENTITY
+#undef HTML_ENTITY2
 
 #define NS_HTML_ENTITY_COUNT ((PRInt32)NS_ARRAY_LENGTH(gEntityArray))
 
@@ -162,15 +166,17 @@ nsHTMLEntities::AddRefTable(void)
       if (!entry->node)
         entry->node = node;
 
-      // add to Unicode->Entity table
-      entry = NS_STATIC_CAST(EntityNodeEntry*,
-                             PL_DHashTableOperate(&gUnicodeToEntity,
-                                                  NS_INT32_TO_PTR(node->mUnicode),
-                                                  PL_DHASH_ADD));
-      NS_ASSERTION(entry, "Error adding an entry");
-      // Prefer earlier entries when we have duplication.
-      if (!entry->node)
-        entry->node = node;
+      // add to Unicode->Entity table (single-codepoint entities only)
+      if (node->mUnicode2 == 0) {
+        entry = NS_STATIC_CAST(EntityNodeEntry*,
+                               PL_DHashTableOperate(&gUnicodeToEntity,
+                                                    NS_INT32_TO_PTR(node->mUnicode),
+                                                    PL_DHASH_ADD));
+        NS_ASSERTION(entry, "Error adding an entry");
+        // Prefer earlier entries when we have duplication.
+        if (!entry->node)
+          entry->node = node;
+      }
     }
   }
   ++gTableRefCnt;
@@ -194,41 +200,74 @@ nsHTMLEntities::ReleaseTable(void)
 
 }
 
+static const EntityNode*
+LookupEntity(const nsCString& aEntity)
+{
+  NS_ASSERTION(gEntityToUnicode.ops, "no lookup table, needs addref");
+  if (!gEntityToUnicode.ops || aEntity.IsEmpty())
+    return nsnull;
+
+  // Strip trailing ';' if present.
+  nsCAutoString temp;
+  const char* key = aEntity.get();
+  if (';' == aEntity.Last()) {
+    temp.Assign(aEntity.get(), aEntity.Length() - 1);
+    if (temp.IsEmpty())
+      return nsnull;
+    key = temp.get();
+  }
+
+  EntityNodeEntry* entry =
+    NS_STATIC_CAST(EntityNodeEntry*,
+                   PL_DHashTableOperate(&gEntityToUnicode, key,
+                                        PL_DHASH_LOOKUP));
+
+  if (!entry || PL_DHASH_ENTRY_IS_FREE(entry))
+    return nsnull;
+
+  return entry->node;
+}
+
 PRInt32 
 nsHTMLEntities::EntityToUnicode(const nsCString& aEntity)
 {
-  NS_ASSERTION(gEntityToUnicode.ops, "no lookup table, needs addref");
-  if (!gEntityToUnicode.ops)
-    return -1;
-
-    //this little piece of code exists because entities may or may not have the terminating ';'.
-    //if we see it, strip if off for this test...
-
-    if(';'==aEntity.Last()) {
-      nsCAutoString temp(aEntity);
-      temp.Truncate(aEntity.Length()-1);
-      return EntityToUnicode(temp);
-    }
-      
-  EntityNodeEntry* entry = 
-    NS_STATIC_CAST(EntityNodeEntry*,
-                   PL_DHashTableOperate(&gEntityToUnicode, aEntity.get(), PL_DHASH_LOOKUP));
-
-  if (!entry || PL_DHASH_ENTRY_IS_FREE(entry))
-  return -1;
-        
-  return entry->node->mUnicode;
+  const EntityNode* node = LookupEntity(aEntity);
+  return node ? node->mUnicode : -1;
 }
 
 
 PRInt32 
 nsHTMLEntities::EntityToUnicode(const nsAString& aEntity) {
-  nsCAutoString theEntity; theEntity.AssignWithConversion(aEntity);
-  if(';'==theEntity.Last()) {
-    theEntity.Truncate(theEntity.Length()-1);
-  }
-
+  nsCAutoString theEntity;
+  theEntity.AssignWithConversion(aEntity);
   return EntityToUnicode(theEntity);
+}
+
+
+PRBool
+nsHTMLEntities::EntityToUnicodeString(const nsCString& aEntity,
+                                      nsAString& aOut)
+{
+  const EntityNode* node = LookupEntity(aEntity);
+  if (!node)
+    return PR_FALSE;
+
+  aOut.Truncate();
+  AppendUCS4ToUTF16(PRUint32(node->mUnicode), aOut);
+  if (node->mUnicode2 != 0) {
+    AppendUCS4ToUTF16(PRUint32(node->mUnicode2), aOut);
+  }
+  return PR_TRUE;
+}
+
+
+PRBool
+nsHTMLEntities::EntityToUnicodeString(const nsAString& aEntity,
+                                      nsAString& aOut)
+{
+  nsCAutoString theEntity;
+  theEntity.AssignWithConversion(aEntity);
+  return EntityToUnicodeString(theEntity, aOut);
 }
 
 

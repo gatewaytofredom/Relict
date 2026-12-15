@@ -55,6 +55,17 @@ public:
   static PRInt32 EntityToUnicode(const nsCString& aEntity);
 
 /**
+ * Translate an entity string into its UTF-16 string representation
+ * (supporting astral and multi-codepoint HTML5 named character references).
+ * Returns PR_TRUE if the entity was found, PR_FALSE otherwise.
+ * Note that the string passed in must NOT have the leading "&".
+ */
+  static PRBool EntityToUnicodeString(const nsAString& aEntity,
+                                      nsAString& aOut);
+  static PRBool EntityToUnicodeString(const nsCString& aEntity,
+                                      nsAString& aOut);
+
+/**
  * Translate a unicode value into an entity string. This call
  * returns null if the entity cannot be mapped. 
  * Note that the string returned DOES NOT have the leading "&" nor 

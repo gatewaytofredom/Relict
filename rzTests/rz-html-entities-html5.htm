@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla HTML5 Entity NUL and Named Character References Test</title>
+<style type="text/css">
+  .pass { color: green; }
+  .fail { color: red; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="nul-dec">&#0;</div>
+<div id="nul-hex">&#x0;</div>
+<div id="nul-hex-pad">&#X0000;</div>
+<div id="nul-attr" title="a&#0;b&#x0;c">attr</div>
+
+<div id="named-notequal">&NotEqual;</div>
+<div id="named-plusmn">&plusmn;</div>
+<div id="named-rarr">&rarr;</div>
+<div id="named-check">&check;</div>
+<div id="named-ccci">&CounterClockwiseContourIntegral;</div>
+<div id="named-nbsp">&NonBreakingSpace;</div>
+<div id="named-astral">&Afr;</div>
+<div id="named-multi">&NotEqualTilde;</div>
+<div id="named-nvlt">&nvlt;</div>
+<div id="named-attr" title="&NotEqual;&check;&Afr;&NotEqualTilde;" data-nosemi="&nvlt">attr</div>
+
+<pre id="results"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById('results');
+  function check(id, cond, msg) {
+    var line = document.createElement('div');
+    line.className = cond ? 'pass' : 'fail';
+    line.appendChild(document.createTextNode((cond ? 'PASS [' : 'FAIL [') + id + ']: ' + msg));
+    out.appendChild(line);
+  }
+
+  var nulDec = document.getElementById('nul-dec').textContent;
+  var nulHex = document.getElementById('nul-hex').textContent;
+  var nulHexPad = document.getElementById('nul-hex-pad').textContent;
+  var nulAttr = document.getElementById('nul-attr').getAttribute('title');
+  check('ent-nul-fffd',
+        nulDec.length === 1 && nulDec.charCodeAt(0) === 0xFFFD &&
+        nulHex.length === 1 && nulHex.charCodeAt(0) === 0xFFFD &&
+        nulHexPad.length === 1 && nulHexPad.charCodeAt(0) === 0xFFFD &&
+        nulAttr === 'a\uFFFDb\uFFFDc',
+        '&#0; and &#x0; decode to U+FFFD (65533) in text and attributes');
+
+  var notEqual = document.getElementById('named-notequal').textContent;
+  var plusmn = document.getElementById('named-plusmn').textContent;
+  var rarr = document.getElementById('named-rarr').textContent;
+  var chk = document.getElementById('named-check').textContent;
+  var ccci = document.getElementById('named-ccci').textContent;
+  var nbsp = document.getElementById('named-nbsp').textContent;
+  check('ent-html5-named',
+        notEqual === '\u2260' &&
+        plusmn === '\u00B1' &&
+        rarr === '\u2192' &&
+        chk === '\u2713' &&
+        ccci === '\u2233' &&
+        nbsp === '\u00A0',
+        'HTML5 BMP named entities (&NotEqual;, &plusmn;, &rarr;, &check;, &CounterClockwiseContourIntegral;, &NonBreakingSpace;) decode accurately');
+
+  var astral = document.getElementById('named-astral').textContent;
+  var multi = document.getElementById('named-multi').textContent;
+  var nvlt = document.getElementById('named-nvlt').textContent;
+  check('ent-html5-astral-and-multi',
+        astral === '\uD835\uDD04' &&
+        multi === '\u2242\u0338' &&
+        nvlt === '\u003C\u20D2',
+        'HTML5 astral (&Afr;) and two-codepoint (&NotEqualTilde;, &nvlt;) named entities decode accurately');
+
+  var attrTitle = document.getElementById('named-attr').getAttribute('title');
+  var attrNoSemi = document.getElementById('named-attr').getAttribute('data-nosemi');
+  check('ent-html5-attr',
+        attrTitle === '\u2260\u2713\uD835\uDD04\u2242\u0338' &&
+        attrNoSemi === '&nvlt',
+        'HTML5 named entities decode in attributes with semicolon and preserve multi-codepoint without semicolon');
+})();
+</script>
+</body>
+</html>
