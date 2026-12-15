@@ -528,7 +528,8 @@ protected:
     void ApplyFontToCairo();
     nsresult ExtractTextArgs(JSContext* aCtx, PRUint32 aArgc, jsval* aArgv,
                              nsAString& aText, double* aX, double* aY,
-                             double* aMaxWidth, PRBool* aHasMaxWidth);
+                             double* aMaxWidth, PRBool* aHasMaxWidth,
+                             PRBool* aShouldDraw);
     nsresult DrawTextCommon(const nsAString& aText, double aX, double aY,
                             PRBool aStroke, double aMaxWidth, PRBool aHasMaxWidth);
     nsresult MakeImageDataObject(JSContext* aCtx, PRInt32 aW, PRInt32 aH,
@@ -1224,7 +1225,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Restore()
 {
     if (mSaveCount <= 0)
-        return NS_ERROR_DOM_INVALID_STATE_ERR;
+        return NS_OK;
 
     mStyleStack.RemoveElementAt(mSaveCount);
     cairo_restore (mCairo);
@@ -1244,7 +1245,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Scale(float x, float y)
 {
     if (!FloatValidate(x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_scale (mCairo, x, y);
     return NS_OK;
@@ -1254,7 +1255,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Rotate(float angle)
 {
     if (!FloatValidate(angle))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_rotate (mCairo, angle);
     return NS_OK;
@@ -1264,7 +1265,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Translate(float x, float y)
 {
     if (!FloatValidate(x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_translate (mCairo, x, y);
     return NS_OK;
@@ -1278,7 +1279,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetGlobalAlpha(float aGlobalAlpha)
 {
     if (!FloatValidate(aGlobalAlpha))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     // ignore invalid values, as per spec
     if (aGlobalAlpha < 0.0 || aGlobalAlpha > 1.0)
@@ -1463,7 +1464,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetShadowOffsetX(float x)
 {
     if (!FloatValidate(x))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
     // XXX ERRMSG we need to report an error to developers here! (bug 329026)
     return NS_OK;
 }
@@ -1479,7 +1480,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetShadowOffsetY(float y)
 {
     if (!FloatValidate(y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
     // XXX ERRMSG we need to report an error to developers here! (bug 329026)
     return NS_OK;
 }
@@ -1495,7 +1496,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetShadowBlur(float blur)
 {
     if (!FloatValidate(blur))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
     // XXX ERRMSG we need to report an error to developers here! (bug 329026)
     return NS_OK;
 }
@@ -1529,7 +1530,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::ClearRect(float x, float y, float w, float h)
 {
     if (!FloatValidate(x,y,w,h))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_save (mCairo);
     cairo_set_operator (mCairo, CAIRO_OPERATOR_CLEAR);
@@ -1545,7 +1546,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::FillRect(float x, float y, float w, float h)
 {
     if (!FloatValidate(x,y,w,h))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_new_path (mCairo);
     cairo_rectangle (mCairo, x, y, w, h);
@@ -1560,7 +1561,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::StrokeRect(float x, float y, float w, float h)
 {
     if (!FloatValidate(x,y,w,h))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_new_path (mCairo);
     cairo_rectangle (mCairo, x, y, w, h);
@@ -1616,7 +1617,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::MoveTo(float x, float y)
 {
     if (!FloatValidate(x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_move_to(mCairo, x, y);
     return NS_OK;
@@ -1626,7 +1627,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::LineTo(float x, float y)
 {
     if (!FloatValidate(x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_line_to(mCairo, x, y);
     return NS_OK;
@@ -1636,7 +1637,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::QuadraticCurveTo(float cpx, float cpy, float x, float y)
 {
     if (!FloatValidate(cpx,cpy,x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     double cx, cy;
 
@@ -1660,7 +1661,7 @@ nsCanvasRenderingContext2D::BezierCurveTo(float cp1x, float cp1y,
                                           float x, float y)
 {
     if (!FloatValidate(cp1x,cp1y,cp2x,cp2y,x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_curve_to(mCairo, cp1x, cp1y, cp2x, cp2y, x, y);
     return NS_OK;
@@ -1670,7 +1671,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::ArcTo(float x1, float y1, float x2, float y2, float radius)
 {
     if (!FloatValidate(x1,y1,x2,y2,radius))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     if (radius <= 0)
         return NS_ERROR_DOM_INDEX_SIZE_ERR;
@@ -1760,7 +1761,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Arc(float x, float y, float r, float startAngle, float endAngle, int ccw)
 {
     if (!FloatValidate(x,y,r,startAngle,endAngle))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     if (ccw)
         cairo_arc_negative (mCairo, x, y, r, startAngle, endAngle);
@@ -1773,7 +1774,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::Rect(float x, float y, float w, float h)
 {
     if (!FloatValidate(x,y,w,h))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_rectangle (mCairo, x, y, w, h);
     return NS_OK;
@@ -1787,7 +1788,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetLineWidth(float width)
 {
     if (!FloatValidate(width))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_set_line_width(mCairo, width);
     return NS_OK;
@@ -1877,7 +1878,7 @@ NS_IMETHODIMP
 nsCanvasRenderingContext2D::SetMiterLimit(float miter)
 {
     if (!FloatValidate(miter))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_set_miter_limit(mCairo, miter);
     return NS_OK;
@@ -1894,8 +1895,10 @@ nsCanvasRenderingContext2D::GetMiterLimit(float *miter)
 NS_IMETHODIMP
 nsCanvasRenderingContext2D::IsPointInPath(float x, float y, PRBool *retVal)
 {
-    if (!FloatValidate(x,y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+    if (!FloatValidate(x,y)) {
+        *retVal = PR_FALSE;
+        return NS_OK;
+    }
 
     *retVal = (PRBool) cairo_in_fill(mCairo, x, y);
     return NS_OK;
@@ -2000,10 +2003,10 @@ nsCanvasRenderingContext2D::DrawImage()
     }
 #undef GET_ARG
 
-    if (!FloatValidate(sx,sy,sw,sh))
-        return NS_ERROR_DOM_SYNTAX_ERR;
-    if (!FloatValidate(dx,dy,dw,dh))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+    if (!FloatValidate(sx,sy,sw,sh) || !FloatValidate(dx,dy,dw,dh)) {
+        rv = NS_OK;
+        goto FAIL;
+    }
 
     // check args
     if (sx < 0.0 || sy < 0.0 ||
@@ -3287,7 +3290,7 @@ nsCanvasRenderingContext2D::PutImageData()
     if (!dataArray)
         return NS_ERROR_DOM_SYNTAX_ERR;
 
-    if (!CheckSaneSubrectSize (x, y, w, h, mWidth, mHeight))
+    if (w <= 0 || h <= 0 || !CheckSaneImageSize (w, h))
         return NS_ERROR_DOM_SYNTAX_ERR;
 
     jsuint arrayLen;
@@ -3295,6 +3298,34 @@ nsCanvasRenderingContext2D::PutImageData()
         !JS_GetArrayLength(ctx, dataArray, &arrayLen) ||
         arrayLen < (jsuint)(w * h * 4))
         return NS_ERROR_DOM_SYNTAX_ERR;
+
+    if (x >= mWidth || y >= mHeight || x <= -w || y <= -h)
+        return NS_OK;
+
+    PRInt32 dstX = x;
+    PRInt32 dstY = y;
+    PRInt32 srcX = 0;
+    PRInt32 srcY = 0;
+    PRInt32 copyW = w;
+    PRInt32 copyH = h;
+
+    if (dstX < 0) {
+        srcX = -dstX;
+        copyW += dstX;
+        dstX = 0;
+    }
+    if (dstY < 0) {
+        srcY = -dstY;
+        copyH += dstY;
+        dstY = 0;
+    }
+    if (copyW > mWidth - dstX)
+        copyW = mWidth - dstX;
+    if (copyH > mHeight - dstY)
+        copyH = mHeight - dstY;
+
+    if (copyW <= 0 || copyH <= 0)
+        return NS_OK;
 
     nsAutoArrayPtr<PRUint8> imageBuffer(new PRUint8[w * h * 4]);
     cairo_surface_t *imgsurf;
@@ -3338,12 +3369,14 @@ nsCanvasRenderingContext2D::PutImageData()
 
     if (mImageSurfaceData) {
         int stride = mWidth*4;
-        PRUint8 *dest = mImageSurfaceData + stride*y + x*4;
-        PRUint8 *src = imageBuffer.get();
+        PRUint8 *dest = mImageSurfaceData + stride*dstY + dstX*4;
+        PRUint8 *src = imageBuffer.get() + (w*4)*srcY + srcX*4;
+        PRInt32 rowIdx;
 
-        for (int32 i = 0; i < h; i++) {
-            memcpy(dest, src + (w*4)*i, w*4);
+        for (rowIdx = 0; rowIdx < copyH; rowIdx++) {
+            memcpy(dest, src, copyW*4);
             dest += stride;
+            src += w*4;
         }
     } else {
         imgsurf = cairo_image_surface_create_for_data (imageBuffer.get(),
@@ -3353,7 +3386,7 @@ nsCanvasRenderingContext2D::PutImageData()
         cairo_identity_matrix (mCairo);
         cairo_translate (mCairo, x, y);
         cairo_new_path (mCairo);
-        cairo_rectangle (mCairo, 0, 0, w, h);
+        cairo_rectangle (mCairo, srcX, srcY, copyW, copyH);
         cairo_set_source_surface (mCairo, imgsurf, 0, 0);
         cairo_set_operator (mCairo, CAIRO_OPERATOR_SOURCE);
         cairo_fill (mCairo);
@@ -3528,7 +3561,7 @@ nsCanvasRenderingContext2D::Ellipse()
                                      &startAngle, &endAngle, &ccw);
     NS_ENSURE_SUCCESS(rv, rv);
     if (!FloatValidate(x, y, rx, ry, rot, startAngle, endAngle))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
     cairo_save(mCairo);
     cairo_translate(mCairo, x, y);
     cairo_rotate(mCairo, rot);
@@ -3547,7 +3580,7 @@ nsCanvasRenderingContext2D::RoundRect(float x, float y, float w, float h, float 
     nsPath2D p;
     cairo_path_t *path;
     if (!FloatValidate(x, y, w, h, r))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
     if (p.RoundRect(x, y, w, h, r) != NS_OK)
         return NS_ERROR_FAILURE;
     path = p.CopyPath();
@@ -3682,7 +3715,7 @@ nsCanvasRenderingContext2D::Transform(float a, float b, float c, float d,
     if (!nsCanvasModernFeatureEnabled())
         return NS_OK;
     if (!FloatValidate(a, b, c, d, e, f))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_matrix_t m;
     cairo_matrix_init(&m, a, b, c, d, e, f);
@@ -3697,7 +3730,7 @@ nsCanvasRenderingContext2D::SetTransform(float a, float b, float c, float d,
     if (!nsCanvasModernFeatureEnabled())
         return NS_OK;
     if (!FloatValidate(a, b, c, d, e, f))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+        return NS_OK;
 
     cairo_matrix_t m;
     cairo_matrix_init(&m, a, b, c, d, e, f);
@@ -3875,8 +3908,10 @@ nsCanvasRenderingContext2D::ExtractTextArgs(JSContext* aCtx, PRUint32 aArgc,
                                             jsval* aArgv, nsAString& aText,
                                             double* aX, double* aY,
                                             double* aMaxWidth,
-                                            PRBool* aHasMaxWidth)
+                                            PRBool* aHasMaxWidth,
+                                            PRBool* aShouldDraw)
 {
+    *aShouldDraw = PR_TRUE;
     JSString* str = nsnull;
     double x = 0.0, y = 0.0;
     if (!JS_ConvertArguments(aCtx, aArgc, aArgv, "Sdd", &str, &x, &y))
@@ -3894,10 +3929,10 @@ nsCanvasRenderingContext2D::ExtractTextArgs(JSContext* aCtx, PRUint32 aArgc,
         mw = d;
         hasMax = PR_TRUE;
     }
-    if (!FloatValidate(x, y))
-        return NS_ERROR_DOM_SYNTAX_ERR;
-    if (hasMax && !FloatValidate(mw))
-        return NS_ERROR_DOM_SYNTAX_ERR;
+    if (!FloatValidate(x, y) || (hasMax && !FloatValidate(mw))) {
+        *aShouldDraw = PR_FALSE;
+        return NS_OK;
+    }
 
     *aX = x;
     *aY = y;
@@ -3988,8 +4023,12 @@ nsCanvasRenderingContext2D::FillText()
     nsAutoString text;
     double x, y, mw;
     PRBool hasMax;
-    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax);
+    PRBool shouldDraw = PR_TRUE;
+    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax,
+                         &shouldDraw);
     NS_ENSURE_SUCCESS(rv, rv);
+    if (!shouldDraw)
+        return NS_OK;
 
     return DrawTextCommon(text, x, y, PR_FALSE, mw, hasMax);
 }
@@ -4019,8 +4058,12 @@ nsCanvasRenderingContext2D::StrokeText()
     nsAutoString text;
     double x, y, mw;
     PRBool hasMax;
-    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax);
+    PRBool shouldDraw = PR_TRUE;
+    rv = ExtractTextArgs(ctx, argc, argv, text, &x, &y, &mw, &hasMax,
+                         &shouldDraw);
     NS_ENSURE_SUCCESS(rv, rv);
+    if (!shouldDraw)
+        return NS_OK;
 
     return DrawTextCommon(text, x, y, PR_TRUE, mw, hasMax);
 }

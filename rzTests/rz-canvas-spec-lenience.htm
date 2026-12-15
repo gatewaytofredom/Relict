@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas: non-finite args ignored, empty restore no-op, negative putImageData clips</title>
+</head>
+<body>
+<canvas id="c" width="20" height="20"></canvas>
+<canvas id="src" width="10" height="10"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function pass(id, msg) {
+    out.push("PASS [" + id + "]: " + msg);
+  }
+  function fail(id, msg) {
+    out.push("FAIL [" + id + "]: " + msg);
+  }
+  function eqPx(a, b) {
+    return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+  }
+  try {
+    var c = document.getElementById("c");
+    var ctx = c.getContext("2d");
+    var src = document.getElementById("src");
+    var sctx = src.getContext("2d");
+    sctx.fillStyle = "#00ff00";
+    sctx.fillRect(0, 0, 10, 10);
+
+    // 1. Non-finite coordinates in fillRect, moveTo, scale, drawImage, fillText, etc.
+    var nanOk = true;
+    var nanErr = "";
+    try {
+      ctx.fillStyle = "#00ff00";
+      ctx.fillRect(0, 0, 20, 20);
+      ctx.fillStyle = "#ff0000";
+      ctx.fillRect(NaN, 0, 10, 10);
+      ctx.fillRect(0, Infinity, 10, 10);
+      ctx.fillRect(0, 0, -Infinity, 10);
+      ctx.strokeRect(NaN, Infinity, 10, 10);
+      ctx.clearRect(NaN, 0, 10, 10);
+
+      ctx.beginPath();
+      ctx.moveTo(NaN, 10);
+      ctx.lineTo(Infinity, -Infinity);
+      ctx.bezierCurveTo(NaN, 0, 10, Infinity, 20, 20);
+      ctx.quadraticCurveTo(-Infinity, NaN, 10, 10);
+      ctx.arc(NaN, 10, 5, 0, Math.PI, false);
+      ctx.arc(10, 10, Infinity, 0, Math.PI, false);
+      ctx.arcTo(NaN, 10, 20, 20, 5);
+      ctx.rect(NaN, 0, 10, 10);
+      ctx.stroke();
+
+      ctx.scale(NaN, 1);
+      ctx.rotate(Infinity);
+      ctx.translate(-Infinity, NaN);
+      if (ctx.transform) ctx.transform(NaN, 0, 0, 1, 0, 0);
+      if (ctx.setTransform) ctx.setTransform(1, 0, 0, Infinity, 0, 0);
+
+      ctx.drawImage(src, NaN, 0);
+      ctx.drawImage(src, 0, Infinity, 10, 10);
+      ctx.drawImage(src, 0, 0, 10, 10, NaN, 0, 10, 10);
+
+      if (typeof ctx.fillText === "function") {
+        ctx.fillText("test", NaN, 10);
+        ctx.fillText("test", 10, Infinity);
+        ctx.fillText("test", 10, 10, NaN);
+      }
+      if (typeof ctx.strokeText === "function") {
+        ctx.strokeText("test", NaN, 10);
+      }
+
+      ctx.globalAlpha = NaN;
+      ctx.lineWidth = Infinity;
+      ctx.miterLimit = -Infinity;
+      if (ctx.isPointInPath(NaN, 0) !== false) {
+        nanOk = false;
+        nanErr = "isPointInPath(NaN, 0) did not return false";
+      }
+    } catch (e1) {
+      nanOk = false;
+      nanErr = String(e1);
+    }
+
+    var p0 = ctx.getImageData(0, 0, 1, 1).data;
+    if (nanOk && eqPx(p0, [0, 255, 0, 255])) {
+      pass("canvas-nan-ignored", "non-finite coords ignored without throwing or mutating canvas");
+    } else {
+      fail("canvas-nan-ignored", nanErr || ("pixel mutated: " + p0[0] + "," + p0[1] + "," + p0[2] + "," + p0[3]));
+    }
+
+    // 2. Empty restore() is a no-op and putImageData(id, -5, -5) clips cleanly
+    var restorePutOk = true;
+    var restorePutErr = "";
+    try {
+      ctx.restore();
+      ctx.restore();
+      ctx.save();
+      ctx.restore();
+      ctx.restore();
+
+      ctx.clearRect(0, 0, 20, 20);
+      var id = ctx.getImageData(0, 0, 10, 10);
+      var y, x, idx;
+      for (y = 0; y < 10; y++) {
+        for (x = 0; x < 10; x++) {
+          idx = (y * 10 + x) * 4;
+          if (x >= 5 && y >= 5) {
+            id.data[idx + 0] = 0;
+            id.data[idx + 1] = 0;
+            id.data[idx + 2] = 255;
+            id.data[idx + 3] = 255;
+          } else {
+            id.data[idx + 0] = 255;
+            id.data[idx + 1] = 0;
+            id.data[idx + 2] = 0;
+            id.data[idx + 3] = 255;
+          }
+        }
+      }
+
+      ctx.putImageData(id, -5, -5);
+      var tl = ctx.getImageData(0, 0, 1, 1).data;
+      var outside = ctx.getImageData(5, 5, 1, 1).data;
+      if (!eqPx(tl, [0, 0, 255, 255]) || !eqPx(outside, [0, 0, 0, 0])) {
+        restorePutOk = false;
+        restorePutErr = "neg putImageData clip mismatch tl=" + tl[0] + "," + tl[1] + "," + tl[2] + "," + tl[3];
+      }
+
+      ctx.putImageData(id, 15, 15);
+      var br = ctx.getImageData(15, 15, 1, 1).data;
+      if (!eqPx(br, [255, 0, 0, 255])) {
+        restorePutOk = false;
+        restorePutErr = "pos edge putImageData clip mismatch";
+      }
+
+      ctx.putImageData(id, -20, -20);
+    } catch (e2) {
+      restorePutOk = false;
+      restorePutErr = String(e2);
+    }
+
+    if (restorePutOk) {
+      pass("canvas-restore-neg-put", "empty restore() is no-op and negative/edge putImageData() clips cleanly");
+    } else {
+      fail("canvas-restore-neg-put", restorePutErr);
+    }
+  } catch (e) {
+    fail("exception", String(e));
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
