@@ -40,6 +40,7 @@
 #include "nsIXPConnect.h"
 #include "nsIJSContextStack.h"
 #include "jsapi.h"
+#include "jstypedarray.h"
 #include "nsIUnicodeEncoder.h"
 #include "nsIServiceManager.h"
 #include "nsICharsetConverterManager.h"
@@ -273,6 +274,129 @@ nsXMLHttpRequest::Init()
   return NS_OK;
 }
 
+static JSBool
+RZ_XHRSendWrapper(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                  jsval *rval)
+{
+  jsval origSend = JSVAL_VOID;
+  if (!JS_GetProperty(cx, obj, "__rzOrigSend", &origSend) ||
+      JSVAL_IS_VOID(origSend) || JSVAL_IS_NULL(origSend)) {
+    JS_ReportError(cx, "XMLHttpRequest.send: missing native send");
+    return JS_FALSE;
+  }
+  if (argc == 0) {
+    jsval nullArg = JSVAL_NULL;
+    return JS_CallFunctionValue(cx, obj, origSend, 1, &nullArg, rval);
+  }
+  return JS_CallFunctionValue(cx, obj, origSend, argc, argv, rval);
+}
+
+static JSBool
+RZ_XHRResponseGetter(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
+                     jsval *rval)
+{
+  jsval origResp = JSVAL_VOID;
+  if (!JS_GetProperty(cx, obj, "__rzOrigResponse", &origResp) ||
+      JSVAL_IS_VOID(origResp) || JSVAL_IS_NULL(origResp)) {
+    *rval = JSVAL_VOID;
+    return JS_TRUE;
+  }
+  if (!JS_CallFunctionValue(cx, obj, origResp, 0, nsnull, rval)) {
+    return JS_FALSE;
+  }
+
+  jsval rtVal = JSVAL_VOID;
+  if (JS_GetProperty(cx, obj, "responseType", &rtVal) &&
+      JSVAL_IS_STRING(rtVal)) {
+    const char *rtBytes = JS_GetStringBytes(JSVAL_TO_STRING(rtVal));
+    if (rtBytes && strcmp(rtBytes, "arraybuffer") == 0) {
+      if (!JSVAL_IS_STRING(*rval)) {
+        *rval = JSVAL_NULL;
+        return JS_TRUE;
+      }
+      JSString *str = JSVAL_TO_STRING(*rval);
+      size_t len = JS_GetStringLength(str);
+      const jschar *chars = JS_GetStringChars(str);
+      JSObject *global = JS_GetGlobalObject(cx);
+      jsval abCtorVal = JSVAL_VOID;
+      if (!global || !JS_GetProperty(cx, global, "ArrayBuffer", &abCtorVal) ||
+          !JSVAL_IS_OBJECT(abCtorVal) || JSVAL_IS_NULL(abCtorVal)) {
+        *rval = JSVAL_NULL;
+        return JS_TRUE;
+      }
+      jsval lenVal = JSVAL_ZERO;
+      if (!JS_NewNumberValue(cx, (jsdouble)len, &lenVal)) {
+        return JS_FALSE;
+      }
+      jsval abVal = JSVAL_VOID;
+      if (!JS_CallFunctionValue(cx, global, abCtorVal, 1, &lenVal, &abVal) ||
+          !JSVAL_IS_OBJECT(abVal) || JSVAL_IS_NULL(abVal)) {
+        return JS_FALSE;
+      }
+      if (len > 0 && chars) {
+        jsuint bufLen = 0;
+        PRUint8 *bufBytes =
+          JS_GetArrayBufferData(cx, JSVAL_TO_OBJECT(abVal), &bufLen);
+        if (bufBytes && bufLen >= (jsuint)len) {
+          for (size_t i = 0; i < len; ++i) {
+            bufBytes[i] = (PRUint8)(chars[i] & 0xFF);
+          }
+        }
+      }
+      *rval = abVal;
+    }
+  }
+  return JS_TRUE;
+}
+
+static void
+RZ_EnsureXHRProtoPatched(JSContext *cx, JSObject *obj)
+{
+  if (!cx || !obj)
+    return;
+
+  JSObject *proto = JS_GetPrototype(cx, obj);
+  if (!proto)
+    return;
+
+  jsval patched = JSVAL_VOID;
+  if (JS_GetProperty(cx, proto, "__rzXHRPatched", &patched) &&
+      JSVAL_IS_BOOLEAN(patched) && JSVAL_TO_BOOLEAN(patched)) {
+    return;
+  }
+
+  JS_DefineProperty(cx, proto, "__rzXHRPatched", JSVAL_TRUE,
+                    nsnull, nsnull, 0);
+
+  jsval origSend = JSVAL_VOID;
+  if (JS_GetProperty(cx, obj, "send", &origSend) &&
+      !JSVAL_IS_VOID(origSend) && !JSVAL_IS_NULL(origSend)) {
+    JS_DefineProperty(cx, proto, "__rzOrigSend", origSend,
+                      nsnull, nsnull, 0);
+    JS_DefineFunction(cx, proto, "send", RZ_XHRSendWrapper, 0,
+                      JSPROP_ENUMERATE);
+  }
+
+  JSString *respStr = JS_NewStringCopyZ(cx, "response");
+  if (respStr) {
+    jsval respName = STRING_TO_JSVAL(respStr);
+    jsval origResp = JSVAL_VOID;
+    if (JS_CallFunctionName(cx, obj, "__lookupGetter__", 1, &respName,
+                            &origResp) &&
+        !JSVAL_IS_VOID(origResp) && !JSVAL_IS_NULL(origResp)) {
+      JS_DefineProperty(cx, proto, "__rzOrigResponse", origResp,
+                        nsnull, nsnull, 0);
+      JSFunction *respFn = JS_NewFunction(cx, RZ_XHRResponseGetter, 0, 0,
+                                          proto, "response");
+      if (respFn) {
+        JS_DefineProperty(cx, proto, "response", JSVAL_VOID,
+                          (JSPropertyOp)JS_GetFunctionObject(respFn), nsnull,
+                          JSPROP_ENUMERATE | JSPROP_GETTER | JSPROP_SHARED);
+      }
+    }
+  }
+}
+
 NS_IMETHODIMP
 nsXMLHttpRequest::Initialize(nsISupports* aOwner, JSContext* cx, JSObject* obj,
                              PRUint32 argc, jsval *argv)
@@ -292,6 +416,7 @@ nsXMLHttpRequest::Initialize(nsISupports* aOwner, JSContext* cx, JSObject* obj,
   NS_ENSURE_STATE(sgo);
   mScriptContext = sgo->GetContext();
   NS_ENSURE_STATE(mScriptContext);
+  RZ_EnsureXHRProtoPatched(cx, obj);
   return NS_OK; 
 }
 
@@ -1102,6 +1227,10 @@ nsXMLHttpRequest::CreateEvent(nsEvent* aEvent, nsIDOMEvent** aDOMEvent)
 
   nsCOMPtr<nsIDOMEventReceiver> receiver(do_QueryInterface(mDocument));
   if (!receiver) {
+    nsCOMPtr<nsIDocument> doc = GetDocumentFromScriptContext(mScriptContext);
+    receiver = do_QueryInterface(doc);
+  }
+  if (!receiver) {
     return NS_ERROR_FAILURE;
   }
 
@@ -1657,8 +1786,8 @@ nsXMLHttpRequest::OnStartRequest(nsIRequest *request, nsISupports *ctxt)
     return NS_OK;
   }
 
-  // Don't do anything if we have been aborted
-  if (mState & XML_HTTP_REQUEST_UNINITIALIZED)
+  // Don't do anything if we have been aborted or timed out
+  if (mTimedOut || (mState & XML_HTTP_REQUEST_UNINITIALIZED))
     return NS_OK;
 
   if (mState & XML_HTTP_REQUEST_ABORTED) {
@@ -2752,6 +2881,8 @@ nsXMLHttpRequest::DoCORSPreflight(nsIVariant* aBody)
     return rv;
   }
 
+  StartTimeoutTimer();
+
   return NS_OK;
 }
 
@@ -2830,7 +2961,8 @@ nsXMLHttpRequest::FireTimeoutEvent()
   /* We need to create the event before nulling out mDocument. */
   nsEvent evt(PR_TRUE, NS_SCRIPT_ERROR);
   nsCOMPtr<nsIDOMEvent> event;
-  if (mDocument && NS_SUCCEEDED(CreateEvent(&evt, getter_AddRefs(event)))) {
+  if (NS_SUCCEEDED(CreateEvent(&evt, getter_AddRefs(event)))) {
+    event->InitEvent(TIMEOUTSTR, PR_FALSE, PR_FALSE);
     nsCOMPtr<nsIDOMEventListener> onTimeoutListener = mOnTimeoutListener.Get();
     PRUint32 count = mTimeoutEventListeners.Length();
     nsCOMArray<nsIDOMEventListener> listenersCopy(count);
@@ -2919,8 +3051,13 @@ nsXMLHttpRequest::GetResponseValue(nsIVariant** aResult)
     nsAutoString text;
     GetResponseText(text);
     writable->SetAsAString(text);
+  } else if (mResponseType.EqualsLiteral("arraybuffer")) {
+    if (mState & XML_HTTP_REQUEST_COMPLETED) {
+      writable->SetAsACString(mResponseBody);
+    } else {
+      writable->SetAsEmpty();
+    }
   } else {
-    /* arraybuffer is not supported by this engine: empty response */
     writable->SetAsEmpty();
   }
 

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla XHR2 Edge Cases (0-arg send, arraybuffer, timeout)</title>
+</head>
+<body>
+<h1>RetroZilla XHR2 Edge Cases</h1>
+<div id="out"></div>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;
+
+  var steps = [];
+  var idx = 0;
+  function run() {
+    if (idx < steps.length) {
+      var fn = steps[idx++];
+      try {
+        fn();
+      } catch (e) {
+        emit("FAIL [unexpected]: step threw " + e);
+        run();
+      }
+    }
+  }
+
+  /* 1. xhr.send() with 0 arguments */
+  steps.push(function() {
+    var x = new XMLHttpRequest();
+    var threw = false;
+    var done = false;
+    x.open("GET", origin + "/__rz/echo?__rz_token=" + token + "&send0=1", true);
+    x.onload = function() {
+      if (done) return;
+      done = true;
+      check(!threw && x.status === 200, "xhr-send-0arg",
+            "0-arg xhr.send() succeeded with status=" + x.status);
+      run();
+    };
+    x.onerror = function() {
+      if (done) return;
+      done = true;
+      check(false, "xhr-send-0arg", "0-arg xhr.send() fired onerror");
+      run();
+    };
+    try {
+      x.send();
+    } catch (e) {
+      threw = true;
+      done = true;
+      check(false, "xhr-send-0arg", "0-arg xhr.send() threw: " + e);
+      run();
+    }
+  });
+
+  /* 2. xhr.responseType = 'arraybuffer' over HTTP */
+  steps.push(function() {
+    var x = new XMLHttpRequest();
+    x.open("GET", origin + "/__rz/echo?__rz_token=" + token + "&ab=1", true);
+    x.responseType = "arraybuffer";
+    x.onload = function() {
+      var ok = (x.response instanceof ArrayBuffer) && x.response.byteLength > 0;
+      var firstByte = ok ? (new Uint8Array(x.response))[0] : -1;
+      check(ok && firstByte === 123, "xhr-arraybuffer",
+            "responseType='arraybuffer' returned ArrayBuffer byteLength=" +
+            (x.response ? x.response.byteLength : "null") +
+            " firstByte=" + firstByte);
+      run();
+    };
+    x.onerror = function() {
+      check(false, "xhr-arraybuffer", "arraybuffer XHR fired onerror");
+      run();
+    };
+    x.send();
+  });
+
+  /* 3. xhr.responseType = 'arraybuffer' binary bytes via blob: */
+  steps.push(function() {
+    var bytes = new Uint8Array([0, 1, 2, 127, 128, 254, 255, 65, 66, 67]);
+    var url = URL.createObjectURL(new Blob([bytes]));
+    var x = new XMLHttpRequest();
+    x.open("GET", url, true);
+    x.responseType = "arraybuffer";
+    x.onload = function() {
+      URL.revokeObjectURL(url);
+      var ok = x.response instanceof ArrayBuffer;
+      var got = ok ? Array.prototype.join.call(new Uint8Array(x.response), ",") : String(x.response);
+      check(ok && got === "0,1,2,127,128,254,255,65,66,67",
+            "xhr-arraybuffer-binary",
+            "binary arraybuffer bytes=" + got);
+      run();
+    };
+    x.onerror = function() {
+      URL.revokeObjectURL(url);
+      check(false, "xhr-arraybuffer-binary", "binary arraybuffer XHR fired onerror");
+      run();
+    };
+    x.send();
+  });
+
+  /* 4. xhr.timeout aborts and fires ontimeout */
+  steps.push(function() {
+    var x = new XMLHttpRequest();
+    var settled = false;
+    var evtType = "";
+    x.open("GET", origin + "/README.txt?__rz_chunk=1", true);
+    x.timeout = 150;
+    x.ontimeout = function(e) {
+      if (settled) return;
+      settled = true;
+      evtType = (e && e.type) ? e.type : "";
+      check(evtType === "timeout", "xhr-timeout",
+            "ontimeout fired with event.type=" + evtType + " status=" + x.status);
+      run();
+    };
+    x.onload = function() {
+      if (settled) return;
+      settled = true;
+      check(false, "xhr-timeout", "xhr completed instead of timing out");
+      run();
+    };
+    x.onerror = function() {
+      if (settled) return;
+      settled = true;
+      check(false, "xhr-timeout", "xhr fired onerror instead of ontimeout");
+      run();
+    };
+    x.send();
+  });
+
+  run();
+})();
+</script>
+</body>
+</html>
