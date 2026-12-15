@@ -33,6 +33,7 @@
 #include "jsarray.h"
 #include "jsatom.h"
 #include "jsiter.h"
+#include "jsexn.h"
 #include "jsstr.h"
 
 #define PROMISE_PENDING   0
@@ -759,6 +760,62 @@ promise_reject_static(JSContext *cx, JSObject *obj, uintN argc,
 
 /* Combinator modes: 0=all, 1=allSettled, 2=any */
 static JSBool
+RejectWithAggregateError(JSContext *cx, JSObject *outProm, jsval errorsArrVal)
+{
+    JSObject *global;
+    jsval ctorVal, args[2], errVal;
+    JSString *msgStr;
+    jsval tv[4];
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    global = JS_GetGlobalObject(cx);
+    if (!global)
+        return PromiseReject(cx, outProm, errorsArrVal);
+
+    memset(tv, 0, sizeof tv);
+    tv[0] = OBJECT_TO_JSVAL(outProm);
+    tv[1] = errorsArrVal;
+    JS_PUSH_TEMP_ROOT(cx, 4, tv, &tvr);
+
+    ctorVal = JSVAL_VOID;
+    if (!JS_GetProperty(cx, global, "AggregateError", &ctorVal) ||
+        JSVAL_IS_PRIMITIVE(ctorVal)) {
+        if (!js_InitExceptionClasses(cx, global)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        if (!JS_GetProperty(cx, global, "AggregateError", &ctorVal) ||
+            JSVAL_IS_PRIMITIVE(ctorVal)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return PromiseReject(cx, outProm, errorsArrVal);
+        }
+    }
+    tv[2] = ctorVal;
+
+    msgStr = JS_NewStringCopyZ(cx, "All promises were rejected");
+    if (!msgStr) {
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+    tv[3] = STRING_TO_JSVAL(msgStr);
+
+    args[0] = errorsArrVal;
+    args[1] = tv[3];
+    errVal = JSVAL_VOID;
+    ok = JS_CallFunctionValue(cx, global, ctorVal, 2, args, &errVal);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    if (!ok) {
+        if (JS_GetPendingException(cx, &errVal)) {
+            JS_ClearPendingException(cx);
+            return PromiseReject(cx, outProm, errVal);
+        }
+        return JS_FALSE;
+    }
+    return PromiseReject(cx, outProm, errVal);
+}
+
+static JSBool
 CombinatorCallback(JSContext *cx, JSObject *obj, uintN argc,
                    jsval *argv, jsval *rval)
 {
@@ -806,13 +863,8 @@ CombinatorCallback(JSContext *cx, JSObject *obj, uintN argc,
     JS_SetReservedSlot(cx, stateObj, 0, INT_TO_JSVAL(rem));
     if (rem == 0) {
         if (mode == 2) {
-            jsval errVal;
-            JS_ReportError(cx, "All promises were rejected");
-            if (JS_GetPendingException(cx, &errVal)) {
-                JS_ClearPendingException(cx);
-                return PromiseReject(cx, JSVAL_TO_OBJECT(outPromVal), errVal);
-            }
-            return PromiseReject(cx, JSVAL_TO_OBJECT(outPromVal), arrVal);
+            return RejectWithAggregateError(cx, JSVAL_TO_OBJECT(outPromVal),
+                                            arrVal);
         }
         return PromiseResolve(cx, JSVAL_TO_OBJECT(outPromVal), arrVal);
     }
@@ -898,13 +950,8 @@ RunCombinator(JSContext *cx, JSObject *ctorObj, jsval iterable, int kind,
             return PromiseResolve(cx, outProm, OBJECT_TO_JSVAL(resArr));
         }
         if (kind == 3) {
-            jsval errVal;
-            JS_ReportError(cx, "All promises were rejected");
-            if (JS_GetPendingException(cx, &errVal)) {
-                JS_ClearPendingException(cx);
-                return PromiseReject(cx, outProm, errVal);
-            }
-            return PromiseReject(cx, outProm, JSVAL_VOID);
+            return RejectWithAggregateError(cx, outProm,
+                                            OBJECT_TO_JSVAL(resArr));
         }
         return JS_TRUE; /* race([]) stays pending */
     }

@@ -64,6 +64,9 @@
 static JSBool
 Exception(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
 
+static JSBool
+AggregateError(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval);
+
 static void
 exn_finalize(JSContext *cx, JSObject *obj);
 
@@ -819,6 +822,225 @@ Exception(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     return ok;
 }
 
+static JSBool
+CollectAggregateErrors(JSContext *cx, jsval errorsVal, JSObject *errArr)
+{
+    JSObject *srcObj;
+    jsuint len, i;
+    jsval tv[4];
+    JSTempValueRooter tvr;
+    JSBool ok;
+
+    if (JSVAL_IS_VOID(errorsVal) || JSVAL_IS_NULL(errorsVal)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO,
+                             JSVAL_IS_NULL(errorsVal) ? "null" : "undefined",
+                             "iterable");
+        return JS_FALSE;
+    }
+
+    memset(tv, 0, sizeof tv);
+    tv[0] = OBJECT_TO_JSVAL(errArr);
+    tv[1] = errorsVal;
+    JS_PUSH_TEMP_ROOT(cx, 4, tv, &tvr);
+    ok = JS_TRUE;
+
+    if (JSVAL_IS_STRING(errorsVal)) {
+        JSString *str = JSVAL_TO_STRING(errorsVal);
+        const jschar *chars = JSSTRING_CHARS(str);
+        len = JSSTRING_LENGTH(str);
+        for (i = 0; i < len; i++) {
+            JSString *ch = JS_NewUCStringCopyN(cx, chars + i, 1);
+            jsval chVal;
+            if (!ch) {
+                ok = JS_FALSE;
+                break;
+            }
+            chVal = STRING_TO_JSVAL(ch);
+            if (!JS_SetElement(cx, errArr, (jsint)i, &chVal)) {
+                ok = JS_FALSE;
+                break;
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return ok;
+    }
+
+    if (JSVAL_IS_PRIMITIVE(errorsVal)) {
+        JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                             JSMSG_CANT_CONVERT_TO, "value", "iterable");
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return JS_FALSE;
+    }
+
+    srcObj = JSVAL_TO_OBJECT(errorsVal);
+    if (JS_IsArrayObject(cx, srcObj)) {
+        if (!JS_GetArrayLength(cx, srcObj, &len)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        for (i = 0; i < len; i++) {
+            if (!JS_GetElement(cx, srcObj, (jsint)i, &tv[2]) ||
+                !JS_SetElement(cx, errArr, (jsint)i, &tv[2])) {
+                ok = JS_FALSE;
+                break;
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return ok;
+    }
+
+    if (JS_GetProperty(cx, srcObj, "@@iterator", &tv[2]) &&
+        JS_TypeOfValue(cx, tv[2]) == JSTYPE_FUNCTION) {
+        jsval iterVal, stepVal, doneVal;
+        JSObject *iterObj, *stepObj;
+        jsint idx = 0;
+
+        iterVal = JSVAL_VOID;
+        if (!JS_CallFunctionValue(cx, srcObj, tv[2], 0, NULL, &iterVal) ||
+            JSVAL_IS_PRIMITIVE(iterVal)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return JS_FALSE;
+        }
+        tv[2] = iterVal;
+        iterObj = JSVAL_TO_OBJECT(iterVal);
+        for (;;) {
+            stepVal = JSVAL_VOID;
+            if (!JS_CallFunctionName(cx, iterObj, "next", 0, NULL, &stepVal) ||
+                JSVAL_IS_PRIMITIVE(stepVal)) {
+                ok = JS_FALSE;
+                break;
+            }
+            tv[3] = stepVal;
+            stepObj = JSVAL_TO_OBJECT(stepVal);
+            doneVal = JSVAL_FALSE;
+            if (!JS_GetProperty(cx, stepObj, "done", &doneVal)) {
+                ok = JS_FALSE;
+                break;
+            }
+            if (doneVal == JSVAL_TRUE ||
+                (!JSVAL_IS_BOOLEAN(doneVal) &&
+                 JSVAL_TO_BOOLEAN(doneVal))) {
+                break;
+            }
+            if (!JS_GetProperty(cx, stepObj, "value", &tv[3]) ||
+                !JS_SetElement(cx, errArr, idx++, &tv[3])) {
+                ok = JS_FALSE;
+                break;
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return ok;
+    }
+
+    if (JS_GetProperty(cx, srcObj, "length", &tv[2]) && JSVAL_IS_INT(tv[2])) {
+        len = (jsuint)JSVAL_TO_INT(tv[2]);
+        for (i = 0; i < len; i++) {
+            if (!JS_GetElement(cx, srcObj, (jsint)i, &tv[2]) ||
+                !JS_SetElement(cx, errArr, (jsint)i, &tv[2])) {
+                ok = JS_FALSE;
+                break;
+            }
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
+        return ok;
+    }
+
+    JS_ReportErrorNumber(cx, js_GetErrorMessage, NULL,
+                         JSMSG_CANT_CONVERT_TO, "object", "iterable");
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return JS_FALSE;
+}
+
+static JSBool
+AggregateError(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
+{
+    JSBool ok;
+    uint32 lineno;
+    JSString *message, *filename;
+    JSStackFrame *fp;
+    JSObject *errArr;
+    jsval tv[4];
+    JSTempValueRooter tvr;
+
+    if (cx->creatingException)
+        return JS_FALSE;
+    cx->creatingException = JS_TRUE;
+
+    memset(tv, 0, sizeof tv);
+    JS_PUSH_TEMP_ROOT(cx, 4, tv, &tvr);
+
+    if (!cx->fp || !(cx->fp->flags & JSFRAME_CONSTRUCTING)) {
+        ok = OBJ_GET_PROPERTY(cx, JSVAL_TO_OBJECT(argv[-2]),
+                              ATOM_TO_JSID(cx->runtime->atomState
+                                           .classPrototypeAtom),
+                              rval);
+        if (!ok)
+            goto out;
+        obj = js_NewObject(cx, &js_ErrorClass, JSVAL_TO_OBJECT(*rval), NULL);
+        if (!obj) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        *rval = OBJECT_TO_JSVAL(obj);
+    }
+    tv[0] = OBJECT_TO_JSVAL(obj);
+
+    if (OBJ_GET_CLASS(cx, obj) == &js_ErrorClass)
+        OBJ_SET_SLOT(cx, obj, JSSLOT_PRIVATE, JSVAL_VOID);
+
+    errArr = JS_NewArrayObject(cx, 0, NULL);
+    if (!errArr) {
+        ok = JS_FALSE;
+        goto out;
+    }
+    tv[1] = OBJECT_TO_JSVAL(errArr);
+
+    ok = CollectAggregateErrors(cx, (argc > 0) ? argv[0] : JSVAL_VOID, errArr);
+    if (!ok)
+        goto out;
+
+    if (!JS_DefineProperty(cx, obj, "errors", OBJECT_TO_JSVAL(errArr),
+                           NULL, NULL, 0)) {
+        ok = JS_FALSE;
+        goto out;
+    }
+
+    if (argc > 1 && !JSVAL_IS_VOID(argv[1])) {
+        message = js_ValueToString(cx, argv[1]);
+        if (!message) {
+            ok = JS_FALSE;
+            goto out;
+        }
+        argv[1] = STRING_TO_JSVAL(message);
+    } else {
+        message = cx->runtime->emptyString;
+    }
+    tv[2] = STRING_TO_JSVAL(message);
+
+    fp = JS_GetScriptedCaller(cx, NULL);
+    if (fp && fp->script && fp->script->filename) {
+        filename = FilenameToString(cx, fp->script->filename);
+        if (!filename) {
+            ok = JS_FALSE;
+            goto out;
+        }
+    } else {
+        filename = cx->runtime->emptyString;
+    }
+    tv[3] = STRING_TO_JSVAL(filename);
+
+    lineno = (fp && fp->pc) ? js_PCToLineNumber(cx, fp->script, fp->pc) : 0;
+
+    ok = (OBJ_GET_CLASS(cx, obj) != &js_ErrorClass) ||
+         InitExnPrivate(cx, obj, message, filename, lineno, NULL);
+
+  out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    cx->creatingException = JS_FALSE;
+    return ok;
+}
+
 /*
  * Convert to string.
  *
@@ -1084,6 +1306,42 @@ js_InitExceptionClasses(JSContext *cx, JSObject *obj)
         /* Finally, stash the constructor for later uses. */
         if (!js_SetClassObject(cx, obj, exceptions[i].key, funobj))
             break;
+    }
+
+    if (!exceptions[i].name) {
+        JSObject *aggProto;
+        JSFunction *aggFun;
+        JSObject *aggFunObj;
+        JSString *aggName;
+
+        aggProto = js_NewObject(cx, &js_ErrorClass, protos[0], obj);
+        if (!aggProto) {
+            js_LeaveLocalRootScope(cx);
+            return NULL;
+        }
+        OBJ_SET_SLOT(cx, aggProto, JSSLOT_PRIVATE, JSVAL_VOID);
+
+        aggFun = JS_DefineFunction(cx, obj, "AggregateError",
+                                   AggregateError, 2, 0);
+        if (!aggFun) {
+            js_LeaveLocalRootScope(cx);
+            return NULL;
+        }
+        aggFun->clasp = &js_ErrorClass;
+        aggFunObj = aggFun->object;
+        if (!js_SetClassPrototype(cx, aggFunObj, aggProto,
+                                  JSPROP_READONLY | JSPROP_PERMANENT)) {
+            js_LeaveLocalRootScope(cx);
+            return NULL;
+        }
+        aggName = JS_NewStringCopyZ(cx, "AggregateError");
+        if (!aggName ||
+            !JS_DefineProperty(cx, aggProto, js_name_str,
+                               STRING_TO_JSVAL(aggName),
+                               NULL, NULL, JSPROP_ENUMERATE)) {
+            js_LeaveLocalRootScope(cx);
+            return NULL;
+        }
     }
 
     js_LeaveLocalRootScope(cx);

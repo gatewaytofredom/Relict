@@ -1491,6 +1491,12 @@ JS_ResolveStandardClass(JSContext *cx, JSObject *obj, jsval id,
     /* RetroZilla (card 108): lazy resolve JSON, Symbol, Map/Set/WeakMap/WeakSet */
     {
         const char *cstr = JS_GetStringBytes(idstr);
+        if (cstr && strcmp(cstr, "AggregateError") == 0) {
+            if (!js_InitExceptionClasses(cx, obj))
+                return JS_FALSE;
+            *resolved = JS_TRUE;
+            return JS_TRUE;
+        }
         if (cstr && (strcmp(cstr, "Promise") == 0 ||
                      strcmp(cstr, "queueMicrotask") == 0 ||
                      strcmp(cstr, "__rzAsync") == 0)) {
