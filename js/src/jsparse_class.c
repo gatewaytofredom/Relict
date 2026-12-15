@@ -292,14 +292,14 @@ AllocCtorLocalSlots(JSContext *cx, JSParseNode *ctorFn,
         return JS_FALSE;
     tSlot = (jsint)fun->u.i.nvars++;
     sSlot = (jsint)fun->u.i.nvars++;
-    if (!js_DefineNativeProperty(cx, funObj, ATOM_TO_JSID(thisAtom), JSVAL_VOID,
-                                 js_GetLocalVariable, js_SetLocalVariable,
-                                 JSPROP_PERMANENT, SPROP_HAS_SHORTID,
-                                 tSlot, NULL) ||
-        !js_DefineNativeProperty(cx, funObj, ATOM_TO_JSID(supAtom), JSVAL_VOID,
-                                 js_GetLocalVariable, js_SetLocalVariable,
-                                 JSPROP_PERMANENT, SPROP_HAS_SHORTID,
-                                 sSlot, NULL)) {
+    if (!js_AddHiddenProperty(cx, funObj, ATOM_TO_JSID(thisAtom),
+                              js_GetLocalVariable, js_SetLocalVariable,
+                              SPROP_INVALID_SLOT, JSPROP_PERMANENT,
+                              SPROP_HAS_SHORTID, tSlot) ||
+        !js_AddHiddenProperty(cx, funObj, ATOM_TO_JSID(supAtom),
+                              js_GetLocalVariable, js_SetLocalVariable,
+                              SPROP_INVALID_SLOT, JSPROP_PERMANENT,
+                              SPROP_HAS_SHORTID, sSlot)) {
         return JS_FALSE;
     }
     *thisSlotp = 0;
