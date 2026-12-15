@@ -68,6 +68,10 @@
 #include "nsIPresShell.h"
 #include "nsPresContext.h"
 #include "nsGUIEvent.h"
+#include "nsIScriptGlobalObject.h"
+#include "nsIScriptContext.h"
+#include "nsIXPConnect.h"
+#include "jsapi.h"
 
 class nsGlobalWindow;
 /* Defined in dom/src/base/shims/nsRZShimRegistry.cpp; declared here so this
@@ -96,13 +100,21 @@ public:
   NS_FORWARD_NSIDOMHTMLELEMENT(nsGenericHTMLElement::)
 
   // nsIContent: fire a trusted "close" event when the "open" attribute is
-  // removed (that is what close() / Escape dismissal do).
+  // removed (that is what close() / Escape dismissal do), and handle
+  // Escape keydown events dispatched via the KeyboardEvent constructor shim.
   virtual nsresult UnsetAttr(PRInt32 aNameSpaceID, nsIAtom* aAttr,
                              PRBool aNotify);
+  virtual nsresult HandleDOMEvent(nsPresContext* aPresContext,
+                                  nsEvent* aEvent, nsIDOMEvent** aDOMEvent,
+                                  PRUint32 aFlags,
+                                  nsEventStatus* aEventStatus);
 
 protected:
   // Fire a trusted, non-bubbling event of the given type on this element.
   void DispatchSimpleEvent(const nsAString& aType, PRBool aCancelable);
+  // Fire a trusted, non-bubbling, cancelable "cancel" event; returns PR_TRUE
+  // if not preventDefault()ed.
+  PRBool DispatchCancelEvent();
 };
 
 
@@ -181,6 +193,183 @@ nsHTMLDialogElement::DispatchSimpleEvent(const nsAString& aType,
   shell->HandleDOMEventWithTarget(this, &event, &status);
 }
 
+PRBool
+nsHTMLDialogElement::DispatchCancelEvent()
+{
+  nsCOMPtr<nsIDOMDocumentEvent> domDoc = do_QueryInterface(GetOwnerDoc());
+  if (!domDoc) {
+    return PR_TRUE;
+  }
+  nsCOMPtr<nsIDOMEvent> cancelEvent;
+  domDoc->CreateEvent(NS_LITERAL_STRING("Events"),
+                      getter_AddRefs(cancelEvent));
+  if (!cancelEvent) {
+    return PR_TRUE;
+  }
+  nsCOMPtr<nsIPrivateDOMEvent> privateEvent(do_QueryInterface(cancelEvent));
+  if (!privateEvent) {
+    return PR_TRUE;
+  }
+  cancelEvent->InitEvent(NS_LITERAL_STRING("cancel"), PR_FALSE, PR_TRUE);
+  privateEvent->SetTrusted(PR_TRUE);
+
+  nsCOMPtr<nsIDOMEventTarget> target =
+    do_QueryInterface(NS_STATIC_CAST(nsIDOMNode*, this));
+  PRBool defaultActionEnabled = PR_TRUE;
+  if (target) {
+    target->DispatchEvent(cancelEvent, &defaultActionEnabled);
+  }
+  return defaultActionEnabled;
+}
+
+static PRBool
+IsEscapeJSKeyboardEvent(JSContext* aCx, JSObject* aEvObj)
+{
+  if (!aCx || !aEvObj) {
+    return PR_FALSE;
+  }
+  jsval v = JSVAL_VOID;
+  if (JS_GetProperty(aCx, aEvObj, "keyCode", &v) &&
+      !JSVAL_IS_VOID(v) && !JSVAL_IS_NULL(v)) {
+    jsint kc = 0;
+    if (JS_ValueToECMAInt32(aCx, v, &kc) && kc == 27) {
+      return PR_TRUE;
+    }
+  }
+  v = JSVAL_VOID;
+  if (JS_GetProperty(aCx, aEvObj, "which", &v) &&
+      !JSVAL_IS_VOID(v) && !JSVAL_IS_NULL(v)) {
+    jsint w = 0;
+    if (JS_ValueToECMAInt32(aCx, v, &w) && w == 27) {
+      return PR_TRUE;
+    }
+  }
+  v = JSVAL_VOID;
+  if (JS_GetProperty(aCx, aEvObj, "key", &v) && JSVAL_IS_STRING(v)) {
+    JSString* ks = JSVAL_TO_STRING(v);
+    if (ks) {
+      const PRUnichar* ch =
+        NS_REINTERPRET_CAST(const PRUnichar*, JS_GetStringChars(ks));
+      size_t len = JS_GetStringLength(ks);
+      if (ch) {
+        nsDependentString keyStr(ch, NS_STATIC_CAST(PRUint32, len));
+        if (keyStr.EqualsLiteral("Escape") || keyStr.EqualsLiteral("Esc")) {
+          return PR_TRUE;
+        }
+      }
+    }
+  }
+  v = JSVAL_VOID;
+  if (JS_GetProperty(aCx, aEvObj, "__rzEscape", &v) && v == JSVAL_TRUE) {
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
+nsresult
+nsHTMLDialogElement::HandleDOMEvent(nsPresContext* aPresContext,
+                                    nsEvent* aEvent, nsIDOMEvent** aDOMEvent,
+                                    PRUint32 aFlags,
+                                    nsEventStatus* aEventStatus)
+{
+  nsresult rv = nsGenericHTMLElement::HandleDOMEvent(aPresContext, aEvent,
+                                                     aDOMEvent, aFlags,
+                                                     aEventStatus);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (!aEvent || !aEventStatus) {
+    return NS_OK;
+  }
+  if (aFlags & (NS_EVENT_FLAG_CAPTURE | NS_EVENT_FLAG_SYSTEM_EVENT)) {
+    return NS_OK;
+  }
+  if (*aEventStatus == nsEventStatus_eConsumeNoDefault) {
+    return NS_OK;
+  }
+  /* KeyboardEvent constructor shim creates doc.createEvent('Events') with
+     type 'keydown' (NS_USER_DEFINED_EVENT), which Gecko 1.8 does not route
+     to addEventListener('keydown', ...). Intercept it here for open modals. */
+  if (aEvent->message != NS_USER_DEFINED_EVENT || !aDOMEvent || !*aDOMEvent) {
+    return NS_OK;
+  }
+
+  nsAutoString evType;
+  (*aDOMEvent)->GetType(evType);
+  if (!evType.EqualsLiteral("keydown")) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIAtom> openAtom = do_GetAtom("open");
+  if (!openAtom || !HasAttr(kNameSpaceID_None, openAtom)) {
+    return NS_OK;
+  }
+
+  nsIDocument* doc = GetOwnerDoc();
+  if (!doc) {
+    return NS_OK;
+  }
+  nsIScriptGlobalObject* sgo = doc->GetScriptGlobalObject();
+  if (!sgo) {
+    return NS_OK;
+  }
+  nsIScriptContext* scx = sgo->GetContext();
+  JSContext* cx = scx ? NS_STATIC_CAST(JSContext*, scx->GetNativeContext())
+                      : nsnull;
+  JSObject* global = sgo->GetGlobalJSObject();
+  if (!cx || !global) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIXPConnect> xpc = do_GetService(nsIXPConnect::GetCID());
+  if (!xpc) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIXPConnectJSObjectHolder> evHolder;
+  if (NS_FAILED(xpc->WrapNative(cx, global, *aDOMEvent,
+                                NS_GET_IID(nsIDOMEvent),
+                                getter_AddRefs(evHolder))) || !evHolder) {
+    return NS_OK;
+  }
+  JSObject* evObj = nsnull;
+  evHolder->GetJSObject(&evObj);
+  if (!IsEscapeJSKeyboardEvent(cx, evObj)) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIXPConnectJSObjectHolder> dlgHolder;
+  if (NS_FAILED(xpc->WrapNative(cx, global,
+                                NS_STATIC_CAST(nsIDOMNode*, this),
+                                NS_GET_IID(nsIDOMNode),
+                                getter_AddRefs(dlgHolder))) || !dlgHolder) {
+    return NS_OK;
+  }
+  JSObject* dlgObj = nsnull;
+  dlgHolder->GetJSObject(&dlgObj);
+  if (!dlgObj) {
+    return NS_OK;
+  }
+
+  jsval modalVal = JSVAL_VOID;
+  JSBool isModal = JS_FALSE;
+  if (JS_GetProperty(cx, dlgObj, "__rzModal", &modalVal) &&
+      !JSVAL_IS_VOID(modalVal)) {
+    JS_ValueToBoolean(cx, modalVal, &isModal);
+  }
+  if (!isModal) {
+    return NS_OK;
+  }
+
+  PRBool proceed = DispatchCancelEvent();
+  if (proceed) {
+    jsval fval = JSVAL_FALSE;
+    JS_SetProperty(cx, dlgObj, "__rzModal", &fval);
+    UnsetAttr(kNameSpaceID_None, openAtom, PR_TRUE);
+  }
+  *aEventStatus = nsEventStatus_eConsumeNoDefault;
+  return NS_OK;
+}
+
 
 /* RetroZilla (card 176): JS API shim for <dialog>. Installed per window by
    RZInstallDialogShim(), called from RZInstallDOMShims() in
@@ -244,6 +433,7 @@ static const char kRZDialogShimJS2[] =
   "  var p = w.HTMLElement.prototype;"
   "  p.show = function(){"
   "    if (w.__rzIsDialog(this) && !this.hasAttribute('open')){"
+  "      this.__rzModal = false;"
   "      this.setAttribute('open', '');"
   "    }"
   "  };"
@@ -268,7 +458,9 @@ static const char kRZDialogShimJS3[] =
   "  var w = window;"
   "  if (!w || !w.__rzDialogShimInstalled || !w.document) return;"
   "  function isEscape(e){"
-  "    return e && (e.keyCode == 27 || e.which == 27 || e.__rzEscape === true);"
+  "    return e && (e.keyCode == 27 || e.which == 27 ||"
+  "                 e.key === 'Escape' || e.key === 'Esc' ||"
+  "                 e.__rzEscape === true);"
   "  }"
   "  function findModal(start){"
   "    var node = start;"

@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>MutationObserver attributeOldValue, dialog Escape cancel, details.open toggle</title>
+</head>
+<body>
+  <div id="mo-box"><span id="mo-child" data-sub="init"></span></div>
+  <dialog id="dlg"><p>Modal content</p></dialog>
+  <details id="det"><summary>Sum</summary><p>Body</p></details>
+  <pre id="out">running...</pre>
+
+  <script type="text/javascript">
+  (function () {
+    var out = [];
+    var passCount = 0;
+    function check(id, name, cond) {
+      var tag = id ? " [" + id + "]" : "";
+      out.push((cond ? "PASS" : "FAIL") + tag + ": " + name);
+      if (cond) passCount++;
+    }
+
+    try {
+      // 1. MutationObserver with attributeFilter + attributeOldValue: true
+      var box = document.getElementById("mo-box");
+      var child = document.getElementById("mo-child");
+      var mo = new MutationObserver(function () {});
+      mo.observe(box, {
+        childList: true,
+        attributes: true,
+        attributeOldValue: true,
+        attributeFilter: ["data-a", "data-sub"],
+        subtree: true,
+        characterData: true
+      });
+
+      box.setAttribute("data-a", "v1");
+      box.setAttribute("data-a", "v2");
+      box.setAttribute("data-ignored", "x");
+      var recs = mo.takeRecords();
+      var attrRecs = [];
+      for (var i = 0; i < recs.length; i++) {
+        if (recs[i].type === "attributes") attrRecs.push(recs[i]);
+      }
+      check("mo-attr-oldvalue", "attributeFilter keeps both addition and modification records",
+            attrRecs.length === 2);
+      check("mo-attr-oldvalue", "addition record has null oldValue (not dropped or undefined)",
+            attrRecs.length >= 1 && attrRecs[0].attributeName === "data-a" && attrRecs[0].oldValue === null);
+      check("mo-attr-oldvalue", "modification record captures previous oldValue v1",
+            attrRecs.length >= 2 && attrRecs[1].attributeName === "data-a" && attrRecs[1].oldValue === "v1");
+
+      box.removeAttribute("data-a");
+      var remRecs = mo.takeRecords();
+      check("mo-attr-oldvalue", "removal record captures previous oldValue v2",
+            remRecs.length === 1 && remRecs[0].oldValue === "v2");
+
+      child.setAttribute("data-sub", "updated");
+      var subRecs = mo.takeRecords();
+      check("mo-attr-oldvalue", "subtree pre-existing attribute captures oldValue init",
+            subRecs.length === 1 && subRecs[0].oldValue === "init");
+      mo.disconnect();
+
+      // 2. Modal <dialog> Escape keydown via KeyboardEvent constructor
+      var dlg = document.getElementById("dlg");
+      var cancelCount = 0;
+      var closeCount = 0;
+      dlg.addEventListener("cancel", function () { cancelCount++; }, false);
+      dlg.addEventListener("close", function () { closeCount++; }, false);
+
+      dlg.showModal();
+      dlg.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Escape", keyCode: 27, bubbles: true, cancelable: true
+      }));
+      check("dialog-escape-details-toggle", "modal dialog Escape (keyCode 27) fires cancel",
+            cancelCount === 1);
+      check("dialog-escape-details-toggle", "modal dialog Escape closes dialog and fires close",
+            dlg.open === false && closeCount === 1);
+
+      dlg.showModal();
+      dlg.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Escape", bubbles: true, cancelable: true
+      }));
+      check("dialog-escape-details-toggle", "modal dialog Escape (key only) fires cancel and closes",
+            cancelCount === 2 && dlg.open === false && closeCount === 2);
+
+      // 3. <details> open property toggle fires toggle event
+      var det = document.getElementById("det");
+      var toggleCount = 0;
+      det.addEventListener("toggle", function () { toggleCount++; }, false);
+      det.open = true;
+      check("dialog-escape-details-toggle", "details.open = true opens and fires toggle",
+            det.open === true && toggleCount === 1);
+      det.open = true;
+      check("dialog-escape-details-toggle", "details.open = true when already open does not refire toggle",
+            toggleCount === 1);
+      det.open = false;
+      check("dialog-escape-details-toggle", "details.open = false closes and fires toggle",
+            det.open === false && toggleCount === 2);
+    } catch (ex) {
+      check("mo-attr-oldvalue", "unexpected exception: " + ex, false);
+    }
+
+    out.push("TOTAL PASS: " + passCount);
+    document.getElementById("out").textContent = out.join("\n");
+  })();
+  </script>
+</body>
+</html>

@@ -110,7 +110,7 @@ public:
     mSnapshots.Clear();
   }
 
-  void SnapshotElement(nsIContent* aContent) {
+  void SnapshotElement(nsIContent* aContent, PRBool aSubtree) {
     if (!aContent) return;
     PRUint32 count = aContent->GetAttrCount();
     PRUint32 i;
@@ -129,6 +129,13 @@ public:
         snap->attr = local;
         snap->value = val;
         mSnapshots.AppendElement(snap);
+      }
+    }
+    if (aSubtree) {
+      PRUint32 childCount = aContent->GetChildCount();
+      PRUint32 c;
+      for (c = 0; c < childCount; c++) {
+        SnapshotElement(aContent->GetChildAt(c), PR_TRUE);
       }
     }
   }
@@ -443,10 +450,6 @@ RZDocObserver::AttributeChanged(nsIDocument* aDocument,
     delete snap;
   }
 
-  if (mAttrOldValue && aModType == nsIDOMMutationEvent::ADDITION && !hadPrev) {
-    return;
-  }
-
   RZMutationRecordData* rec = new RZMutationRecordData();
   if (!rec) return;
   rec->type.AssignLiteral("attributes");
@@ -707,7 +710,7 @@ MO_Observe(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRv
   }
 
   if (docObs->mAttrOldValue) {
-    docObs->SnapshotElement(target);
+    docObs->SnapshotElement(target, docObs->mSubtree);
   }
 
   doc->AddObserver(docObs);

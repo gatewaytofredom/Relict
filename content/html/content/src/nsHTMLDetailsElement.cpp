@@ -82,6 +82,11 @@ public:
   NS_FORWARD_NSIDOMHTMLELEMENT(nsGenericHTMLElement::)
 
   // nsIContent
+  virtual nsresult SetAttr(PRInt32 aNameSpaceID, nsIAtom* aName,
+                           nsIAtom* aPrefix, const nsAString& aValue,
+                           PRBool aNotify);
+  virtual nsresult UnsetAttr(PRInt32 aNameSpaceID, nsIAtom* aAttr,
+                             PRBool aNotify);
   virtual nsresult HandleDOMEvent(nsPresContext* aPresContext,
                                   nsEvent* aEvent, nsIDOMEvent** aDOMEvent,
                                   PRUint32 aFlags,
@@ -173,8 +178,48 @@ nsHTMLDetailsElement::ToggleOpen()
     UnsetAttr(kNameSpaceID_None, openAtom, PR_TRUE);
   }
   else {
-    SetAttr(kNameSpaceID_None, openAtom, EmptyString(), PR_TRUE);
+    SetAttr(kNameSpaceID_None, openAtom, nsnull, EmptyString(), PR_TRUE);
   }
+}
+
+nsresult
+nsHTMLDetailsElement::SetAttr(PRInt32 aNameSpaceID, nsIAtom* aName,
+                              nsIAtom* aPrefix, const nsAString& aValue,
+                              PRBool aNotify)
+{
+  nsCOMPtr<nsIAtom> openAtom = do_GetAtom("open");
+  PRBool trackToggle = (aNotify && aNameSpaceID == kNameSpaceID_None &&
+                        aName && openAtom && aName == openAtom &&
+                        GetOwnerDoc() != nsnull);
+  PRBool wasOpen = trackToggle ? HasAttr(kNameSpaceID_None, aName) : PR_FALSE;
+
+  nsresult rv = nsGenericHTMLElement::SetAttr(aNameSpaceID, aName, aPrefix,
+                                              aValue, aNotify);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (trackToggle && !wasOpen && HasAttr(kNameSpaceID_None, aName)) {
+    DispatchToggleEvent();
+  }
+  return rv;
+}
+
+nsresult
+nsHTMLDetailsElement::UnsetAttr(PRInt32 aNameSpaceID, nsIAtom* aAttr,
+                                PRBool aNotify)
+{
+  nsCOMPtr<nsIAtom> openAtom = do_GetAtom("open");
+  PRBool trackToggle = (aNotify && aNameSpaceID == kNameSpaceID_None &&
+                        aAttr && openAtom && aAttr == openAtom &&
+                        GetOwnerDoc() != nsnull);
+  PRBool wasOpen = trackToggle ? HasAttr(kNameSpaceID_None, aAttr) : PR_FALSE;
+
+  nsresult rv = nsGenericHTMLElement::UnsetAttr(aNameSpaceID, aAttr, aNotify);
+  NS_ENSURE_SUCCESS(rv, rv);
+
+  if (trackToggle && wasOpen && !HasAttr(kNameSpaceID_None, aAttr)) {
+    DispatchToggleEvent();
+  }
+  return rv;
 }
 
 void
@@ -249,7 +294,6 @@ nsHTMLDetailsElement::HandleDOMEvent(nsPresContext* aPresContext,
   }
 
   ToggleOpen();
-  DispatchToggleEvent();
   *aEventStatus = nsEventStatus_eConsumeNoDefault;
   return NS_OK;
 }
