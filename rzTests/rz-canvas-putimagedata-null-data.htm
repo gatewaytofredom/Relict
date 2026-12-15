@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas: putImageData rejects null/primitive ImageData.data without crashing</title>
+</head>
+<body>
+<canvas id="c" width="4" height="4"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function assert(ok, id, desc) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + desc);
+  }
+  function expectThrow(fn, id, desc) {
+    var threw = false;
+    try {
+      fn();
+    } catch (e) {
+      threw = true;
+    }
+    assert(threw, id, desc);
+  }
+  try {
+    var ctx = document.getElementById("c").getContext("2d");
+    ctx.clearRect(0, 0, 4, 4);
+
+    expectThrow(function () {
+      ctx.putImageData({width: 1, height: 1, data: null}, 0, 0);
+    }, "put-null-data-no-crash", "putImageData with data: null throws cleanly without crashing");
+
+    expectThrow(function () {
+      ctx.putImageData({width: 1, height: 1, data: undefined}, 0, 0);
+    }, "put-undefined-data-throws", "putImageData with data: undefined throws cleanly");
+
+    expectThrow(function () {
+      ctx.putImageData({width: 1, height: 1, data: 123}, 0, 0);
+    }, "put-number-data-throws", "putImageData with data: 123 throws cleanly");
+
+    ctx.putImageData({width: 1, height: 1, data: [10, 20, 30, 255]}, 0, 0);
+    var px = ctx.getImageData(0, 0, 1, 1).data;
+    assert(px[0] === 10 && px[1] === 20 && px[2] === 30 && px[3] === 255,
+           "put-valid-data-works",
+           "valid putImageData writes pixel (" + px[0] + "," + px[1] + "," + px[2] + "," + px[3] + ")");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
