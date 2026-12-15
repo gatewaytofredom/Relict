@@ -74,7 +74,7 @@ _cairo_traps_init (cairo_traps_t *traps)
     traps->traps_size = 0;
     traps->traps = NULL;
     traps->extents.p1.x = traps->extents.p1.y = CAIRO_MAXSHORT << 16;
-    traps->extents.p2.x = traps->extents.p2.y = CAIRO_MINSHORT << 16;
+    traps->extents.p2.x = traps->extents.p2.y = (cairo_fixed_t)((unsigned int)CAIRO_MINSHORT << 16);
 }
 
 void
@@ -552,11 +552,11 @@ _line_segs_intersect_ceil (cairo_line_t *l1, cairo_line_t *l2, cairo_fixed_t *y_
 static cairo_fixed_16_16_t
 _compute_x (cairo_line_t *line, cairo_fixed_t y)
 {
-    cairo_fixed_16_16_t dx = line->p2.x - line->p1.x;
-    cairo_fixed_32_32_t ex = (cairo_fixed_48_16_t) (y - line->p1.y) * (cairo_fixed_48_16_t) dx;
-    cairo_fixed_16_16_t dy = line->p2.y - line->p1.y;
+    cairo_fixed_48_16_t dx = (cairo_fixed_48_16_t) line->p2.x - (cairo_fixed_48_16_t) line->p1.x;
+    cairo_fixed_32_32_t ex = ((cairo_fixed_48_16_t) y - (cairo_fixed_48_16_t) line->p1.y) * dx;
+    cairo_fixed_48_16_t dy = (cairo_fixed_48_16_t) line->p2.y - (cairo_fixed_48_16_t) line->p1.y;
 
-    return line->p1.x + (ex / dy);
+    return (cairo_fixed_16_16_t) ((cairo_fixed_48_16_t) line->p1.x + (ex / dy));
 }
 
 #if ! CAIRO_TRAPS_USE_NEW_INTERSECTION_CODE

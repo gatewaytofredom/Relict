@@ -148,10 +148,10 @@ pixman_format_init (pixman_format_t *format, int format_code)
 	break;
     }
 
-    format->depth = _FbOnes ((format->alphaMask << format->alpha) |
-			     (format->redMask << format->red) |
-			     (format->blueMask << format->blue) |
-			     (format->greenMask << format->green));
+    format->depth = _FbOnes (((unsigned int)format->alphaMask << format->alpha) |
+			     ((unsigned int)format->redMask << format->red) |
+			     ((unsigned int)format->blueMask << format->blue) |
+			     ((unsigned int)format->greenMask << format->green));
 }
 slim_hidden_def(pixman_format_init);
 
@@ -172,22 +172,22 @@ pixman_format_get_masks (pixman_format_t *format,
     *bpp = PICT_FORMAT_BPP (format->format_code);
 
     if (format->alphaMask)
-	*alpha_mask = format->alphaMask << format->alpha;
+	*alpha_mask = (int)((unsigned int)format->alphaMask << format->alpha);
     else
 	*alpha_mask = 0;
 
     if (format->redMask)
-	*red_mask = format->redMask << format->red;
+	*red_mask = (int)((unsigned int)format->redMask << format->red);
     else
 	*red_mask = 0;
 
     if (format->greenMask)
-	*green_mask = format->greenMask << format->green;
+	*green_mask = (int)((unsigned int)format->greenMask << format->green);
     else
 	*green_mask = 0;
 
     if (format->blueMask)
-	*blue_mask = format->blueMask << format->blue;
+	*blue_mask = (int)((unsigned int)format->blueMask << format->blue);
     else
 	*blue_mask = 0;
 }

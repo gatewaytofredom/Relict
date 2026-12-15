@@ -389,18 +389,23 @@ public:
     PRUint16 mRefCnt;
     PRUint16 mCount;
 
+    static size_t HeaderSize() {
+      return (sizeof(Array) + sizeof(void*) - 1) & ~(sizeof(void*) - 1);
+    }
+
     void* operator new(size_t aSelfSize, PRUint16 aItemCount) CPP_THROW_NEW {
-      return ::operator new(aSelfSize + sizeof(nsCSSValue)*aItemCount);
+      size_t hdr = (aSelfSize + sizeof(void*) - 1) & ~(sizeof(void*) - 1);
+      return ::operator new(hdr + sizeof(nsCSSValue)*aItemCount);
     }
 
     void operator delete(void* aPtr) { ::operator delete(aPtr); }
 
     nsCSSValue* First() {
-      return (nsCSSValue*) (((char*)this) + sizeof(*this));
+      return (nsCSSValue*) (((char*)this) + HeaderSize());
     }
 
     const nsCSSValue* First() const {
-      return (const nsCSSValue*) (((const char*)this) + sizeof(*this));
+      return (const nsCSSValue*) (((const char*)this) + HeaderSize());
     }
 
 #define CSSVALUE_LIST_FOR_VALUES(var)                                         \

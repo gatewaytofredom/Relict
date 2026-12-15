@@ -1040,7 +1040,7 @@ typedef	xFixed_16_16	xFixed;
 #define XFIXED_BITS	16
 
 #define xFixedToInt(f)	(int) ((f) >> XFIXED_BITS)
-#define IntToxFixed(i)	((xFixed) (i) << XFIXED_BITS)
+#define IntToxFixed(i)	((xFixed) ((unsigned int)(i) << XFIXED_BITS))
 #define xFixedE		((xFixed) 1)
 #define xFixed1		(IntToxFixed(1))
 #define xFixed1MinusE	(xFixed1 - xFixedE)

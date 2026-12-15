@@ -99,15 +99,16 @@ static void RZSHA1(const PRUint8* data, PRUint32 len, PRUint8 out[20])
     RZSHA1Block(h, data + i);
   PRUint8 tail[128];
   PRUint32 rem = len - i;
+  PRUint32 off = i;
   for (i = 0; i < rem; i++)
-    tail[i] = data[i];
+    tail[i] = data[off + i];
   tail[rem] = 0x80;
   PRUint32 pad = (rem < 56) ? 64 : 128;
-  for (i = rem + 1; i < pad; i++)
+  for (i = rem + 1; i < pad - 8; i++)
     tail[i] = 0;
   PRUint64 bits = (PRUint64)len * 8;
   for (i = 0; i < 8; i++)
-    tail[pad + i] = (PRUint8)(bits >> (56 - i * 8));
+    tail[pad - 8 + i] = (PRUint8)(bits >> (56 - i * 8));
   for (i = 0; i < pad; i += 64)
     RZSHA1Block(h, tail + i);
   for (i = 0; i < 5; i++) {

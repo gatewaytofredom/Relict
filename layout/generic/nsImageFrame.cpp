@@ -813,10 +813,12 @@ nsImageFrame::GetDesiredSize(nsPresContext* aPresContext,
       nscoord heightAtMaxWidth, heightAtMinWidth,
               widthAtMaxHeight, widthAtMinHeight;
       if (intrinsicWidth > 0) {
-        heightAtMaxWidth = maxWidth * intrinsicHeight / intrinsicWidth;
+        PRInt64 hMax = PRInt64(maxWidth) * intrinsicHeight / intrinsicWidth;
+        heightAtMaxWidth = (hMax > NS_UNCONSTRAINEDSIZE) ? NS_UNCONSTRAINEDSIZE : nscoord(hMax);
         if (heightAtMaxWidth < minHeight)
           heightAtMaxWidth = minHeight;
-        heightAtMinWidth = minWidth * intrinsicHeight / intrinsicWidth;
+        PRInt64 hMin = PRInt64(minWidth) * intrinsicHeight / intrinsicWidth;
+        heightAtMinWidth = (hMin > NS_UNCONSTRAINEDSIZE) ? NS_UNCONSTRAINEDSIZE : nscoord(hMin);
         if (heightAtMinWidth > maxHeight)
           heightAtMinWidth = maxHeight;
       } else {
@@ -825,10 +827,12 @@ nsImageFrame::GetDesiredSize(nsPresContext* aPresContext,
       }
 
       if (intrinsicHeight > 0) {
-        widthAtMaxHeight = maxHeight * intrinsicWidth / intrinsicHeight;
+        PRInt64 wMax = PRInt64(maxHeight) * intrinsicWidth / intrinsicHeight;
+        widthAtMaxHeight = (wMax > NS_UNCONSTRAINEDSIZE) ? NS_UNCONSTRAINEDSIZE : nscoord(wMax);
         if (widthAtMaxHeight < minWidth)
           widthAtMaxHeight = minWidth;
-        widthAtMinHeight = minHeight * intrinsicWidth / intrinsicHeight;
+        PRInt64 wMin = PRInt64(minHeight) * intrinsicWidth / intrinsicHeight;
+        widthAtMinHeight = (wMin > NS_UNCONSTRAINEDSIZE) ? NS_UNCONSTRAINEDSIZE : nscoord(wMin);
         if (widthAtMinHeight > maxWidth)
           widthAtMinHeight = maxWidth;
       } else {
@@ -838,7 +842,7 @@ nsImageFrame::GetDesiredSize(nsPresContext* aPresContext,
 
       if (intrinsicWidth > maxWidth) {
         if (intrinsicHeight > maxHeight) {
-          if (maxWidth * intrinsicHeight <= maxHeight * intrinsicWidth) {
+          if (PRInt64(maxWidth) * intrinsicHeight <= PRInt64(maxHeight) * intrinsicWidth) {
             width = maxWidth;
             height = heightAtMaxWidth;
           } else {
@@ -851,7 +855,7 @@ nsImageFrame::GetDesiredSize(nsPresContext* aPresContext,
         }
       } else if (intrinsicWidth < minWidth) {
         if (intrinsicHeight < minHeight) {
-          if (minWidth * intrinsicHeight <= minHeight * intrinsicWidth) {
+          if (PRInt64(minWidth) * intrinsicHeight <= PRInt64(minHeight) * intrinsicWidth) {
             height = minHeight;
             width = widthAtMinHeight;
           } else {

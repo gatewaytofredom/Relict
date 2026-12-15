@@ -39,7 +39,7 @@
 cairo_fixed_t
 _cairo_fixed_from_int (int i)
 {
-    return i << 16;
+    return (cairo_fixed_t)((unsigned int)i << 16);
 }
 
 cairo_fixed_t
