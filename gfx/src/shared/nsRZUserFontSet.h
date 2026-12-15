@@ -70,6 +70,7 @@
 #include "nsNetUtil.h"
 #include "nsIURI.h"
 #include "nsIChannel.h"
+#include "nsIHttpChannel.h"
 #include "nsIInputStream.h"
 #include "nsIStreamListener.h"
 #include "nsIServiceManager.h"
@@ -1233,8 +1234,37 @@ class RZUserFontFetch : public nsIStreamListener
 {
 public:
   RZUserFontFetch(const nsAString& aFamily, const nsAString& aWeight,
-                  const nsAString& aStyle)
-    : mRefCnt(0), mFamily(aFamily), mWeight(aWeight), mStyle(aStyle) {}
+                  const nsAString& aStyle, const nsStringArray& aCandidates)
+    : mRefCnt(0), mFamily(aFamily), mWeight(aWeight), mStyle(aStyle), mIndex(0)
+  {
+    mCandidates.Clear();
+    mCandidates = aCandidates;
+  }
+
+  nsresult StartNext()
+  {
+    while (mIndex < mCandidates.Count()) {
+      nsAutoString urlSpec;
+      mCandidates.StringAt(mIndex, urlSpec);
+      ++mIndex;
+      if (urlSpec.IsEmpty()) {
+        continue;
+      }
+      nsCOMPtr<nsIURI> uri;
+      nsresult rv = NS_NewURI(getter_AddRefs(uri), urlSpec);
+      if (NS_FAILED(rv) || !uri) {
+        continue;
+      }
+      mData.Truncate();
+      AddRef(); /* kickoff reference, dropped in OnStopRequest */
+      rv = NS_OpenURI(this, nsnull, uri);
+      if (NS_SUCCEEDED(rv)) {
+        return NS_OK;
+      }
+      Release();
+    }
+    return NS_ERROR_FAILURE;
+  }
 
   NS_IMETHOD QueryInterface(const nsIID& aIID, void** aResult)
   {
@@ -1298,10 +1328,28 @@ public:
   NS_IMETHOD OnStopRequest(nsIRequest* aRequest, nsISupports* aCtxt,
                            nsresult aStatus)
   {
-    (void)aRequest;
+    PRBool loaded = PR_FALSE;
     (void)aCtxt;
     if (NS_SUCCEEDED(aStatus) && mData.Length() > 0) {
-      RZProcessUserFont(mFamily, mWeight, mStyle, mData);
+      PRBool httpOk = PR_TRUE;
+      if (aRequest) {
+        nsCOMPtr<nsIHttpChannel> httpChan = do_QueryInterface(aRequest);
+        if (httpChan) {
+          PRBool succeeded = PR_TRUE;
+          if (NS_SUCCEEDED(httpChan->GetRequestSucceeded(&succeeded)) &&
+              !succeeded) {
+            httpOk = PR_FALSE;
+          }
+        }
+      }
+      if (httpOk &&
+          NS_SUCCEEDED(RZProcessUserFont(mFamily, mWeight, mStyle, mData))) {
+        loaded = PR_TRUE;
+      }
+    }
+    mData.Truncate();
+    if (!loaded) {
+      StartNext();
     }
     Release(); /* drop the kickoff reference */
     return NS_OK;
@@ -1313,6 +1361,8 @@ private:
   nsAutoString mFamily;
   nsAutoString mWeight;
   nsAutoString mStyle;
+  nsStringArray mCandidates;
+  PRInt32 mIndex;
   nsCString mData;
 };
 
@@ -1323,28 +1373,54 @@ private:
 static nsresult RZLoadUserFontFace(const nsAString& aFamily,
                                    const nsAString& aWeight,
                                    const nsAString& aStyle,
-                                   const nsAString& aURLSpec)
+                                   const nsStringArray& aURLSpecs)
 {
   static nsVoidArray seenURLs;
   static PRLock* seenLock = nsnull;
+  nsStringArray candidates;
   nsCAutoString spec;
-  nsCOMPtr<nsIURI> uri;
   RZUserFontFetch* listener;
   nsresult rv;
   PRInt32 i;
   PRInt32 count;
+  PRInt32 srcCount;
+  PRInt32 limit;
   PRBool seen = PR_FALSE;
+  PRBool fallbackEnabled;
 
-  /* Dedup key: family + weight + style + URL, because several @font-face
-     rules may share one src URL under different family aliases. */
-  NS_ConvertUTF16toUTF8 conv(aURLSpec);
+  srcCount = aURLSpecs.Count();
+  if (srcCount <= 0) {
+    return NS_ERROR_INVALID_ARG;
+  }
+
+  fallbackEnabled = RZPrefEnabled("retrozilla.font-face.src-fallback", PR_TRUE);
+  limit = fallbackEnabled ? srcCount : 1;
+  for (i = 0; i < limit; ++i) {
+    nsAutoString url;
+    aURLSpecs.StringAt(i, url);
+    if (!url.IsEmpty()) {
+      candidates.AppendString(url);
+    }
+  }
+  if (candidates.Count() == 0) {
+    return NS_ERROR_MALFORMED_URI;
+  }
+
+  /* Dedup key: family + weight + style + candidate URL list, because several
+     @font-face rules may share one src URL under different family aliases and
+     fallback candidates must still be tried on failure. */
   spec.Assign(NS_ConvertUTF16toUTF8(aFamily));
-  spec.Append('\\n');
+  spec.Append('\n');
   spec.Append(NS_ConvertUTF16toUTF8(aWeight));
-  spec.Append('\\n');
+  spec.Append('\n');
   spec.Append(NS_ConvertUTF16toUTF8(aStyle));
-  spec.Append('\\n');
-  spec.Append(conv);
+  count = candidates.Count();
+  for (i = 0; i < count; ++i) {
+    nsAutoString url;
+    candidates.StringAt(i, url);
+    spec.Append('\n');
+    spec.Append(NS_ConvertUTF16toUTF8(url));
+  }
 
   if (!seenLock) {
     seenLock = PR_NewLock();
@@ -1373,22 +1449,27 @@ static nsresult RZLoadUserFontFace(const nsAString& aFamily,
     return NS_OK;
   }
 
-  rv = NS_NewURI(getter_AddRefs(uri), aURLSpec);
-  if (NS_FAILED(rv) || !uri) {
-    return NS_ERROR_MALFORMED_URI;
-  }
-
-  listener = new RZUserFontFetch(aFamily, aWeight, aStyle);
+  listener = new RZUserFontFetch(aFamily, aWeight, aStyle, candidates);
   if (!listener) {
     return NS_ERROR_OUT_OF_MEMORY;
   }
-  listener->AddRef(); /* kickoff reference, dropped in OnStopRequest */
-  rv = NS_OpenURI(listener, nsnull, uri);
-  if (NS_FAILED(rv)) {
-    listener->Release();
-    return rv;
+  listener->AddRef(); /* local guard across StartNext() */
+  rv = listener->StartNext();
+  listener->Release();
+  return rv;
+}
+
+static nsresult RZLoadUserFontFace(const nsAString& aFamily,
+                                   const nsAString& aWeight,
+                                   const nsAString& aStyle,
+                                   const nsAString& aURLSpec)
+{
+  nsStringArray urls;
+  if (aURLSpec.IsEmpty()) {
+    return NS_ERROR_MALFORMED_URI;
   }
-  return NS_OK;
+  urls.AppendString(aURLSpec);
+  return RZLoadUserFontFace(aFamily, aWeight, aStyle, urls);
 }
 
 #endif /* nsRZUserFontSet_h__ */

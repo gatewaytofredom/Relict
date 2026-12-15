@@ -808,6 +808,7 @@ pref("font.language.group",                 "chrome://navigator/locale/navigator
 // of the sfnt internal name so aliased families match elements.
 pref("retrozilla.font-face.woff2", true);
 pref("retrozilla.font-face.alias", true);
+pref("retrozilla.font-face.src-fallback", true);
 
 pref("images.dither", "auto");
 pref("security.directory",              "");

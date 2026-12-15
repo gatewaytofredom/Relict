@@ -1386,7 +1386,7 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
      to the gfx user font set (download + WOFF1 decode + platform font
      registration).  Parsing never fails because of a font download. */
   nsAutoString family;
-  nsAutoString srcURL;
+  nsStringArray srcURLs;
   nsAutoString weight;
   nsAutoString style;
   PRBool haveFamily = PR_FALSE;
@@ -1430,11 +1430,11 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
     } else if (prop.LowerCaseEqualsLiteral("src")) {
       /* src: [ url(...) [format("...")]? | local(...) ] [, ...]
          Per CSS Fonts cascade, a later valid src: overrides an earlier one.
-         Within a single src:, skip unsupported formats (embedded-opentype,
-         svg, and woff2 when disabled by pref) and .eot URLs in favor of
-         woff2 / woff / truetype / opentype. */
-      nsAutoString declSrcURL;
-      PRBool declHaveSrc = PR_FALSE;
+         Within a single src:, collect every supported candidate in order
+         (skipping embedded-opentype, svg, .eot, and woff2 when disabled by
+         pref) so RZLoadUserFontFace can fall back to the next entry if a
+         fetch or decode fails. */
+      nsStringArray declSrcURLs;
       nsAutoString candURL;
       PRBool haveCand = PR_FALSE;
       PRBool candRejected = PR_FALSE;
@@ -1444,10 +1444,9 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
           return PR_FALSE;
         if (eCSSToken_Symbol == mToken.mType) {
           if (';' == mToken.mSymbol || '}' == mToken.mSymbol) {
-            if (!declHaveSrc && haveCand && !candRejected &&
+            if (haveCand && !candRejected &&
                 !candURL.IsEmpty() && RZIsFontURLSupported(candURL)) {
-              declSrcURL = candURL;
-              declHaveSrc = PR_TRUE;
+              declSrcURLs.AppendString(candURL);
             }
             if ('}' == mToken.mSymbol) {
               UngetToken();
@@ -1455,10 +1454,9 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
             break;
           }
           if (',' == mToken.mSymbol) {
-            if (!declHaveSrc && haveCand && !candRejected &&
+            if (haveCand && !candRejected &&
                 !candURL.IsEmpty() && RZIsFontURLSupported(candURL)) {
-              declSrcURL = candURL;
-              declHaveSrc = PR_TRUE;
+              declSrcURLs.AppendString(candURL);
             }
             candURL.Truncate();
             haveCand = PR_FALSE;
@@ -1468,7 +1466,7 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
           continue; /* other separators */
         }
         if (eCSSToken_Function == mToken.mType) {
-          if (!declHaveSrc && mToken.mIdent.LowerCaseEqualsLiteral("url")) {
+          if (mToken.mIdent.LowerCaseEqualsLiteral("url")) {
             if (ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
               if (GetURLToken(aErrorCode, PR_TRUE) &&
                   (eCSSToken_String == mToken.mType ||
@@ -1482,7 +1480,7 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
                 SkipUntil(aErrorCode, ')');
               }
             }
-          } else if (!declHaveSrc && haveCand &&
+          } else if (haveCand &&
                      mToken.mIdent.LowerCaseEqualsLiteral("format")) {
             if (ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
               if (GetToken(aErrorCode, PR_TRUE) &&
@@ -1497,7 +1495,7 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
               SkipUntil(aErrorCode, ')');
             }
           } else {
-            /* local(...), or url(...)/format(...) after a valid candidate:
+            /* local(...), tech(...), or unknown function:
                consume the '(' first so SkipUntil stops at the right ')'. */
             if (ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
               SkipUntil(aErrorCode, ')');
@@ -1505,8 +1503,9 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
           }
         }
       }
-      if (declHaveSrc && !declSrcURL.IsEmpty()) {
-        srcURL = declSrcURL;
+      if (declSrcURLs.Count() > 0) {
+        srcURLs.Clear();
+        srcURLs = declSrcURLs;
         haveSrc = PR_TRUE;
       }
     } else if (prop.LowerCaseEqualsLiteral("font-weight")) {
@@ -1529,32 +1528,47 @@ PRBool CSSParserImpl::ParseFontFaceRule(nsresult& aErrorCode, RuleAppendFunc aAp
     }
   }
 
-  if (haveFamily && haveSrc && !family.IsEmpty() && !srcURL.IsEmpty()) {
-    /* Resolve the src URL against the style sheet base URL. */
-    nsCOMPtr<nsIURI> uri;
-    nsresult rv = NS_NewURI(getter_AddRefs(uri), srcURL, nsnull, mBaseURL);
-    nsAutoString absURL(srcURL);
-    if (NS_SUCCEEDED(rv) && uri) {
-      nsCAutoString spec;
-      rv = uri->GetSpec(spec);
-      if (NS_SUCCEEDED(rv) && !spec.IsEmpty()) {
-        absURL = NS_ConvertUTF8toUCS2(spec);
+  if (haveFamily && haveSrc && !family.IsEmpty() && srcURLs.Count() > 0) {
+    /* Resolve each candidate src URL against the style sheet base URL. */
+    nsStringArray absURLs;
+    PRInt32 i;
+    PRInt32 srcCount = srcURLs.Count();
+    for (i = 0; i < srcCount; ++i) {
+      nsAutoString rawURL;
+      srcURLs.StringAt(i, rawURL);
+      if (rawURL.IsEmpty()) {
+        continue;
       }
+      nsCOMPtr<nsIURI> uri;
+      nsresult rv = NS_NewURI(getter_AddRefs(uri), rawURL, nsnull, mBaseURL);
+      nsAutoString absURL(rawURL);
+      if (NS_SUCCEEDED(rv) && uri) {
+        nsCAutoString spec;
+        rv = uri->GetSpec(spec);
+        if (NS_SUCCEEDED(rv) && !spec.IsEmpty()) {
+          absURL = NS_ConvertUTF8toUCS2(spec);
+        }
+      }
+      absURLs.AppendString(absURL);
     }
 
-    nsCOMPtr<nsICSSRule> rule;
-    rv = NS_NewCSSFontFaceRule(getter_AddRefs(rule), family, absURL, weight, style);
-    if (NS_SUCCEEDED(rv) && rule) {
-      (*aAppendFunc)(rule, aData);
+    if (absURLs.Count() > 0) {
+      nsAutoString firstURL;
+      absURLs.StringAt(0, firstURL);
+      nsCOMPtr<nsICSSRule> rule;
+      nsresult rv = NS_NewCSSFontFaceRule(getter_AddRefs(rule), family, firstURL, weight, style);
+      if (NS_SUCCEEDED(rv) && rule) {
+        (*aAppendFunc)(rule, aData);
+      }
+      /* Download + register the font with the platform, asynchronously so the
+         CSS parser never blocks on the network.  The font-family alias and the
+         font-weight/font-style descriptors are applied to the decoded sfnt.
+         Non-fatal.  RZLoadUserFontFace comes from
+         gfx/src/shared/nsRZUserFontSet.h (header-only, exported to
+         dist/include/gfx) so libgklayout.so needs no link-time dependency on
+         gfxshared_s.a. */
+      RZLoadUserFontFace(family, weight, style, absURLs);
     }
-    /* Download + register the font with the platform, asynchronously so the
-       CSS parser never blocks on the network.  The font-family alias and the
-       font-weight/font-style descriptors are applied to the decoded sfnt.
-       Non-fatal.  RZLoadUserFontFace comes from
-       gfx/src/shared/nsRZUserFontSet.h (header-only, exported to
-       dist/include/gfx) so libgklayout.so needs no link-time dependency on
-       gfxshared_s.a. */
-    RZLoadUserFontFace(family, weight, style, absURL);
   }
   return PR_TRUE;
 }

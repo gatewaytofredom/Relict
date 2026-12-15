@@ -1,0 +1,13 @@
+{
+  "file": "rz-css-font-face-src-fallback.htm",
+  "min_pass": 4,
+  "proof": {
+    "prefs": {
+      "retrozilla.font-face.src-fallback": false
+    },
+    "expect_fail": [
+      "decode-fail-falls-back",
+      "fetch-fail-falls-back"
+    ]
+  }
+}
