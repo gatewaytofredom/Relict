@@ -2063,6 +2063,12 @@ ParseStaticBlockFn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         TREE_CONTEXT_FINISH(&funtc);
         return NULL;
     }
+    if (js_GetToken(cx, ts) != TOK_RC) {
+        TREE_CONTEXT_FINISH(&funtc);
+        js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_CURLY_AFTER_BODY);
+        return NULL;
+    }
     fun->flags |= JSFUN_INTERPRETED | JSFUN_HEAVYWEIGHT;
     pn = NewParseNode(cx, ts, PN_FUNC, tc);
     if (!pn) {
