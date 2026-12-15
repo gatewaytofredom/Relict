@@ -860,9 +860,11 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSObject *varobj;
     JSAtom *objAtom, *outerObjAtom;
     JSTokenType tt;
+    JSBool isAsyncGen;
 
     outerFun = NULL;
     outerObjAtom = NULL;
+    isAsyncGen = JS_FALSE;
     varobj = cx->fp->varobj;
     fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, funAtom);
     if (!fun)
@@ -876,6 +878,9 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         funtc.flags |= TCF_FUN_IS_GENERATOR;
 #endif
     if (isAsync) {
+#if JS_HAS_GENERATORS
+        isAsyncGen = isGenerator;
+#endif
         outerFun = fun;
         outerObjAtom = objAtom;
         fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
@@ -889,6 +894,8 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         funtc.flags |= TCF_FUN_IS_GENERATOR;
 #endif
         funtc.flags |= TCF_FUN_IS_ASYNC;
+        if (isAsyncGen)
+            funtc.flags |= RZ_TCF_FUN_IS_ASYNC_GEN;
     }
     pn = NewParseNode(cx, ts, PN_FUNC, tc);
     if (!pn)
@@ -1230,7 +1237,9 @@ ParseMethodFunction(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         objAtom = outerObjAtom;
         TREE_CONTEXT_INIT(&outertc);
         outertc.flags |= TCF_IN_FUNCTION | TCF_FUN_HEAVYWEIGHT;
-        body = MakeAsyncBody(cx, ts, &outertc, genFnNode);
+        body = isAsyncGen
+               ? MakeAsyncGenBody(cx, ts, &outertc, outerFun, genFnNode)
+               : MakeAsyncBody(cx, ts, &outertc, genFnNode);
         if (!body)
             return NULL;
         funtc = outertc;
@@ -1329,24 +1338,883 @@ ClassInstanceFieldSemi(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     return semi;
 }
 
-JSParseNode *
-ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
-           JSBool exprContext)
+/*
+ * RetroZilla: ES2022 private class fields (#x), private methods (#m),
+ * private accessors (get #g / set #g), and static {} initialization blocks.
+ */
+typedef enum PrivKind {
+    PRIV_FIELD = 1,
+    PRIV_METHOD = 2,
+    PRIV_ACCESSOR = 3
+} PrivKind;
+
+typedef struct PrivMember {
+    JSAtom *privAtom;
+    JSAtom *varAtom;
+    JSAtom *setAtom;
+    JSParseNode *fnNode;
+    JSParseNode *setFnNode;
+    JSBool isStatic;
+    PrivKind kind;
+    JSBool hasGetter;
+    JSBool hasSetter;
+    struct PrivMember *next;
+} PrivMember;
+
+typedef struct PrivRef {
+    JSAtom *privAtom;
+    struct PrivRef *next;
+} PrivRef;
+
+typedef struct ClassPrivateScope {
+    JSAtom *classAtom;
+    JSAtom *brandAtom;
+    JSAtom *helpersAtom;
+    JSAtom *tmpAtom;
+    JSAtom *oldAtom;
+    JSBool needsBrand;
+    JSBool needsTmps;
+    PrivMember *members;
+    PrivRef *refs;
+    struct ClassPrivateScope *parent;
+} ClassPrivateScope;
+
+static ClassPrivateScope *gPrivateScopeTop = NULL;
+static jsint gPrivCounter = 0;
+
+JSBool
+ClassInPrivateScope(void)
 {
-    JSAtom *extendsAtom, *staticAtom, *ctorAtom, *superAtom, *prototypeAtom;
-    JSAtom *protoAtom, *callAtom, *applyAtom, *argumentsAtom, *nameAtom;
+    return gPrivateScopeTop != NULL;
+}
+
+static PrivMember *
+PrivFindMember(ClassPrivateScope *scope, JSAtom *atom)
+{
+    PrivMember *m;
+
+    for (m = scope->members; m; m = m->next) {
+        if (m->privAtom == atom)
+            return m;
+    }
+    return NULL;
+}
+
+static JSBool
+PrivAddRef(JSContext *cx, ClassPrivateScope *scope, JSAtom *atom)
+{
+    PrivRef *r;
+
+    for (r = scope->refs; r; r = r->next) {
+        if (r->privAtom == atom)
+            return JS_TRUE;
+    }
+    r = (PrivRef *)JS_malloc(cx, sizeof(PrivRef));
+    if (!r)
+        return JS_FALSE;
+    r->privAtom = atom;
+    r->next = scope->refs;
+    scope->refs = r;
+    return JS_TRUE;
+}
+
+static void
+PrivFreeScope(JSContext *cx, ClassPrivateScope *scope)
+{
+    PrivMember *m, *mn;
+    PrivRef *r, *rn;
+
+    for (m = scope->members; m; m = mn) {
+        mn = m->next;
+        JS_free(cx, m);
+    }
+    for (r = scope->refs; r; r = rn) {
+        rn = r->next;
+        JS_free(cx, r);
+    }
+    scope->members = NULL;
+    scope->refs = NULL;
+}
+
+JSParseNode *
+ParsePrivateMemberAccess(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                         JSParseNode *obj, JSAtom *atom)
+{
+    JSParseNode *pn;
+
+    if (!gPrivateScopeTop) {
+        js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_SYNTAX_ERROR);
+        return NULL;
+    }
+    if (!PrivAddRef(cx, gPrivateScopeTop, atom))
+        return NULL;
+    pn = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_PRIVATE_NAME;
+    pn->pn_op = JSOP_GETPROP;
+    pn->pn_expr = obj;
+    pn->pn_atom = atom;
+    pn->pn_slot = -1;
+    pn->pn_attrs = 0;
+    return pn;
+}
+
+JSParseNode *
+ParsePrivateIn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+               JSAtom *atom, JSParseNode *rhs)
+{
+    JSParseNode *lhs, *pn;
+
+    if (!gPrivateScopeTop) {
+        js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_SYNTAX_ERROR);
+        return NULL;
+    }
+    if (!PrivAddRef(cx, gPrivateScopeTop, atom))
+        return NULL;
+    lhs = NewParseNode(cx, ts, PN_NAME, tc);
+    if (!lhs)
+        return NULL;
+    lhs->pn_type = TOK_PRIVATE_NAME;
+    lhs->pn_op = JSOP_NAME;
+    lhs->pn_atom = atom;
+    lhs->pn_expr = NULL;
+    lhs->pn_slot = -1;
+    lhs->pn_attrs = 0;
+    pn = NewBinary(cx, TOK_IN, JSOP_IN, lhs, rhs, tc);
+    return pn;
+}
+
+static JSBool
+PrivEnsureScopeAtoms(JSContext *cx, ClassPrivateScope *scope)
+{
+    char buf[32];
+    jsint id;
+
+    if (scope->helpersAtom)
+        return JS_TRUE;
+    id = ++gPrivCounter;
+    JS_snprintf(buf, sizeof buf, "$ph%d", (int)id);
+    scope->helpersAtom = js_Atomize(cx, buf, strlen(buf), 0);
+    JS_snprintf(buf, sizeof buf, "$pbr%d", (int)id);
+    scope->brandAtom = js_Atomize(cx, buf, strlen(buf), 0);
+    JS_snprintf(buf, sizeof buf, "$pt%d", (int)id);
+    scope->tmpAtom = js_Atomize(cx, buf, strlen(buf), 0);
+    JS_snprintf(buf, sizeof buf, "$po%d", (int)id);
+    scope->oldAtom = js_Atomize(cx, buf, strlen(buf), 0);
+    return scope->helpersAtom && scope->brandAtom &&
+           scope->tmpAtom && scope->oldAtom;
+}
+
+static PrivMember *
+PrivRegisterMember(JSContext *cx, JSTokenStream *ts, ClassPrivateScope *scope,
+                   JSAtom *atom, JSBool isStatic, PrivKind kind,
+                   PRInt32 accKind, JSParseNode *fnNode)
+{
+    PrivMember *m;
+    char buf[48];
+    jsint id;
+
+    if (!PrivEnsureScopeAtoms(cx, scope))
+        return NULL;
+    m = PrivFindMember(scope, atom);
+    if (m) {
+        if (kind == PRIV_ACCESSOR && m->kind == PRIV_ACCESSOR &&
+            m->isStatic == isStatic &&
+            ((accKind == 1 && !m->hasGetter) ||
+             (accKind == 2 && !m->hasSetter))) {
+            id = ++gPrivCounter;
+            if (accKind == 1) {
+                JS_snprintf(buf, sizeof buf, "$pg%d", (int)id);
+                m->varAtom = js_Atomize(cx, buf, strlen(buf), 0);
+                m->fnNode = fnNode;
+                m->hasGetter = JS_TRUE;
+                if (!m->varAtom)
+                    return NULL;
+            } else {
+                JS_snprintf(buf, sizeof buf, "$ps%d", (int)id);
+                m->setAtom = js_Atomize(cx, buf, strlen(buf), 0);
+                m->setFnNode = fnNode;
+                m->hasSetter = JS_TRUE;
+                if (!m->setAtom)
+                    return NULL;
+            }
+            return m;
+        }
+        js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                    JSMSG_BAD_PROP_ID);
+        return NULL;
+    }
+
+    m = (PrivMember *)JS_malloc(cx, sizeof(PrivMember));
+    if (!m)
+        return NULL;
+    memset(m, 0, sizeof(PrivMember));
+    m->privAtom = atom;
+    m->isStatic = isStatic;
+    m->kind = kind;
+    id = ++gPrivCounter;
+    if (kind == PRIV_ACCESSOR && accKind == 2) {
+        JS_snprintf(buf, sizeof buf, "$ps%d", (int)id);
+        m->setAtom = js_Atomize(cx, buf, strlen(buf), 0);
+        m->setFnNode = fnNode;
+        m->hasSetter = JS_TRUE;
+        if (!m->setAtom) {
+            JS_free(cx, m);
+            return NULL;
+        }
+    } else {
+        JS_snprintf(buf, sizeof buf, "$pm%d", (int)id);
+        m->varAtom = js_Atomize(cx, buf, strlen(buf), 0);
+        m->fnNode = fnNode;
+        if (kind == PRIV_ACCESSOR && accKind == 1)
+            m->hasGetter = JS_TRUE;
+        if (!m->varAtom) {
+            JS_free(cx, m);
+            return NULL;
+        }
+    }
+    if (!isStatic && (kind == PRIV_METHOD || kind == PRIV_ACCESSOR))
+        scope->needsBrand = JS_TRUE;
+    m->next = scope->members;
+    scope->members = m;
+    return m;
+}
+
+static JSParseNode *
+PrivHelperCall(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+               ClassPrivateScope *scope, const char *methodName,
+               JSParseNode *arg1, JSParseNode *arg2, JSParseNode *arg3)
+{
+    JSAtom *mAtom;
+    JSParseNode *hNode, *dot, *callN;
+
+    mAtom = js_Atomize(cx, methodName, strlen(methodName), 0);
+    if (!mAtom)
+        return NULL;
+    hNode = ClassNameNode(cx, ts, tc, scope->helpersAtom, JSOP_NAME);
+    if (!hNode)
+        return NULL;
+    dot = ClassDotNode(cx, ts, tc, hNode, mAtom);
+    callN = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!dot || !callN)
+        return NULL;
+    callN->pn_type = TOK_LP;
+    callN->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(callN, dot);
+    if (arg1)
+        PN_APPEND(callN, arg1);
+    if (arg2)
+        PN_APPEND(callN, arg2);
+    if (arg3)
+        PN_APPEND(callN, arg3);
+    return callN;
+}
+
+static JSParseNode *
+PrivBrandCheckExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                   ClassPrivateScope *scope, PrivMember *m, JSParseNode *obj)
+{
+    if (m->isStatic) {
+        JSParseNode *clsN = ClassNameNode(cx, ts, tc, scope->classAtom, JSOP_NAME);
+        if (!clsN)
+            return NULL;
+        return PrivHelperCall(cx, ts, tc, scope, "st", obj, clsN, NULL);
+    } else {
+        JSParseNode *brN = ClassNameNode(cx, ts, tc, scope->brandAtom, JSOP_NAME);
+        if (!brN)
+            return NULL;
+        return PrivHelperCall(cx, ts, tc, scope, "b", brN, obj, NULL);
+    }
+}
+
+static JSParseNode *
+PrivBuildRead(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+              ClassPrivateScope *scope, PrivMember *m, JSParseNode *obj)
+{
+    JSParseNode *chk, *varN, *comma;
+
+    if (m->kind == PRIV_FIELD && !m->isStatic) {
+        varN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+        if (!varN)
+            return NULL;
+        return PrivHelperCall(cx, ts, tc, scope, "g", varN, obj, NULL);
+    }
+    chk = PrivBrandCheckExpr(cx, ts, tc, scope, m, obj);
+    if (!chk)
+        return NULL;
+    if (m->kind == PRIV_FIELD && m->isStatic) {
+        varN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+        if (!varN)
+            return NULL;
+        comma = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!comma)
+            return NULL;
+        comma->pn_type = TOK_COMMA;
+        PN_INIT_LIST_1(comma, chk);
+        PN_APPEND(comma, varN);
+        return comma;
+    }
+    if (m->kind == PRIV_METHOD) {
+        varN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+        if (!varN)
+            return NULL;
+        comma = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!comma)
+            return NULL;
+        comma->pn_type = TOK_COMMA;
+        PN_INIT_LIST_1(comma, chk);
+        PN_APPEND(comma, varN);
+        return comma;
+    }
+    /* PRIV_ACCESSOR */
+    if (!m->hasGetter) {
+        JSAtom *errAtom = js_Atomize(cx, "err", 3, 0);
+        if (!errAtom)
+            return NULL;
+        return PrivHelperCall(cx, ts, tc, scope, "err", chk, NULL, NULL);
+    }
+    {
+        JSAtom *callAtom = js_Atomize(cx, "call", 4, 0);
+        JSParseNode *fnN, *dot, *callN;
+        if (!callAtom)
+            return NULL;
+        fnN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+        if (!fnN)
+            return NULL;
+        dot = ClassDotNode(cx, ts, tc, fnN, callAtom);
+        callN = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!dot || !callN)
+            return NULL;
+        callN->pn_type = TOK_LP;
+        callN->pn_op = JSOP_CALL;
+        PN_INIT_LIST_1(callN, dot);
+        PN_APPEND(callN, chk);
+        return callN;
+    }
+}
+
+static JSParseNode *
+PrivBuildWrite(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+               ClassPrivateScope *scope, PrivMember *m, JSParseNode *obj,
+               JSParseNode *rhs)
+{
+    JSParseNode *chk, *varN, *assign, *comma;
+
+    if (m->kind == PRIV_FIELD && !m->isStatic) {
+        varN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+        if (!varN)
+            return NULL;
+        return PrivHelperCall(cx, ts, tc, scope, "s", varN, obj, rhs);
+    }
+    chk = PrivBrandCheckExpr(cx, ts, tc, scope, m, obj);
+    if (!chk)
+        return NULL;
+    if (m->kind == PRIV_FIELD && m->isStatic) {
+        varN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_SETNAME);
+        if (!varN)
+            return NULL;
+        assign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, varN, rhs, tc);
+        comma = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!assign || !comma)
+            return NULL;
+        comma->pn_type = TOK_COMMA;
+        PN_INIT_LIST_1(comma, chk);
+        PN_APPEND(comma, assign);
+        return comma;
+    }
+    if (m->kind == PRIV_METHOD || !m->hasSetter)
+        return PrivHelperCall(cx, ts, tc, scope, "err", chk, rhs, NULL);
+
+    /* PRIV_ACCESSOR with setter */
+    {
+        JSAtom *callAtom = js_Atomize(cx, "call", 4, 0);
+        JSParseNode *fnN, *dot, *callN;
+        if (!callAtom)
+            return NULL;
+        fnN = ClassNameNode(cx, ts, tc, m->setAtom, JSOP_NAME);
+        if (!fnN)
+            return NULL;
+        dot = ClassDotNode(cx, ts, tc, fnN, callAtom);
+        callN = NewParseNode(cx, ts, PN_LIST, tc);
+        if (!dot || !callN)
+            return NULL;
+        callN->pn_type = TOK_LP;
+        callN->pn_op = JSOP_CALL;
+        PN_INIT_LIST_1(callN, dot);
+        PN_APPEND(callN, chk);
+        PN_APPEND(callN, rhs);
+        return callN;
+    }
+}
+
+static JSTokenType
+PrivTokenTypeForAssignOp(JSOp op)
+{
+    switch (op) {
+      case JSOP_ADD:    return TOK_PLUS;
+      case JSOP_SUB:    return TOK_MINUS;
+      case JSOP_MUL:    return TOK_STAR;
+      case JSOP_DIV:
+      case JSOP_MOD:    return TOK_DIVOP;
+      case JSOP_LSH:
+      case JSOP_RSH:
+      case JSOP_URSH:   return TOK_SHOP;
+      case JSOP_BITOR:  return TOK_BITOR;
+      case JSOP_BITXOR: return TOK_BITXOR;
+      case JSOP_BITAND: return TOK_BITAND;
+      default:          return TOK_PLUS;
+    }
+}
+
+static JSBool
+RewritePrivateTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                   ClassPrivateScope *scope, JSParseNode **pnp);
+
+static JSBool
+RewritePrivateNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                   ClassPrivateScope *scope, JSParseNode **pnp)
+{
+    JSParseNode *pn = *pnp;
+    PrivMember *m;
+
+    /* 1. Method call: obj.#m(args...) */
+    if (pn->pn_type == TOK_LP && pn->pn_op == JSOP_CALL &&
+        pn->pn_head && pn->pn_head->pn_type == TOK_PRIVATE_NAME) {
+        JSParseNode *callee = pn->pn_head;
+        m = PrivFindMember(scope, callee->pn_atom);
+        if (m && m->kind == PRIV_METHOD) {
+            JSAtom *callAtom = js_Atomize(cx, "call", 4, 0);
+            JSParseNode *obj, *chk, *fnN, *dot, *arg, *nextArg;
+            if (!callAtom)
+                return JS_FALSE;
+            obj = callee->pn_expr;
+            if (!RewritePrivateTree(cx, ts, tc, scope, &obj))
+                return JS_FALSE;
+            chk = PrivBrandCheckExpr(cx, ts, tc, scope, m, obj);
+            fnN = ClassNameNode(cx, ts, tc, m->varAtom, JSOP_NAME);
+            if (!chk || !fnN)
+                return JS_FALSE;
+            dot = ClassDotNode(cx, ts, tc, fnN, callAtom);
+            if (!dot)
+                return JS_FALSE;
+            arg = callee->pn_next;
+            PN_INIT_LIST_1(pn, dot);
+            PN_APPEND(pn, chk);
+            for (; arg; arg = nextArg) {
+                nextArg = arg->pn_next;
+                arg->pn_next = NULL;
+                if (!RewritePrivateTree(cx, ts, tc, scope, &arg))
+                    return JS_FALSE;
+                PN_APPEND(pn, arg);
+            }
+            return JS_TRUE;
+        }
+    }
+
+    /* 2. Ergonomic brand check: #x in obj */
+    if (pn->pn_type == TOK_IN && pn->pn_left &&
+        pn->pn_left->pn_type == TOK_PRIVATE_NAME) {
+        m = PrivFindMember(scope, pn->pn_left->pn_atom);
+        if (m) {
+            JSParseNode *rhs = pn->pn_right;
+            JSParseNode *res;
+            if (!RewritePrivateTree(cx, ts, tc, scope, &rhs))
+                return JS_FALSE;
+            if (m->isStatic) {
+                JSParseNode *clsN = ClassNameNode(cx, ts, tc, scope->classAtom,
+                                                  JSOP_NAME);
+                if (!clsN)
+                    return JS_FALSE;
+                res = PrivHelperCall(cx, ts, tc, scope, "is", rhs, clsN, NULL);
+            } else {
+                JSAtom *mapAtom = (m->kind == PRIV_FIELD) ? m->varAtom
+                                                          : scope->brandAtom;
+                JSParseNode *mapN = ClassNameNode(cx, ts, tc, mapAtom, JSOP_NAME);
+                if (!mapN)
+                    return JS_FALSE;
+                res = PrivHelperCall(cx, ts, tc, scope, "i", mapN, rhs, NULL);
+            }
+            if (!res)
+                return JS_FALSE;
+            *pnp = res;
+            return JS_TRUE;
+        }
+    }
+
+    /* 3. Assignment: obj.#x = val or obj.#x += val */
+    if (pn->pn_type == TOK_ASSIGN && pn->pn_left &&
+        pn->pn_left->pn_type == TOK_PRIVATE_NAME) {
+        m = PrivFindMember(scope, pn->pn_left->pn_atom);
+        if (m) {
+            JSParseNode *obj = pn->pn_left->pn_expr;
+            JSParseNode *rhs = pn->pn_right;
+            JSParseNode *res;
+            if (!RewritePrivateTree(cx, ts, tc, scope, &obj) ||
+                !RewritePrivateTree(cx, ts, tc, scope, &rhs))
+                return JS_FALSE;
+            if (pn->pn_op == JSOP_NOP) {
+                res = PrivBuildWrite(cx, ts, tc, scope, m, obj, rhs);
+                if (!res)
+                    return JS_FALSE;
+                *pnp = res;
+                return JS_TRUE;
+            } else {
+                /* Compound assignment: ($pt = obj, write($pt, read($pt) op rhs)) */
+                JSParseNode *setTmp, *getTmp1, *getTmp2, *rd, *bin, *wr, *comma;
+                scope->needsTmps = JS_TRUE;
+                setTmp = NewBinary(cx, TOK_ASSIGN, JSOP_NOP,
+                                   ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_SETNAME),
+                                   obj, tc);
+                getTmp1 = ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_NAME);
+                getTmp2 = ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_NAME);
+                if (!setTmp || !getTmp1 || !getTmp2)
+                    return JS_FALSE;
+                rd = PrivBuildRead(cx, ts, tc, scope, m, getTmp1);
+                if (!rd)
+                    return JS_FALSE;
+                bin = NewBinary(cx, PrivTokenTypeForAssignOp(pn->pn_op),
+                                pn->pn_op, rd, rhs, tc);
+                if (!bin)
+                    return JS_FALSE;
+                wr = PrivBuildWrite(cx, ts, tc, scope, m, getTmp2, bin);
+                comma = NewParseNode(cx, ts, PN_LIST, tc);
+                if (!wr || !comma)
+                    return JS_FALSE;
+                comma->pn_type = TOK_COMMA;
+                PN_INIT_LIST_1(comma, setTmp);
+                PN_APPEND(comma, wr);
+                *pnp = comma;
+                return JS_TRUE;
+            }
+        }
+    }
+
+    /* 4. Increment / Decrement: ++obj.#x, obj.#x++, --obj.#x, obj.#x-- */
+    if ((pn->pn_type == TOK_INC || pn->pn_type == TOK_DEC) &&
+        pn->pn_kid && pn->pn_kid->pn_type == TOK_PRIVATE_NAME) {
+        m = PrivFindMember(scope, pn->pn_kid->pn_atom);
+        if (m) {
+            JSBool isInc = (pn->pn_type == TOK_INC);
+            JSBool isPost = (pn->pn_op == JSOP_PROPINC ||
+                             pn->pn_op == JSOP_PROPDEC);
+            JSParseNode *obj = pn->pn_kid->pn_expr;
+            JSParseNode *setTmp, *getTmp1, *getTmp2, *rd, *setOld;
+            JSParseNode *num1, *addN, *wr, *comma, *retOld;
+
+            if (!RewritePrivateTree(cx, ts, tc, scope, &obj))
+                return JS_FALSE;
+            scope->needsTmps = JS_TRUE;
+            setTmp = NewBinary(cx, TOK_ASSIGN, JSOP_NOP,
+                               ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_SETNAME),
+                               obj, tc);
+            getTmp1 = ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_NAME);
+            getTmp2 = ClassNameNode(cx, ts, tc, scope->tmpAtom, JSOP_NAME);
+            if (!setTmp || !getTmp1 || !getTmp2)
+                return JS_FALSE;
+            rd = PrivBuildRead(cx, ts, tc, scope, m, getTmp1);
+            if (!rd)
+                return JS_FALSE;
+            setOld = NewBinary(cx, TOK_ASSIGN, JSOP_NOP,
+                               ClassNameNode(cx, ts, tc, scope->oldAtom, JSOP_SETNAME),
+                               rd, tc);
+            num1 = NewParseNode(cx, ts, PN_NULLARY, tc);
+            if (!setOld || !num1)
+                return JS_FALSE;
+            num1->pn_type = TOK_NUMBER;
+            num1->pn_op = JSOP_NUMBER;
+            num1->pn_dval = 1;
+            addN = NewBinary(cx, isInc ? TOK_PLUS : TOK_MINUS,
+                             isInc ? JSOP_ADD : JSOP_SUB,
+                             ClassNameNode(cx, ts, tc, scope->oldAtom, JSOP_NAME),
+                             num1, tc);
+            if (!addN)
+                return JS_FALSE;
+            wr = PrivBuildWrite(cx, ts, tc, scope, m, getTmp2, addN);
+            comma = NewParseNode(cx, ts, PN_LIST, tc);
+            if (!wr || !comma)
+                return JS_FALSE;
+            comma->pn_type = TOK_COMMA;
+            PN_INIT_LIST_1(comma, setTmp);
+            PN_APPEND(comma, setOld);
+            PN_APPEND(comma, wr);
+            if (isPost) {
+                retOld = ClassNameNode(cx, ts, tc, scope->oldAtom, JSOP_NAME);
+                if (!retOld)
+                    return JS_FALSE;
+                PN_APPEND(comma, retOld);
+            }
+            *pnp = comma;
+            return JS_TRUE;
+        }
+    }
+
+    /* 5. Bare read: obj.#x */
+    if (pn->pn_type == TOK_PRIVATE_NAME) {
+        m = PrivFindMember(scope, pn->pn_atom);
+        if (m) {
+            JSParseNode *obj = pn->pn_expr;
+            JSParseNode *res;
+            if (!RewritePrivateTree(cx, ts, tc, scope, &obj))
+                return JS_FALSE;
+            res = PrivBuildRead(cx, ts, tc, scope, m, obj);
+            if (!res)
+                return JS_FALSE;
+            *pnp = res;
+            return JS_TRUE;
+        }
+    }
+
+    return JS_TRUE;
+}
+
+static JSBool
+RewritePrivateTree(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                   ClassPrivateScope *scope, JSParseNode **pnp)
+{
+    JSParseNode *pn = *pnp;
+    JSParseNode *k;
+
+    if (!pn)
+        return JS_TRUE;
+    if (!RewritePrivateNode(cx, ts, tc, scope, pnp))
+        return JS_FALSE;
+    pn = *pnp;
+    switch (pn->pn_arity) {
+      case PN_FUNC:
+        return RewritePrivateTree(cx, ts, tc, scope, &pn->pn_body);
+      case PN_LIST:
+        for (k = pn->pn_head; k; k = k->pn_next) {
+            JSParseNode *kp = k;
+            if (!RewritePrivateTree(cx, ts, tc, scope, &kp))
+                return JS_FALSE;
+            /* Note: RewritePrivateNode may replace kp in-place only if we
+               relink; however, list elements are statements/exprs.  If kp
+               changed, relink it in the list. */
+            if (kp != k) {
+                if (pn->pn_head == k) {
+                    kp->pn_next = k->pn_next;
+                    pn->pn_head = kp;
+                    if (pn->pn_tail == &k->pn_next)
+                        pn->pn_tail = &kp->pn_next;
+                } else {
+                    JSParseNode *prev = pn->pn_head;
+                    while (prev && prev->pn_next != k)
+                        prev = prev->pn_next;
+                    if (prev) {
+                        kp->pn_next = k->pn_next;
+                        prev->pn_next = kp;
+                        if (pn->pn_tail == &k->pn_next)
+                            pn->pn_tail = &kp->pn_next;
+                    }
+                }
+                k = kp;
+            }
+        }
+        break;
+      case PN_TERNARY:
+        if (!RewritePrivateTree(cx, ts, tc, scope, &pn->pn_kid1) ||
+            !RewritePrivateTree(cx, ts, tc, scope, &pn->pn_kid2) ||
+            !RewritePrivateTree(cx, ts, tc, scope, &pn->pn_kid3))
+            return JS_FALSE;
+        break;
+      case PN_BINARY:
+        if (!RewritePrivateTree(cx, ts, tc, scope, &pn->pn_left) ||
+            !RewritePrivateTree(cx, ts, tc, scope, &pn->pn_right))
+            return JS_FALSE;
+        break;
+      case PN_UNARY:
+        if (!RewritePrivateTree(cx, ts, tc, scope, &pn->pn_kid))
+            return JS_FALSE;
+        break;
+      case PN_NAME:
+        if (!RewritePrivateTree(cx, ts, tc, scope, &pn->pn_expr))
+            return JS_FALSE;
+        break;
+      default:
+        break;
+    }
+    return JS_TRUE;
+}
+
+static JSParseNode *
+ParseStaticBlockFn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    JSFunction *fun;
+    JSAtom *objAtom;
+    JSTreeContext funtc;
+    JSParseNode *pn, *body;
+
+    fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, cx->fp->varobj, NULL);
+    if (!fun)
+        return NULL;
+    objAtom = js_AtomizeObject(cx, fun->object, 0);
+    if (!objAtom)
+        return NULL;
+    TREE_CONTEXT_INIT(&funtc);
+    funtc.nodeList = tc->nodeList;
+    tc->nodeList = NULL;
+    body = FunctionBody(cx, ts, fun, &funtc);
+    tc->nodeList = funtc.nodeList;
+    funtc.nodeList = NULL;
+    if (!body) {
+        TREE_CONTEXT_FINISH(&funtc);
+        return NULL;
+    }
+    fun->flags |= JSFUN_INTERPRETED | JSFUN_HEAVYWEIGHT;
+    pn = NewParseNode(cx, ts, PN_FUNC, tc);
+    if (!pn) {
+        TREE_CONTEXT_FINISH(&funtc);
+        return NULL;
+    }
+    pn->pn_type = TOK_FUNCTION;
+    pn->pn_op = JSOP_ANONFUNOBJ;
+    pn->pn_funAtom = objAtom;
+    pn->pn_body = body;
+    pn->pn_flags = (funtc.flags & (TCF_FUN_FLAGS | TCF_HAS_DEFXMLNS)) |
+                   TCF_FUN_HEAVYWEIGHT;
+    pn->pn_tryCount = funtc.tryCount;
+    TREE_CONTEXT_FINISH(&funtc);
+    return pn;
+}
+
+static JSParseNode *
+BindFunLocalVar(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                JSFunction *fun, JSAtom *atom, JSParseNode *init)
+{
+    BindData data;
+    JSParseNode *nameNode, *varPn;
+
+    data.pn = NULL;
+    data.ts = ts;
+    data.obj = fun->object;
+    data.op = JSOP_DEFVAR;
+    data.binder = BindVarOrConst;
+    data.u.var.fun = fun;
+    data.u.var.clasp = &js_FunctionClass;
+    data.u.var.getter = js_GetLocalVariable;
+    data.u.var.setter = js_SetLocalVariable;
+    data.u.var.attrs = JSPROP_PERMANENT;
+    if (!data.binder(cx, &data, atom, tc))
+        return NULL;
+    nameNode = NewParseNode(cx, ts, PN_NAME, tc);
+    varPn = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!nameNode || !varPn)
+        return NULL;
+    nameNode->pn_type = TOK_NAME;
+    nameNode->pn_op = init ? JSOP_SETNAME : JSOP_NAME;
+    nameNode->pn_atom = atom;
+    nameNode->pn_expr = init;
+    nameNode->pn_slot = -1;
+    nameNode->pn_attrs = JSPROP_PERMANENT;
+    varPn->pn_type = TOK_VAR;
+    varPn->pn_op = JSOP_DEFVAR;
+    varPn->pn_extra |= PNX_POPVAR;
+    PN_INIT_LIST_1(varPn, nameNode);
+    return varPn;
+}
+
+static JSParseNode *
+MakePrivNewCall(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                const char *ctorName)
+{
+    JSAtom *atom = js_Atomize(cx, ctorName, strlen(ctorName), 0);
+    JSParseNode *fnN, *newN;
+
+    if (!atom)
+        return NULL;
+    fnN = ClassNameNode(cx, ts, tc, atom, JSOP_NAME);
+    newN = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!fnN || !newN)
+        return NULL;
+    newN->pn_type = TOK_NEW;
+    newN->pn_op = JSOP_NEW;
+    PN_INIT_LIST_1(newN, fnN);
+    return newN;
+}
+
+static JSParseNode *
+MakePrivHelpersInit(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
+{
+    static const char kPrivHelperSrc[] =
+        "return {"
+        "  g: function(m, o) {"
+        "    if (!m.has(o)) throw new TypeError('Cannot read private member');"
+        "    return m.get(o);"
+        "  },"
+        "  s: function(m, o, v) {"
+        "    if (!m.has(o)) throw new TypeError('Cannot write private member');"
+        "    m.set(o, v);"
+        "    return v;"
+        "  },"
+        "  b: function(b, o) {"
+        "    if (!b.has(o)) throw new TypeError('Cannot read private member');"
+        "    return o;"
+        "  },"
+        "  st: function(o, c) {"
+        "    if (o !== c) throw new TypeError('Cannot access private member');"
+        "    return o;"
+        "  },"
+        "  i: function(m, o) {"
+        "    if ((typeof o !== 'object' || o === null) && typeof o !== 'function')"
+        "      throw new TypeError('Invalid in operand');"
+        "    return m.has(o);"
+        "  },"
+        "  is: function(o, c) {"
+        "    if ((typeof o !== 'object' || o === null) && typeof o !== 'function')"
+        "      throw new TypeError('Invalid in operand');"
+        "    return o === c;"
+        "  },"
+        "  err: function() {"
+        "    throw new TypeError('Invalid private member access');"
+        "  }"
+        "};";
+    JSFunction *hFun;
+    JSAtom *hAtom;
+    JSObject *varobj;
+    JSParseNode *fnNode, *callN;
+
+    varobj = cx->fp ? cx->fp->varobj : NULL;
+    hFun = JS_CompileFunction(cx, varobj, NULL, 0, NULL,
+                              kPrivHelperSrc, strlen(kPrivHelperSrc),
+                              "privhelper", 1);
+    if (!hFun)
+        return NULL;
+    hAtom = js_AtomizeObject(cx, JS_GetFunctionObject(hFun), 0);
+    fnNode = NewParseNode(cx, ts, PN_NULLARY, tc);
+    callN = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!hAtom || !fnNode || !callN)
+        return NULL;
+    fnNode->pn_type = TOK_OBJECT;
+    fnNode->pn_op = JSOP_OBJECT;
+    fnNode->pn_atom = hAtom;
+    callN->pn_type = TOK_LP;
+    callN->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(callN, fnNode);
+    return callN;
+}
+
+static JSParseNode *
+ParseClassImpl(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+               JSBool exprContext, JSAtom *nameAtom, JSParseNode *superExpr,
+               ClassPrivateScope *privScope)
+{
+    JSAtom *staticAtom, *ctorAtom, *superAtom, *prototypeAtom;
+    JSAtom *protoAtom, *callAtom, *applyAtom, *argumentsAtom;
     JSAtom *getAtom, *setAtom, *defGetterAtom, *defSetterAtom, *asyncAtom;
-    JSParseNode *superExpr, *members, *block, *ctorFn, *ctorImplFn, *pn, *k;
+    JSAtom *privCtorAtom;
+    JSParseNode *members, *block, *ctorFn, *ctorImplFn;
     JSParseNode *instFields, *staticFields;
     JSTokenType tt;
     JSBool isStatic, isCtor, ctorArrowUsed;
     PRInt32 accKind;
     jsint ctorThisSlot, ctorSupSlot;
-    static jsint classCounter = 0;
 
-    extendsAtom = js_Atomize(cx, "extends", 7, 0);
     staticAtom = js_Atomize(cx, "static", 6, 0);
     ctorAtom = js_Atomize(cx, "constructor", 11, 0);
+    privCtorAtom = js_Atomize(cx, "#constructor", 12, 0);
     superAtom = js_Atomize(cx, "super", 5, 0);
     prototypeAtom = js_Atomize(cx, "prototype", 9, 0);
     protoAtom = cx->runtime->atomState.protoAtom;
@@ -1358,45 +2226,14 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     defGetterAtom = js_Atomize(cx, "__defineGetter__", 16, 0);
     defSetterAtom = js_Atomize(cx, "__defineSetter__", 16, 0);
     asyncAtom = js_Atomize(cx, "async", 5, 0);
-    if (!extendsAtom || !staticAtom || !ctorAtom || !superAtom ||
+    if (!staticAtom || !ctorAtom || !privCtorAtom || !superAtom ||
         !prototypeAtom || !callAtom || !applyAtom || !argumentsAtom ||
         !getAtom || !setAtom || !defGetterAtom || !defSetterAtom ||
         !asyncAtom)
         return NULL;
 
-    /* Optional class name; anonymous classes only in expression context. */
-    tt = js_GetToken(cx, ts);
-    if (tt == TOK_NAME && CURRENT_TOKEN(ts).t_atom != extendsAtom) {
-        nameAtom = CURRENT_TOKEN(ts).t_atom;
-    } else {
-        char nbuf[40];
-        js_UngetToken(ts);
-        if (!exprContext) {
-            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
-                                        JSMSG_MISSING_FORMAL, "class");
-            return NULL;
-        }
-        JS_snprintf(nbuf, sizeof nbuf, "$class%d", (int)++classCounter);
-        nameAtom = js_Atomize(cx, nbuf, strlen(nbuf), 0);
-        if (!nameAtom)
-            return NULL;
-    }
-
-    /* Optional extends clause. */
-    superExpr = NULL;
     ctorThisSlot = -1;
     ctorSupSlot = -1;
-    if (js_PeekToken(cx, ts) == TOK_NAME) {
-        js_GetToken(cx, ts);
-        if (CURRENT_TOKEN(ts).t_atom == extendsAtom) {
-            superExpr = AssignExpr(cx, ts, tc);
-            if (!superExpr)
-                return NULL;
-        } else {
-            js_UngetToken(ts);
-        }
-    }
-
     MUST_MATCH_TOKEN(TOK_LC, JSMSG_CURLY_BEFORE_BODY);
 
     members = NewParseNode(cx, ts, PN_LIST, tc);
@@ -1414,12 +2251,13 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         JSAtom *methodAtom;
         JSParseNode *methodFn, *innerBody, *nameNode, *base, *lhs, *assign, *semi;
         JSParseNode *nameExpr;
-        JSBool isGenerator, isAsync;
+        JSBool isGenerator, isAsync, isPrivate;
 
         nameExpr = NULL;
         innerBody = NULL;
         isGenerator = JS_FALSE;
         isAsync = JS_FALSE;
+        isPrivate = JS_FALSE;
         tt = js_GetToken(cx, ts);
         if (tt == TOK_RC)
             break;
@@ -1433,6 +2271,29 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             tt = js_GetToken(cx, ts);
             if (tt == TOK_ERROR)
                 return NULL;
+            /* ES2022 static initialization block: static { ... } */
+            if (tt == TOK_LC) {
+                JSParseNode *sfn, *sbNode;
+
+                sfn = ParseStaticBlockFn(cx, ts, tc);
+                if (!sfn)
+                    return NULL;
+                sbNode = NewParseNode(cx, ts, PN_UNARY, tc);
+                if (!sbNode)
+                    return NULL;
+                sbNode->pn_type = TOK_LC;
+                sbNode->pn_op = JSOP_CALL;
+                sbNode->pn_kid = sfn;
+                if (!staticFields) {
+                    staticFields = NewParseNode(cx, ts, PN_LIST, tc);
+                    if (!staticFields)
+                        return NULL;
+                    staticFields->pn_type = TOK_LC;
+                    PN_INIT_LIST(staticFields);
+                }
+                PN_APPEND(staticFields, sbNode);
+                continue;
+            }
         }
         /* Class async method: async m() {}, static async m() {},
            async [k]() {}, while keeping async() {} / async = 1 as plain
@@ -1443,7 +2304,8 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             ts->flags |= TSF_KEYWORD_IS_NAME;
             ptt = js_PeekToken(cx, ts);
             ts->flags &= ~TSF_KEYWORD_IS_NAME;
-            if (ptt == TOK_NAME || ptt == TOK_STRING || ptt == TOK_LB
+            if (ptt == TOK_NAME || ptt == TOK_STRING || ptt == TOK_LB ||
+                ptt == TOK_PRIVATE_NAME
 #if JS_HAS_GENERATORS
                 || ptt == TOK_STAR
 #endif
@@ -1474,6 +2336,14 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 return NULL;
             MUST_MATCH_TOKEN(TOK_RB, JSMSG_BRACKET_IN_INDEX);
             methodAtom = NULL;
+        } else if (tt == TOK_PRIVATE_NAME) {
+            isPrivate = JS_TRUE;
+            methodAtom = CURRENT_TOKEN(ts).t_atom;
+            if (methodAtom == privCtorAtom) {
+                js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                            JSMSG_BAD_PROP_ID);
+                return NULL;
+            }
         } else {
             if (tt != TOK_NAME && tt != TOK_STRING) {
                 js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
@@ -1483,7 +2353,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             methodAtom = CURRENT_TOKEN(ts).t_atom;
         }
         accKind = 0;
-        if (!isGenerator && !isAsync && tt == TOK_NAME &&
+        if (!isGenerator && !isAsync && !isPrivate && tt == TOK_NAME &&
             (methodAtom == getAtom || methodAtom == setAtom) &&
             js_PeekToken(cx, ts) != TOK_LP) {
             JSTokenType ptt;
@@ -1505,12 +2375,22 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 ts->flags |= TSF_KEYWORD_IS_NAME;
                 tt = js_GetToken(cx, ts);
                 ts->flags &= ~TSF_KEYWORD_IS_NAME;
-                if (tt != TOK_NAME && tt != TOK_STRING) {
+                if (tt == TOK_PRIVATE_NAME) {
+                    isPrivate = JS_TRUE;
+                    methodAtom = CURRENT_TOKEN(ts).t_atom;
+                    if (methodAtom == privCtorAtom) {
+                        js_ReportCompileErrorNumber(cx, ts,
+                                                    JSREPORT_TS | JSREPORT_ERROR,
+                                                    JSMSG_BAD_PROP_ID);
+                        return NULL;
+                    }
+                } else if (tt != TOK_NAME && tt != TOK_STRING) {
                     js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
                                                 JSMSG_BAD_PROP_ID);
                     return NULL;
+                } else {
+                    methodAtom = CURRENT_TOKEN(ts).t_atom;
                 }
-                methodAtom = CURRENT_TOKEN(ts).t_atom;
             }
         }
         /*
@@ -1540,12 +2420,23 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             field = NewParseNode(cx, ts, PN_BINARY, tc);
             if (!field)
                 return NULL;
-            field->pn_type = TOK_ASSIGN;
-            /* JSOP_SETELEM marks a computed key ([expr] = v); JSOP_NOP
-               marks a plain name key. */
-            field->pn_op = nameExpr ? JSOP_SETELEM : JSOP_NOP;
-            field->pn_left = nameExpr ? nameExpr
-                          : ClassNameNode(cx, ts, tc, methodAtom, JSOP_NAME);
+            if (isPrivate) {
+                PrivMember *pm = PrivRegisterMember(cx, ts, privScope,
+                                                    methodAtom, isStatic,
+                                                    PRIV_FIELD, 0, NULL);
+                if (!pm)
+                    return NULL;
+                field->pn_type = TOK_PRIVATE_NAME;
+                field->pn_op = JSOP_NOP;
+                field->pn_left = ClassNameNode(cx, ts, tc, pm->varAtom, JSOP_NAME);
+            } else {
+                field->pn_type = TOK_ASSIGN;
+                /* JSOP_SETELEM marks a computed key ([expr] = v); JSOP_NOP
+                   marks a plain name key. */
+                field->pn_op = nameExpr ? JSOP_SETELEM : JSOP_NOP;
+                field->pn_left = nameExpr ? nameExpr
+                              : ClassNameNode(cx, ts, tc, methodAtom, JSOP_NAME);
+            }
             if (!field->pn_left)
                 return NULL;
             field->pn_right = init;
@@ -1608,6 +2499,13 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             ctorFn = methodFn;
             continue;
         }
+        if (isPrivate) {
+            if (!PrivRegisterMember(cx, ts, privScope, methodAtom, isStatic,
+                                    accKind ? PRIV_ACCESSOR : PRIV_METHOD,
+                                    accKind, methodFn))
+                return NULL;
+            continue;
+        }
         nameNode = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
         if (!nameNode)
             return NULL;
@@ -1662,6 +2560,48 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             semi->pn_kid = assign;
         }
         PN_APPEND(members, semi);
+    }
+
+    /* Resolve private member references: anything not declared in this class
+       must be declared in an enclosing class or it is a SyntaxError. */
+    {
+        PrivRef *pr;
+        for (pr = privScope->refs; pr; pr = pr->next) {
+            if (!PrivFindMember(privScope, pr->privAtom)) {
+                ClassPrivateScope *anc = privScope->parent;
+                JSBool found = JS_FALSE;
+                while (anc) {
+                    if (PrivFindMember(anc, pr->privAtom)) {
+                        if (!PrivAddRef(cx, anc, pr->privAtom))
+                            return NULL;
+                        found = JS_TRUE;
+                        break;
+                    }
+                    anc = anc->parent;
+                }
+                if (!found) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_SYNTAX_ERROR);
+                    return NULL;
+                }
+            }
+        }
+    }
+
+    if (privScope->members) {
+        PrivMember *pm;
+
+        if (!RewritePrivateTree(cx, ts, tc, privScope, &ctorFn) ||
+            !RewritePrivateTree(cx, ts, tc, privScope, &members) ||
+            !RewritePrivateTree(cx, ts, tc, privScope, &instFields) ||
+            !RewritePrivateTree(cx, ts, tc, privScope, &staticFields))
+            return NULL;
+        for (pm = privScope->members; pm; pm = pm->next) {
+            if (!RewritePrivateTree(cx, ts, tc, privScope, &pm->fnNode) ||
+                !RewritePrivateTree(cx, ts, tc, privScope, &pm->setFnNode))
+                return NULL;
+        }
     }
 
     block = NewParseNode(cx, ts, PN_LIST, tc);
@@ -1724,7 +2664,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
      * the (desugared) super(...) call statement; otherwise they are
      * prepended to the constructor body.
      */
-    if (instFields && instFields->pn_head) {
+    if ((instFields && instFields->pn_head) || privScope->needsBrand) {
         JSParseNode *body, *bodyList, *f, *semis, *semi, *pos, *stmt, *last;
         uint32 nSemis;
 
@@ -1735,10 +2675,59 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         PN_INIT_LIST(semis);
         nSemis = 0;
         last = NULL;
-        for (f = instFields->pn_head; f; f = f->pn_next) {
-            semi = ClassInstanceFieldSemi(cx, ts, tc, f);
-            if (!semi)
+        if (privScope->needsBrand) {
+            JSAtom *addAtom = js_Atomize(cx, "add", 3, 0);
+            JSParseNode *brN, *dot, *callN, *thisN;
+            if (!addAtom)
                 return NULL;
+            brN = ClassNameNode(cx, ts, tc, privScope->brandAtom, JSOP_NAME);
+            thisN = ClassThisNode(cx, ts, tc);
+            if (!brN || !thisN)
+                return NULL;
+            dot = ClassDotNode(cx, ts, tc, brN, addAtom);
+            callN = NewParseNode(cx, ts, PN_LIST, tc);
+            semi = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!dot || !callN || !semi)
+                return NULL;
+            callN->pn_type = TOK_LP;
+            callN->pn_op = JSOP_CALL;
+            PN_INIT_LIST_1(callN, dot);
+            PN_APPEND(callN, thisN);
+            semi->pn_type = TOK_SEMI;
+            semi->pn_kid = callN;
+            PN_APPEND(semis, semi);
+            last = semi;
+            nSemis++;
+        }
+        f = instFields ? instFields->pn_head : NULL;
+        for (; f; f = f->pn_next) {
+            if (f->pn_type == TOK_PRIVATE_NAME) {
+                JSAtom *setAtom = js_Atomize(cx, "set", 3, 0);
+                JSParseNode *mapN, *dot, *thisN, *rhs, *callN;
+                if (!setAtom)
+                    return NULL;
+                mapN = ClassNameNode(cx, ts, tc, f->pn_left->pn_atom, JSOP_NAME);
+                thisN = ClassThisNode(cx, ts, tc);
+                if (!mapN || !thisN)
+                    return NULL;
+                dot = ClassDotNode(cx, ts, tc, mapN, setAtom);
+                rhs = f->pn_right ? f->pn_right : ClassVoid0Node(cx, ts, tc);
+                callN = NewParseNode(cx, ts, PN_LIST, tc);
+                semi = NewParseNode(cx, ts, PN_UNARY, tc);
+                if (!dot || !rhs || !callN || !semi)
+                    return NULL;
+                callN->pn_type = TOK_LP;
+                callN->pn_op = JSOP_CALL;
+                PN_INIT_LIST_1(callN, dot);
+                PN_APPEND(callN, thisN);
+                PN_APPEND(callN, rhs);
+                semi->pn_type = TOK_SEMI;
+                semi->pn_kid = callN;
+            } else {
+                semi = ClassInstanceFieldSemi(cx, ts, tc, f);
+                if (!semi)
+                    return NULL;
+            }
             PN_APPEND(semis, semi);
             last = semi;
             nSemis++;
@@ -2036,6 +3025,39 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         JSParseNode *f, *nameNode, *lhs, *rhs, *assign, *semi;
 
         for (f = staticFields->pn_head; f; f = f->pn_next) {
+            if (f->pn_type == TOK_LC) {
+                /* static { ... } block: (function() { ... }).call(Name); */
+                JSParseNode *dot, *callN;
+                dot = ClassDotNode(cx, ts, tc, f->pn_kid, callAtom);
+                nameNode = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
+                callN = NewParseNode(cx, ts, PN_LIST, tc);
+                semi = NewParseNode(cx, ts, PN_UNARY, tc);
+                if (!dot || !nameNode || !callN || !semi)
+                    return NULL;
+                callN->pn_type = TOK_LP;
+                callN->pn_op = JSOP_CALL;
+                PN_INIT_LIST_1(callN, dot);
+                PN_APPEND(callN, nameNode);
+                semi->pn_type = TOK_SEMI;
+                semi->pn_kid = callN;
+                PN_APPEND(block, semi);
+                continue;
+            }
+            if (f->pn_type == TOK_PRIVATE_NAME) {
+                lhs = ClassNameNode(cx, ts, tc, f->pn_left->pn_atom,
+                                    JSOP_SETNAME);
+                rhs = f->pn_right ? f->pn_right : ClassVoid0Node(cx, ts, tc);
+                if (!lhs || !rhs)
+                    return NULL;
+                assign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, rhs, tc);
+                semi = NewParseNode(cx, ts, PN_UNARY, tc);
+                if (!assign || !semi)
+                    return NULL;
+                semi->pn_type = TOK_SEMI;
+                semi->pn_kid = assign;
+                PN_APPEND(block, semi);
+                continue;
+            }
             nameNode = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
             if (!nameNode)
                 return NULL;
@@ -2066,10 +3088,11 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         }
     }
 
-    if (!exprContext)
+    if (!exprContext && !privScope->members)
         return block;
 
-    /* Class expression: (function(){ <block>; return Name; })() */
+    /* Class expression (or class with private members):
+       (function(){ <privVars>; <block>; return Name; })() */
     {
         JSFunction *fun2;
         JSParseNode *anon, *bodyList, *ret, *nameNode, *iife;
@@ -2079,6 +3102,8 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         if (!fun2)
             return NULL;
         fun2->flags |= JSFUN_INTERPRETED;
+        if (privScope->members)
+            fun2->flags |= JSFUN_HEAVYWEIGHT;
         anon = NewParseNode(cx, ts, PN_FUNC, tc);
         if (!anon)
             return NULL;
@@ -2095,22 +3120,173 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             return NULL;
         bodyList->pn_type = TOK_LC;
         PN_INIT_LIST(bodyList);
+
+        if (privScope->members) {
+            JSParseNode *hInit, *hVar;
+            PrivMember *pm;
+
+            hInit = MakePrivHelpersInit(cx, ts, tc);
+            if (!hInit)
+                return NULL;
+            hVar = BindFunLocalVar(cx, ts, tc, fun2, privScope->helpersAtom,
+                                   hInit);
+            if (!hVar)
+                return NULL;
+            PN_APPEND(bodyList, hVar);
+
+            if (privScope->needsBrand) {
+                JSParseNode *bInit = MakePrivNewCall(cx, ts, tc, "WeakSet");
+                JSParseNode *bVar = bInit ? BindFunLocalVar(cx, ts, tc, fun2,
+                                                            privScope->brandAtom,
+                                                            bInit) : NULL;
+                if (!bVar)
+                    return NULL;
+                PN_APPEND(bodyList, bVar);
+            }
+            if (privScope->needsTmps) {
+                JSParseNode *tVar = BindFunLocalVar(cx, ts, tc, fun2,
+                                                    privScope->tmpAtom, NULL);
+                JSParseNode *oVar = BindFunLocalVar(cx, ts, tc, fun2,
+                                                    privScope->oldAtom, NULL);
+                if (!tVar || !oVar)
+                    return NULL;
+                PN_APPEND(bodyList, tVar);
+                PN_APPEND(bodyList, oVar);
+            }
+            for (pm = privScope->members; pm; pm = pm->next) {
+                if (pm->kind == PRIV_FIELD && !pm->isStatic) {
+                    JSParseNode *wInit = MakePrivNewCall(cx, ts, tc, "WeakMap");
+                    JSParseNode *wVar = wInit ? BindFunLocalVar(cx, ts, tc, fun2,
+                                                                pm->varAtom,
+                                                                wInit) : NULL;
+                    if (!wVar)
+                        return NULL;
+                    PN_APPEND(bodyList, wVar);
+                } else if (pm->kind == PRIV_FIELD && pm->isStatic) {
+                    JSParseNode *sVar = BindFunLocalVar(cx, ts, tc, fun2,
+                                                        pm->varAtom, NULL);
+                    if (!sVar)
+                        return NULL;
+                    PN_APPEND(bodyList, sVar);
+                } else {
+                    if (pm->varAtom) {
+                        JSParseNode *mVar = BindFunLocalVar(cx, ts, tc, fun2,
+                                                            pm->varAtom,
+                                                            pm->fnNode);
+                        if (!mVar)
+                            return NULL;
+                        PN_APPEND(bodyList, mVar);
+                    }
+                    if (pm->setAtom) {
+                        JSParseNode *sVar = BindFunLocalVar(cx, ts, tc, fun2,
+                                                            pm->setAtom,
+                                                            pm->setFnNode);
+                        if (!sVar)
+                            return NULL;
+                        PN_APPEND(bodyList, sVar);
+                    }
+                }
+            }
+        }
+
         if (block->pn_head) {
             *bodyList->pn_tail = block->pn_head;
             bodyList->pn_tail = block->pn_tail;
-            bodyList->pn_count = block->pn_count;
+            bodyList->pn_count += block->pn_count;
         }
         ret->pn_type = TOK_RETURN;
         ret->pn_kid = nameNode;
         PN_APPEND(bodyList, ret);
         anon->pn_body = bodyList;
-        anon->pn_flags = 0;
+        anon->pn_flags = privScope->members ? TCF_FUN_HEAVYWEIGHT : 0;
         anon->pn_tryCount = 0;
         iife->pn_type = TOK_LP;
         iife->pn_op = JSOP_CALL;
         PN_INIT_LIST_1(iife, anon);
-        return iife;
+        if (exprContext)
+            return iife;
+
+        /* Class declaration with private members: var Name = <iife>; */
+        {
+            JSParseNode *declBlk, *declName, *declVar;
+            declBlk = NewParseNode(cx, ts, PN_LIST, tc);
+            declName = NewParseNode(cx, ts, PN_NAME, tc);
+            declVar = NewParseNode(cx, ts, PN_LIST, tc);
+            if (!declBlk || !declName || !declVar)
+                return NULL;
+            declName->pn_type = TOK_NAME;
+            declName->pn_op = JSOP_SETNAME;
+            declName->pn_atom = nameAtom;
+            declName->pn_expr = iife;
+            declName->pn_slot = -1;
+            declName->pn_attrs = JSPROP_PERMANENT;
+            declVar->pn_type = TOK_VAR;
+            declVar->pn_op = JSOP_DEFVAR;
+            declVar->pn_extra |= PNX_POPVAR;
+            PN_INIT_LIST_1(declVar, declName);
+            declBlk->pn_type = TOK_LC;
+            PN_INIT_LIST_1(declBlk, declVar);
+            return declBlk;
+        }
     }
+}
+
+JSParseNode *
+ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+           JSBool exprContext)
+{
+    JSAtom *extendsAtom, *nameAtom;
+    JSParseNode *superExpr, *res;
+    JSTokenType tt;
+    ClassPrivateScope privScope;
+    static jsint classCounter = 0;
+
+    extendsAtom = js_Atomize(cx, "extends", 7, 0);
+    if (!extendsAtom)
+        return NULL;
+
+    /* Optional class name; anonymous classes only in expression context. */
+    tt = js_GetToken(cx, ts);
+    if (tt == TOK_NAME && CURRENT_TOKEN(ts).t_atom != extendsAtom) {
+        nameAtom = CURRENT_TOKEN(ts).t_atom;
+    } else {
+        char nbuf[40];
+        js_UngetToken(ts);
+        if (!exprContext) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_MISSING_FORMAL, "class");
+            return NULL;
+        }
+        JS_snprintf(nbuf, sizeof nbuf, "$class%d", (int)++classCounter);
+        nameAtom = js_Atomize(cx, nbuf, strlen(nbuf), 0);
+        if (!nameAtom)
+            return NULL;
+    }
+
+    /* Optional extends clause. */
+    superExpr = NULL;
+    if (js_PeekToken(cx, ts) == TOK_NAME) {
+        js_GetToken(cx, ts);
+        if (CURRENT_TOKEN(ts).t_atom == extendsAtom) {
+            superExpr = AssignExpr(cx, ts, tc);
+            if (!superExpr)
+                return NULL;
+        } else {
+            js_UngetToken(ts);
+        }
+    }
+
+    memset(&privScope, 0, sizeof(ClassPrivateScope));
+    privScope.classAtom = nameAtom;
+    privScope.parent = gPrivateScopeTop;
+    gPrivateScopeTop = &privScope;
+
+    res = ParseClassImpl(cx, ts, tc, exprContext, nameAtom, superExpr,
+                         &privScope);
+
+    gPrivateScopeTop = privScope.parent;
+    PrivFreeScope(cx, &privScope);
+    return res;
 }
 
 /* Return JS_TRUE if pn contains a TOK_NAME node with the given atom

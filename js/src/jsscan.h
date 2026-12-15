@@ -151,6 +151,7 @@ typedef enum JSTokenType {
     TOK_TEMPLATE_HEAD,                  /* `text${ */
     TOK_TEMPLATE_MIDDLE,                /* }text${ */
     TOK_TEMPLATE_TAIL,                  /* }text` */
+    TOK_PRIVATE_NAME,                   /* #identifier */
     TOK_LIMIT                           /* domain size */
 } JSTokenType;
 

@@ -2198,56 +2198,87 @@ skipline:
         }
         break;
 
-#if JS_HAS_SHARP_VARS
       case '#':
       {
-        uint32 n;
+        JSAtom *atom;
 
         c = GetChar(ts);
-        if (!JS7_ISDEC(c)) {
+        if (JS_ISIDSTART(c) ||
+            (c == '\\' &&
+             (c = GetUnicodeEscape(ts), JS_ISIDSTART(c)))) {
+            INIT_TOKENBUF();
+            ADD_TO_TOKENBUF('#');
+            for (;;) {
+                ADD_TO_TOKENBUF(c);
+                c = GetChar(ts);
+                if (c == '\\') {
+                    c = GetUnicodeEscape(ts);
+                    if (!JS_ISIDENT(c))
+                        break;
+                } else {
+                    if (!JS_ISIDENT(c))
+                        break;
+                }
+            }
             UngetChar(ts, c);
-            goto badchar;
-        }
-        n = (uint32)JS7_UNDEC(c);
-        for (;;) {
-            c = GetChar(ts);
-            if (!JS7_ISDEC(c))
-                break;
-            n = 10 * n + JS7_UNDEC(c);
-            if (n >= UINT16_LIMIT) {
-                js_ReportCompileErrorNumber(cx, ts,
-                                            JSREPORT_TS | JSREPORT_ERROR,
-                                            JSMSG_SHARPVAR_TOO_BIG);
+            atom = TOKENBUF_TO_ATOM();
+            if (!atom)
                 goto error;
-            }
+            tp->t_op = JSOP_NAME;
+            tp->t_atom = atom;
+            tt = TOK_PRIVATE_NAME;
+            goto out;
         }
-        tp->t_dval = (jsdouble) n;
-        if (JS_HAS_STRICT_OPTION(cx) &&
-            (c == '=' || c == '#')) {
-            char buf[20];
-            JS_snprintf(buf, sizeof buf, "#%u%c", n, c);
-            if (!js_ReportCompileErrorNumber(cx, ts,
-                                             JSREPORT_TS |
-                                             JSREPORT_WARNING |
-                                             JSREPORT_STRICT,
-                                             JSMSG_DEPRECATED_USAGE,
-                                             buf)) {
-                goto error;
-            }
-        }
-        if (c == '=')
-            tt = TOK_DEFSHARP;
-        else if (c == '#')
-            tt = TOK_USESHARP;
-        else
-            goto badchar;
-        break;
-      }
-#endif /* JS_HAS_SHARP_VARS */
+#if JS_HAS_SHARP_VARS
+        {
+            uint32 n;
 
-#if JS_HAS_SHARP_VARS || JS_HAS_XML_SUPPORT
-      badchar:
+            if (!JS7_ISDEC(c)) {
+                UngetChar(ts, c);
+                goto badchar;
+            }
+            n = (uint32)JS7_UNDEC(c);
+            for (;;) {
+                c = GetChar(ts);
+                if (!JS7_ISDEC(c))
+                    break;
+                n = 10 * n + JS7_UNDEC(c);
+                if (n >= UINT16_LIMIT) {
+                    js_ReportCompileErrorNumber(cx, ts,
+                                                JSREPORT_TS | JSREPORT_ERROR,
+                                                JSMSG_SHARPVAR_TOO_BIG);
+                    goto error;
+                }
+            }
+            tp->t_dval = (jsdouble) n;
+            if (JS_HAS_STRICT_OPTION(cx) &&
+                (c == '=' || c == '#')) {
+                char buf[20];
+                JS_snprintf(buf, sizeof buf, "#%u%c", n, c);
+                if (!js_ReportCompileErrorNumber(cx, ts,
+                                                 JSREPORT_TS |
+                                                 JSREPORT_WARNING |
+                                                 JSREPORT_STRICT,
+                                                 JSMSG_DEPRECATED_USAGE,
+                                                 buf)) {
+                    goto error;
+                }
+            }
+            if (c == '=')
+                tt = TOK_DEFSHARP;
+            else if (c == '#')
+                tt = TOK_USESHARP;
+            else
+                goto badchar;
+            break;
+        }
+#else
+        UngetChar(ts, c);
+        goto badchar;
 #endif
+      }
+
+      badchar:
 
       default:
         js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,

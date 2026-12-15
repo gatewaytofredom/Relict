@@ -162,6 +162,11 @@ extern JSParseNode *DestructuringExpr(JSContext *cx, BindData *data,
 extern JSParseNode *MakeStringNode(JSContext *cx, JSTokenStream *ts,
                                    JSTreeContext *tc, JSAtom *atom);
 
+/* JSTreeContext.flags bit for async generator functions (async function*). */
+#ifndef RZ_TCF_FUN_IS_ASYNC_GEN
+#define RZ_TCF_FUN_IS_ASYNC_GEN 0x4000
+#endif
+
 /* ES6 class seam (defined in jsparse_class.c). */
 extern JSParseNode *ParseClass(JSContext *cx, JSTokenStream *ts,
                                JSTreeContext *tc, JSBool isStatement);
@@ -174,10 +179,26 @@ extern JSParseNode *ClassThisNode(JSContext *cx, JSTokenStream *ts,
                                   JSTreeContext *tc);
 extern JSParseNode *CloneExprNode(JSContext *cx, JSTokenStream *ts,
                                   JSTreeContext *tc, JSParseNode *pn);
+extern JSBool ClassInPrivateScope(void);
+extern JSParseNode *ParsePrivateMemberAccess(JSContext *cx, JSTokenStream *ts,
+                                             JSTreeContext *tc,
+                                             JSParseNode *obj, JSAtom *atom);
+extern JSParseNode *ParsePrivateIn(JSContext *cx, JSTokenStream *ts,
+                                   JSTreeContext *tc, JSAtom *atom,
+                                   JSParseNode *rhs);
 
-/* ES6 for-of / destructuring seam (defined in jsparse_iter.c). */
+/* ES6 for-of / destructuring / async-generator seam (jsparse_iter.c). */
 extern JSParseNode *ParseForOf(JSContext *cx, JSTokenStream *ts,
                                JSTreeContext *tc, JSStmtInfo *stmtInfo,
                                JSParseNode *lhs, JSTokenType declTt);
+extern JSParseNode *ParseForOfEx(JSContext *cx, JSTokenStream *ts,
+                                 JSTreeContext *tc, JSStmtInfo *stmtInfo,
+                                 JSParseNode *lhs, JSTokenType declTt,
+                                 JSBool isForAwait);
+extern JSParseNode *MakeAsyncGenAwaitNode(JSContext *cx, JSTokenStream *ts,
+                                          JSTreeContext *tc, JSParseNode *expr);
+extern JSParseNode *MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts,
+                                     JSTreeContext *tc, JSFunction *outerFun,
+                                     JSParseNode *genFnNode);
 
 #endif /* rz_jsparse_internal_h___ */

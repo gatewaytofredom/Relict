@@ -1094,6 +1094,7 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSLazyScript *lazyScript = NULL;
 #if JS_HAS_GENERATORS
     JSBool isGenerator = JS_FALSE;
+    JSBool isAsyncGen = JS_FALSE;
 #endif
 #if JS_HAS_DESTRUCTURING
     JSParseNode *item, *list = NULL;
@@ -1263,6 +1264,9 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     /* RetroZilla (card 090): if isAsync, parse formals & body into genFun,
        then wrap into outerFun at the end. */
     if (isAsync) {
+#if JS_HAS_GENERATORS
+        isAsyncGen = isGenerator;
+#endif
         outerFun = fun;
         outerObjAtom = objAtom;
         fun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA, varobj, NULL);
@@ -1273,6 +1277,8 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             return NULL;
         isGenerator = JS_TRUE;
         funtc.flags |= TCF_FUN_IS_GENERATOR | TCF_FUN_IS_ASYNC;
+        if (isAsyncGen)
+            funtc.flags |= RZ_TCF_FUN_IS_ASYNC_GEN;
     }
 
     /* Now parse formal argument list and compute fun->nargs. */
@@ -1541,7 +1547,8 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
      * JSLazyScript instead of parsing it now.  On success jslazy_SkipFunctionBody
      * repositions ts so the next scanned token is the closing '}'.
      */
-    if (jslazy_CanSkip(cx, ts, (tc->flags & TCF_IN_FUNCTION) != 0,
+    if (!ClassInPrivateScope() &&
+        jslazy_CanSkip(cx, ts, (tc->flags & TCF_IN_FUNCTION) != 0,
                        (tc->flags & RZ_TCF_IN_FOR_LET) != 0,
                        (uint16) (funtc.flags &
                                  (TCF_FUN_IS_GENERATOR | TCF_FUN_IS_ASYNC)))) {
@@ -1663,7 +1670,9 @@ FunctionDefEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         objAtom = outerObjAtom;
         TREE_CONTEXT_INIT(&outertc);
         outertc.flags |= TCF_IN_FUNCTION | TCF_FUN_HEAVYWEIGHT;
-        body = MakeAsyncBody(cx, ts, &outertc, genFnNode);
+        body = isAsyncGen
+               ? MakeAsyncGenBody(cx, ts, &outertc, outerFun, genFnNode)
+               : MakeAsyncBody(cx, ts, &outertc, genFnNode);
         if (!body)
             return NULL;
         funtc = outertc;
@@ -2253,6 +2262,7 @@ BindDestructuringLHS(JSContext *cx, JSParseNode *pn, JSTreeContext *tc)
             tc->flags |= TCF_FUN_HEAVYWEIGHT;
         /* FALL THROUGH */
       case TOK_DOT:
+      case TOK_PRIVATE_NAME:
       case TOK_LB:
         pn->pn_op = JSOP_SETNAME;
         break;
@@ -3722,12 +3732,14 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
 
       case TOK_FOR:
       {
+        JSBool isForAwait;
 #if JS_HAS_BLOCK_SCOPE
         JSParseNode *pnlet;
         JSStmtInfo blockInfo;
 
         pnlet = NULL;
 #endif
+        isForAwait = JS_FALSE;
 
         /* A FOR node is binary, left is loop control and right is the body. */
         pn = NewParseNode(cx, ts, PN_BINARY, tc);
@@ -3739,6 +3751,9 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         if (js_MatchToken(cx, ts, TOK_NAME)) {
             if (CURRENT_TOKEN(ts).t_atom == cx->runtime->atomState.eachAtom)
                 pn->pn_op = JSOP_FOREACH;
+            else if ((tc->flags & TCF_FUN_IS_ASYNC) &&
+                     CURRENT_TOKEN(ts).t_atom == js_Atomize(cx, "await", 5, 0))
+                isForAwait = JS_TRUE;
             else
                 js_UngetToken(ts);
         }
@@ -3821,7 +3836,7 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         if (pn1 && js_PeekToken(cx, ts) == TOK_NAME) {
             js_GetToken(cx, ts);
             if (CURRENT_TOKEN(ts).t_atom == js_Atomize(cx, "of", 2, 0)) {
-                pn2 = ParseForOf(cx, ts, tc, &stmtInfo, pn1, tt);
+                pn2 = ParseForOfEx(cx, ts, tc, &stmtInfo, pn1, tt, isForAwait);
                 if (!pn2)
                     return NULL;
 #if JS_HAS_BLOCK_SCOPE
@@ -3859,6 +3874,11 @@ Statement(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
                 return pn2;
             }
             js_UngetToken(ts);
+        }
+        if (isForAwait) {
+            js_ReportCompileErrorNumber(cx, ts, JSREPORT_TS | JSREPORT_ERROR,
+                                        JSMSG_SYNTAX_ERROR);
+            return NULL;
         }
 
         /*
@@ -5449,6 +5469,7 @@ AssignExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
             tc->flags |= TCF_FUN_HEAVYWEIGHT;
         break;
       case TOK_DOT:
+      case TOK_PRIVATE_NAME:
         pn2->pn_op = (pn2->pn_op == JSOP_GETMETHOD)
                      ? JSOP_SETMETHOD
                      : JSOP_SETPROP;
@@ -5645,6 +5666,21 @@ RelExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
      */
     tc->flags &= ~TCF_IN_FOR_INIT;
 
+    if (inForInitFlag == 0 && js_PeekToken(cx, ts) == TOK_PRIVATE_NAME) {
+        JSAtom *privAtom;
+        JSParseNode *rhs;
+
+        js_GetToken(cx, ts);
+        privAtom = CURRENT_TOKEN(ts).t_atom;
+        MUST_MATCH_TOKEN(TOK_IN, JSMSG_SYNTAX_ERROR);
+        rhs = ShiftExpr(cx, ts, tc);
+        if (!rhs)
+            return NULL;
+        pn = ParsePrivateIn(cx, ts, tc, privAtom, rhs);
+        tc->flags |= inForInitFlag;
+        return pn;
+    }
+
     pn = ShiftExpr(cx, ts, tc);
     while (pn &&
            (js_MatchToken(cx, ts, TOK_RELOP) ||
@@ -5759,6 +5795,7 @@ SetIncOpKid(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         break;
 
       case TOK_DOT:
+      case TOK_PRIVATE_NAME:
         op = (tt == TOK_INC)
              ? (preorder ? JSOP_INCPROP : JSOP_PROPINC)
              : (preorder ? JSOP_DECPROP : JSOP_PROPDEC);
@@ -5805,6 +5842,11 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     /* RetroZilla (card 090): await expr inside async function */
     if (tt == TOK_NAME && (tc->flags & TCF_FUN_IS_ASYNC) &&
         CURRENT_TOKEN(ts).t_atom == js_Atomize(cx, "await", 5, 0)) {
+        pn2 = UnaryExpr(cx, ts, tc);
+        if (!pn2)
+            return NULL;
+        if (tc->flags & RZ_TCF_FUN_IS_ASYNC_GEN)
+            return MakeAsyncGenAwaitNode(cx, ts, tc, pn2);
         pn = NewParseNode(cx, ts, PN_UNARY, tc);
         if (!pn)
             return NULL;
@@ -5812,9 +5854,6 @@ UnaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
         pn->pn_op = JSOP_YIELD;
         /* Mark await nodes with pn_num = 1 so yield-only paren checks skip them. */
         pn->pn_num = 1;
-        pn2 = UnaryExpr(cx, ts, tc);
-        if (!pn2)
-            return NULL;
         pn->pn_kid = pn2;
         pn->pn_pos.end = pn2->pn_pos.end;
         return pn;
@@ -5975,6 +6014,7 @@ LvalToGetExpr(JSContext *cx, JSTokenStream *ts, JSParseNode *lval,
         get->pn_expr = NULL;
         return get;
       case TOK_DOT:
+      case TOK_PRIVATE_NAME:
         get = CloneExprNode(cx, ts, tc, lval);
         if (get)
             get->pn_op = JSOP_GETPROP;
@@ -6155,6 +6195,14 @@ member_suffix:
             ts->flags |= TSF_OPERAND | TSF_KEYWORD_IS_NAME;
             tt = js_GetToken(cx, ts);
             ts->flags &= ~(TSF_OPERAND | TSF_KEYWORD_IS_NAME);
+            if (tt == TOK_PRIVATE_NAME) {
+                RecycleTree(pn2, tc);
+                pn = ParsePrivateMemberAccess(cx, ts, tc, pn,
+                                              CURRENT_TOKEN(ts).t_atom);
+                if (!pn)
+                    return NULL;
+                continue;
+            }
             pn3 = PrimaryExpr(cx, ts, tc, tt, JS_TRUE);
             if (!pn3)
                 return NULL;

@@ -185,16 +185,238 @@ ForOfVarDecl(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     return ForOfVarDecl2(cx, ts, tc, atom, init, NULL);
 }
 
+static JSParseNode *
+MakeAwaitNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+              JSParseNode *expr)
+{
+    JSParseNode *pn;
+
+    if (tc->flags & RZ_TCF_FUN_IS_ASYNC_GEN)
+        return MakeAsyncGenAwaitNode(cx, ts, tc, expr);
+    pn = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!pn)
+        return NULL;
+    pn->pn_type = TOK_YIELD;
+    pn->pn_op = JSOP_YIELD;
+    pn->pn_num = 1;
+    pn->pn_kid = expr;
+    pn->pn_pos = expr->pn_pos;
+    return pn;
+}
+
+JSParseNode *
+MakeAsyncGenAwaitNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                      JSParseNode *expr)
+{
+    JSAtom *awAtom, *tAtom, *vAtom;
+    JSParseNode *objLit, *p1, *p2, *k1, *k2, *awName, *yn;
+
+    awAtom = js_Atomize(cx, "$aw", 3, 0);
+    tAtom = js_Atomize(cx, "$t", 2, 0);
+    vAtom = js_Atomize(cx, "$v", 2, 0);
+    if (!awAtom || !tAtom || !vAtom)
+        return NULL;
+
+    k1 = ForOfNameNode(cx, ts, tc, tAtom, JSOP_NAME);
+    k2 = ForOfNameNode(cx, ts, tc, vAtom, JSOP_NAME);
+    awName = ForOfNameNode(cx, ts, tc, awAtom, JSOP_NAME);
+    objLit = NewParseNode(cx, ts, PN_LIST, tc);
+    yn = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!k1 || !k2 || !awName || !objLit || !yn)
+        return NULL;
+
+    p1 = NewBinary(cx, TOK_COLON, JSOP_NOP, k1, awName, tc);
+    p2 = NewBinary(cx, TOK_COLON, JSOP_NOP, k2, expr, tc);
+    if (!p1 || !p2)
+        return NULL;
+
+    objLit->pn_type = TOK_RC;
+    PN_INIT_LIST_1(objLit, p1);
+    PN_APPEND(objLit, p2);
+
+    yn->pn_type = TOK_YIELD;
+    yn->pn_op = JSOP_YIELD;
+    yn->pn_num = 1;
+    yn->pn_kid = objLit;
+    yn->pn_pos = expr->pn_pos;
+    return yn;
+}
+
+JSParseNode *
+MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                 JSFunction *outerFun, JSParseNode *genFnNode)
+{
+    static const char kAsyncGenDriver[] =
+        "var q = [], run = false, closed = false;"
+        "function pump() {"
+        "  var req;"
+        "  if (run || !q.length) return;"
+        "  run = true;"
+        "  req = q.shift();"
+        "  function step(m, a) {"
+        "    var r;"
+        "    try { r = g[m](a); }"
+        "    catch (e) { closed = true; run = false; req.rej(e); pump(); return; }"
+        "    if (r.done) {"
+        "      closed = true;"
+        "      Promise.resolve(r.value).then("
+        "        function(v) { run = false; req.res({ value: v, done: true }); pump(); },"
+        "        function(e) { run = false; req.rej(e); pump(); });"
+        "    } else if (r.value && typeof r.value === 'object' && r.value.$t === $aw) {"
+        "      Promise.resolve(r.value.$v).then("
+        "        function(v) { step('next', v); },"
+        "        function(e) { step('throw', e); });"
+        "    } else {"
+        "      Promise.resolve(r.value).then("
+        "        function(v) { run = false; req.res({ value: v, done: false }); pump(); },"
+        "        function(e) { step('throw', e); });"
+        "    }"
+        "  }"
+        "  if (closed) {"
+        "    run = false;"
+        "    if (req.m === 'throw') req.rej(req.a);"
+        "    else req.res({ value: req.m === 'return' ? req.a : void 0, done: true });"
+        "    pump();"
+        "  } else {"
+        "    step(req.m, req.a);"
+        "  }"
+        "}"
+        "function enq(m, a) {"
+        "  return new Promise(function(res, rej) {"
+        "    q.push({ m: m, a: a, res: res, rej: rej });"
+        "    pump();"
+        "  });"
+        "}"
+        "var ag = {"
+        "  next: function(v) { return enq('next', v); },"
+        "  return: function(v) { return enq('return', v); },"
+        "  throw: function(e) { return enq('throw', e); }"
+        "};"
+        "ag[Symbol.asyncIterator] = function() { return this; };"
+        "return ag;";
+    static const char *argNames[2] = { "$aw", "g" };
+    JSAtom *awAtom, *applyAtom, *argsAtom, *drvAtom;
+    JSFunction *drvFun;
+    JSObject *varobj;
+    BindData data;
+    JSParseNode *awName, *awObj, *varPn, *drvNode, *dotApply, *thisNode;
+    JSParseNode *argsName, *applyCall, *drvCall, *retNode, *body;
+
+    awAtom = js_Atomize(cx, "$aw", 3, 0);
+    applyAtom = js_Atomize(cx, "apply", 5, 0);
+    argsAtom = cx->runtime->atomState.argumentsAtom;
+    if (!awAtom || !applyAtom || !argsAtom)
+        return NULL;
+
+    data.pn = NULL;
+    data.ts = ts;
+    data.obj = outerFun->object;
+    data.op = JSOP_DEFVAR;
+    data.binder = BindVarOrConst;
+    data.u.var.fun = outerFun;
+    data.u.var.clasp = &js_FunctionClass;
+    data.u.var.getter = js_GetLocalVariable;
+    data.u.var.setter = js_SetLocalVariable;
+    data.u.var.attrs = JSPROP_PERMANENT;
+    if (!data.binder(cx, &data, awAtom, tc))
+        return NULL;
+
+    varobj = cx->fp ? cx->fp->varobj : NULL;
+    drvFun = JS_CompileFunction(cx, varobj, NULL, 2, argNames,
+                                kAsyncGenDriver, strlen(kAsyncGenDriver),
+                                "asyncgen", 1);
+    if (!drvFun)
+        return NULL;
+    drvAtom = js_AtomizeObject(cx, JS_GetFunctionObject(drvFun), 0);
+    if (!drvAtom)
+        return NULL;
+
+    awObj = NewParseNode(cx, ts, PN_LIST, tc);
+    awName = NewParseNode(cx, ts, PN_NAME, tc);
+    varPn = NewParseNode(cx, ts, PN_LIST, tc);
+    drvNode = NewParseNode(cx, ts, PN_NULLARY, tc);
+    dotApply = NewParseNode(cx, ts, PN_NAME, tc);
+    thisNode = NewParseNode(cx, ts, PN_NULLARY, tc);
+    argsName = ForOfNameNode(cx, ts, tc, argsAtom, JSOP_NAME);
+    applyCall = NewParseNode(cx, ts, PN_LIST, tc);
+    drvCall = NewParseNode(cx, ts, PN_LIST, tc);
+    retNode = NewParseNode(cx, ts, PN_UNARY, tc);
+    body = NewParseNode(cx, ts, PN_LIST, tc);
+    if (!awObj || !awName || !varPn || !drvNode || !dotApply || !thisNode ||
+        !argsName || !applyCall || !drvCall || !retNode || !body)
+        return NULL;
+
+    awObj->pn_type = TOK_RC;
+    PN_INIT_LIST(awObj);
+
+    awName->pn_type = TOK_NAME;
+    awName->pn_op = JSOP_SETNAME;
+    awName->pn_atom = awAtom;
+    awName->pn_expr = awObj;
+    awName->pn_slot = -1;
+    awName->pn_attrs = JSPROP_PERMANENT;
+
+    varPn->pn_type = TOK_VAR;
+    varPn->pn_op = JSOP_DEFVAR;
+    varPn->pn_extra |= PNX_POPVAR;
+    PN_INIT_LIST_1(varPn, awName);
+
+    drvNode->pn_type = TOK_OBJECT;
+    drvNode->pn_op = JSOP_OBJECT;
+    drvNode->pn_atom = drvAtom;
+
+    dotApply->pn_type = TOK_DOT;
+    dotApply->pn_op = JSOP_GETPROP;
+    dotApply->pn_atom = applyAtom;
+    dotApply->pn_expr = genFnNode;
+    dotApply->pn_slot = -1;
+
+    thisNode->pn_type = TOK_PRIMARY;
+    thisNode->pn_op = JSOP_THIS;
+    tc->flags |= TCF_FUN_HEAVYWEIGHT;
+
+    applyCall->pn_type = TOK_LP;
+    applyCall->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(applyCall, dotApply);
+    PN_APPEND(applyCall, thisNode);
+    PN_APPEND(applyCall, argsName);
+
+    drvCall->pn_type = TOK_LP;
+    drvCall->pn_op = JSOP_CALL;
+    PN_INIT_LIST_1(drvCall, drvNode);
+    PN_APPEND(drvCall, ForOfNameNode(cx, ts, tc, awAtom, JSOP_NAME));
+    if (!drvCall->pn_head->pn_next)
+        return NULL;
+    PN_APPEND(drvCall, applyCall);
+
+    retNode->pn_type = TOK_RETURN;
+    retNode->pn_op = JSOP_RETURN;
+    retNode->pn_kid = drvCall;
+
+    body->pn_type = TOK_LC;
+    PN_INIT_LIST_1(body, varPn);
+    PN_APPEND(body, retNode);
+    return body;
+}
+
 JSParseNode *
 ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
            JSStmtInfo *stmtInfo, JSParseNode *lhs, JSTokenType declTt)
+{
+    return ParseForOfEx(cx, ts, tc, stmtInfo, lhs, declTt, JS_FALSE);
+}
+
+JSParseNode *
+ParseForOfEx(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+             JSStmtInfo *stmtInfo, JSParseNode *lhs, JSTokenType declTt,
+             JSBool isForAwait)
 {
     JSParseNode *rhs, *body, *block, *whilePn, *loopBody, *ifPn, *thenBlk;
     JSParseNode *elseBlk, *objLit, *cond, *callN, *tern, *if2, *if3, *semi;
     JSParseNode *assign, *lhsT, *lhsE, *brk, *brk2, *plus, *elem2, *dot;
     JSParseNode *tryPn, *finBlk, *finIf, *finThen, *finCall, *finNotD;
-    JSAtom *ofAtom, *cAtom, *fAtom, *itAtom, *iAtom, *rAtom, *dAtom;
-    JSAtom *retAtom, *returnAtom, *atIterAtom;
+    JSAtom *ofAtom, *cAtom, *fAtom, *itAtom, *iAtom, *rAtom, *dAtom, *sAtom;
+    JSAtom *retAtom, *returnAtom, *atIterAtom, *atAsyncIterAtom;
     JSAtom *callAtom, *doneAtom, *valueAtom, *lengthAtom, *nextAtom;
     char nbuf[32];
     static jsint forOfCounter = 0;
@@ -220,17 +442,20 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     iAtom = js_Atomize(cx, "i", 1, 0);
     rAtom = js_Atomize(cx, "r", 1, 0);
     dAtom = js_Atomize(cx, "d", 1, 0);
+    sAtom = js_Atomize(cx, "s", 1, 0);
     retAtom = js_Atomize(cx, "ret", 3, 0);
     returnAtom = js_Atomize(cx, "return", 6, 0);
     atIterAtom = js_Atomize(cx, "@@iterator", 10, 0);
+    atAsyncIterAtom = js_Atomize(cx, "@@asyncIterator", 15, 0);
     callAtom = js_Atomize(cx, "call", 4, 0);
     doneAtom = js_Atomize(cx, "done", 4, 0);
     valueAtom = js_Atomize(cx, "value", 5, 0);
     lengthAtom = js_Atomize(cx, "length", 6, 0);
     nextAtom = js_Atomize(cx, "next", 4, 0);
     if (!ofAtom || !cAtom || !fAtom || !itAtom || !iAtom || !rAtom ||
-        !dAtom || !retAtom || !returnAtom || !atIterAtom || !callAtom ||
-        !doneAtom || !valueAtom || !lengthAtom || !nextAtom)
+        !dAtom || !sAtom || !retAtom || !returnAtom || !atIterAtom ||
+        !atAsyncIterAtom || !callAtom || !doneAtom || !valueAtom ||
+        !lengthAtom || !nextAtom)
         return NULL;
 
     block = NewParseNode(cx, ts, PN_LIST, tc);
@@ -268,8 +493,22 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         return NULL;
     FOROF_SEMI(assign);
 
-    /* $ofN.f = $ofN.c["@@iterator"]; (dot access on the atom) */
-    dot = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), cAtom, JSOP_GETPROP), atIterAtom, JSOP_GETPROP);
+    /* $ofN.s = 0; (1 if for-await fell back to sync @@iterator) */
+    {
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), sAtom, JSOP_GETPROP);
+        JSParseNode *num0 = ForOfNumNode(cx, ts, tc, 0);
+        if (!lhs_ || !num0)
+            return NULL;
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, num0);
+        if (!assign)
+            return NULL;
+        FOROF_SEMI(assign);
+    }
+
+    /* $ofN.f = $ofN.c["@@asyncIterator"] (or "@@iterator" for sync); */
+    dot = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), cAtom, JSOP_GETPROP),
+                    isForAwait ? atAsyncIterAtom : atIterAtom, JSOP_GETPROP);
     if (!dot)
         return NULL;
     { JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), fAtom, JSOP_GETPROP);
@@ -280,6 +519,57 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
       if (!assign)
           return NULL;
       FOROF_SEMI(assign); }
+
+    /* For for-await, if typeof $ofN.f !== "function", fall back to @@iterator
+       and set $ofN.s = 1. */
+    if (isForAwait) {
+        JSParseNode *typeofN, *strN, *neqN, *ifFb, *fbBlk, *lhsS, *num1;
+        JSParseNode *dotSync, *lhsF;
+
+        typeofN = NewParseNode(cx, ts, PN_UNARY, tc);
+        strN = ForOfStrNode(cx, ts, tc, "function");
+        ifFb = NewParseNode(cx, ts, PN_TERNARY, tc);
+        fbBlk = NewParseNode(cx, ts, PN_LIST, tc);
+        dotSync = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), cAtom, JSOP_GETPROP),
+                            atIterAtom, JSOP_GETPROP);
+        lhsF = FOROF_DOT(FOROF_NAME(JSOP_NAME), fAtom, JSOP_GETPROP);
+        lhsS = FOROF_DOT(FOROF_NAME(JSOP_NAME), sAtom, JSOP_GETPROP);
+        num1 = ForOfNumNode(cx, ts, tc, 1);
+        if (!typeofN || !strN || !ifFb || !fbBlk || !dotSync || !lhsF ||
+            !lhsS || !num1)
+            return NULL;
+        typeofN->pn_type = TOK_UNARYOP;
+        typeofN->pn_op = JSOP_TYPEOF;
+        typeofN->pn_kid = FOROF_DOT(FOROF_NAME(JSOP_NAME), fAtom, JSOP_GETPROP);
+        if (!typeofN->pn_kid)
+            return NULL;
+        neqN = NewBinary(cx, TOK_EQOP, JSOP_NEW_NE, typeofN, strN, tc);
+        if (!neqN)
+            return NULL;
+        fbBlk->pn_type = TOK_LC;
+        PN_INIT_LIST(fbBlk);
+        lhsF->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhsF, dotSync);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(fbBlk, semi);
+        lhsS->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhsS, num1);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(fbBlk, semi);
+        ifFb->pn_type = TOK_IF;
+        ifFb->pn_kid1 = neqN;
+        ifFb->pn_kid2 = fbBlk;
+        ifFb->pn_kid3 = NULL;
+        PN_APPEND(block, ifFb);
+    }
 
     /* $ofN.it = typeof $ofN.f === "function" ? $ofN.f.call($ofN.c) : null; */
     {
@@ -429,10 +719,16 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         return NULL;
     PN_INIT_LIST_1(callN, dot);
     { JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), rAtom, JSOP_GETPROP);
+      JSParseNode *nextExpr = callN;
       if (!lhs_)
           return NULL;
+      if (isForAwait) {
+          nextExpr = MakeAwaitNode(cx, ts, tc, callN);
+          if (!nextExpr)
+              return NULL;
+      }
       lhs_->pn_op = JSOP_SETPROP;
-      assign = FOROF_ASSIGN(lhs_, callN);
+      assign = FOROF_ASSIGN(lhs_, nextExpr);
       semi = NewParseNode(cx, ts, PN_UNARY, tc);
       if (!assign || !semi)
           return NULL;
@@ -487,11 +783,31 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if2->pn_kid3 = NULL;
     PN_APPEND(thenBlk, if2);
 
-    /* then: x = $ofN.r.value; */
+    /* then: x = $ofN.r.value (or await $ofN.r.value if $ofN.s); */
     dot = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), rAtom, JSOP_GETPROP), valueAtom, JSOP_GETPROP);
+    if (!dot)
+        return NULL;
+    if (isForAwait) {
+        JSParseNode *dot2, *awDot, *ternVal;
+        dot2 = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), rAtom, JSOP_GETPROP), valueAtom, JSOP_GETPROP);
+        if (!dot2)
+            return NULL;
+        awDot = MakeAwaitNode(cx, ts, tc, dot2);
+        ternVal = NewParseNode(cx, ts, PN_TERNARY, tc);
+        if (!awDot || !ternVal)
+            return NULL;
+        ternVal->pn_type = TOK_HOOK;
+        ternVal->pn_op = JSOP_NOP;
+        ternVal->pn_kid1 = FOROF_DOT(FOROF_NAME(JSOP_NAME), sAtom, JSOP_GETPROP);
+        ternVal->pn_kid2 = awDot;
+        ternVal->pn_kid3 = dot;
+        if (!ternVal->pn_kid1)
+            return NULL;
+        dot = ternVal;
+    }
     assign = FOROF_ASSIGN(lhsT, dot);
     semi = NewParseNode(cx, ts, PN_UNARY, tc);
-    if (!dot || !assign || !semi)
+    if (!assign || !semi)
         return NULL;
     semi->pn_type = TOK_SEMI;
     semi->pn_kid = assign;
@@ -515,7 +831,7 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if3->pn_kid3 = NULL;
     PN_APPEND(elseBlk, if3);
 
-    /* else: x = $ofN.c[$ofN.i]; */
+    /* else: x = $ofN.c[$ofN.i] (or await $ofN.c[$ofN.i] for for-await); */
     elem2 = NewParseNode(cx, ts, PN_BINARY, tc);
     if (!elem2)
         return NULL;
@@ -523,13 +839,23 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     elem2->pn_op = JSOP_GETELEM;
     elem2->pn_left = FOROF_DOT(FOROF_NAME(JSOP_NAME), cAtom, JSOP_GETPROP);
     elem2->pn_right = FOROF_DOT(FOROF_NAME(JSOP_NAME), iAtom, JSOP_GETPROP);
-    assign = FOROF_ASSIGN(lhsE, elem2);
-    semi = NewParseNode(cx, ts, PN_UNARY, tc);
-    if (!elem2->pn_left || !elem2->pn_right || !assign || !semi)
+    if (!elem2->pn_left || !elem2->pn_right)
         return NULL;
-    semi->pn_type = TOK_SEMI;
-    semi->pn_kid = assign;
-    PN_APPEND(elseBlk, semi);
+    {
+        JSParseNode *elemVal = elem2;
+        if (isForAwait) {
+            elemVal = MakeAwaitNode(cx, ts, tc, elem2);
+            if (!elemVal)
+                return NULL;
+        }
+        assign = FOROF_ASSIGN(lhsE, elemVal);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(elseBlk, semi);
+    }
 
     /* else: $ofN.i = $ofN.i + 1; */
     plus = NewBinary(cx, TOK_PLUS, JSOP_ADD,
@@ -617,7 +943,14 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         if (!semi || !ifFin)
             return NULL;
         semi->pn_type = TOK_SEMI;
-        semi->pn_kid = finCall;
+        if (isForAwait) {
+            JSParseNode *awFin = MakeAwaitNode(cx, ts, tc, finCall);
+            if (!awFin)
+                return NULL;
+            semi->pn_kid = awFin;
+        } else {
+            semi->pn_kid = finCall;
+        }
         ifFin->pn_type = TOK_IF;
         ifFin->pn_kid1 = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, typeofN, strN, tc);
         ifFin->pn_kid2 = semi;
