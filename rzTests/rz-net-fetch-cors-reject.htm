@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla fetch() CORS Denial Rejection Test</title>
+</head>
+<body>
+<h1>RetroZilla fetch() CORS Denial Rejection Test</h1>
+<div id="out"></div>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;          /* 127.0.0.1:port */
+  var peer = location.protocol + "//localhost:" + location.port;   /* cross-origin */
+
+  var steps = [];
+  function run() {
+    if (!steps.length) {
+      emit("DONE");
+      return;
+    }
+    var s = steps.shift();
+    try { s(); } catch (e) { emit("FAIL [step]: " + e); run(); }
+  }
+
+  /* 1: Same-origin fetch resolves with 200 */
+  steps.push(function() {
+    fetch(origin + "/__rz/echo?__rz_token=" + token + "&cors=same").then(function(r) {
+      check(r && r.status === 200 && r.ok === true, "fetch-same-origin-resolves",
+            "same-origin fetch status=" + (r ? r.status : "?"));
+      run();
+    }, function(err) {
+      check(false, "fetch-same-origin-resolves", "unexpected rejection: " + err);
+      run();
+    });
+  });
+
+  /* 2: Cross-origin GET without ACAO MUST reject with TypeError */
+  steps.push(function() {
+    fetch(peer + "/__rz/echo?__rz_token=" + token + "&cors=deny").then(function(r) {
+      check(false, "fetch-cors-deny-rejects",
+            "resolved with status " + (r ? r.status : "?") + " instead of rejecting");
+      run();
+    }, function(err) {
+      var isTypeErr = (err instanceof TypeError) ||
+                      (err && err.name === "TypeError");
+      check(isTypeErr, "fetch-cors-deny-rejects",
+            "cross-origin fetch without ACAO rejected with TypeError (" + err + ")");
+      run();
+    });
+  });
+
+  /* 3: Cross-origin non-simple PUT preflight without ACAO MUST reject with TypeError */
+  steps.push(function() {
+    fetch(peer + "/__rz/echo?__rz_token=" + token + "&cors=preflight-deny", {
+      method: "PUT",
+      headers: { "X-Custom": "1" }
+    }).then(function(r) {
+      check(false, "fetch-cors-preflight-deny-rejects",
+            "preflighted fetch resolved with status " + (r ? r.status : "?"));
+      run();
+    }, function(err) {
+      var isTypeErr = (err instanceof TypeError) ||
+                      (err && err.name === "TypeError");
+      check(isTypeErr, "fetch-cors-preflight-deny-rejects",
+            "cross-origin preflight denial rejected with TypeError (" + err + ")");
+      run();
+    });
+  });
+
+  /* 4: Cross-origin blob: with ACAO:* continues to resolve */
+  steps.push(function() {
+    var blobData = "fetch-cors-blob-ok";
+    var u = null;
+    try {
+      u = URL.createObjectURL(new Blob([blobData], { type: "text/plain" }));
+    } catch (e) {}
+    var crossBlobUrl = u ? u.replace("blob:" + origin, "blob:" + peer) : null;
+    if (!crossBlobUrl) {
+      check(false, "fetch-cors-allow-blob-resolves", "failed to create cross-origin blob URL");
+      run();
+      return;
+    }
+    fetch(crossBlobUrl).then(function(r) {
+      check(r && r.status === 200, "fetch-cors-allow-blob-resolves",
+            "cross-origin blob fetch status=" + (r ? r.status : "?"));
+      run();
+    }, function(err) {
+      check(false, "fetch-cors-allow-blob-resolves", "unexpected rejection: " + err);
+      run();
+    });
+  });
+
+  run();
+})();
+</script>
+</body>
+</html>
