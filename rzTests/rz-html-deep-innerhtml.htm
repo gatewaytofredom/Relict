@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Deep innerHTML nesting preservation and stack bound</title>
+</head>
+<body>
+<div id="host"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function check(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  function measureDepth(leaf, root, limit) {
+    var depth = 0;
+    var cur = leaf;
+    while (cur && cur !== root && depth < limit) {
+      cur = cur.parentNode;
+      depth++;
+    }
+    return (cur === root) ? depth : -1;
+  }
+  function makeNestedDivs(n, inner) {
+    var open = [];
+    var close = [];
+    var i;
+    for (i = 0; i < n; i++) {
+      open.push("<div>");
+      close.push("</div>");
+    }
+    return open.join("") + inner + close.join("");
+  }
+
+  try {
+    /* 1. 250 nested divs via innerHTML on detached element */
+    var d250 = document.createElement("div");
+    d250.innerHTML = makeNestedDivs(250, '<span id="d250-leaf">OK250</span>');
+    var leaf250 = d250.getElementsByTagName("span")[0];
+    var depth250 = measureDepth(leaf250, d250, 600);
+    check("deep-innerhtml-250",
+      !!leaf250 && leaf250.textContent === "OK250" && depth250 === 251,
+      "250 nested divs + span = depth 251 (got " + depth250 + ")");
+
+    /* 2. 200 nested divs + formatting tags attached to document */
+    var host = document.getElementById("host");
+    host.innerHTML = makeNestedDivs(200, '<b><i id="d200-leaf">OK200</i></b>');
+    var leaf200 = document.getElementById("d200-leaf");
+    var depth200 = measureDepth(leaf200, host, 600);
+    check("deep-innerhtml-200-attached",
+      !!leaf200 && leaf200.textContent === "OK200" && depth200 === 202,
+      "200 nested divs + b + i in document = depth 202 (got " + depth200 + ")");
+
+    /* 3. Extreme 600 nested divs remains bounded without crashing */
+    var d600 = document.createElement("div");
+    d600.innerHTML = makeNestedDivs(600, '<span id="d600-leaf">OK600</span>');
+    var leaf600 = d600.getElementsByTagName("span")[0];
+    var depth600 = measureDepth(leaf600, d600, 1000);
+    check("deep-innerhtml-bounded-600",
+      !!leaf600 && leaf600.textContent === "OK600" && depth600 > 250 && depth600 <= 520,
+      "600 nested divs bounded safely (got depth " + depth600 + ")");
+  } catch (e) {
+    check("exception", false, "" + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

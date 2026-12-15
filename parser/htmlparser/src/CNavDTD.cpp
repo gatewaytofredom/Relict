@@ -73,9 +73,18 @@
 
 /*
  * Ignore kFontStyle and kPhrase tags when the stack is deep, bug 58917.
+ * Raise the parser nesting depth cap above MAX_REFLOW_DEPTH (200) on
+ * desktop platforms so deeply nested innerHTML / HTML5 trees (250+ levels)
+ * are preserved without truncating, while still bounding against stack
+ * overflow (layout reflow remains guarded by MAX_FRAME_DEPTH in nsFrame.cpp).
  */
-#define FONTSTYLE_IGNORE_DEPTH (MAX_REFLOW_DEPTH*80/100)
-#define PHRASE_IGNORE_DEPTH    (MAX_REFLOW_DEPTH*90/100)
+#if defined(XP_MAC) || defined(WINCE)
+#define RZ_MAX_PARSER_DEPTH MAX_REFLOW_DEPTH
+#else
+#define RZ_MAX_PARSER_DEPTH 512
+#endif
+#define FONTSTYLE_IGNORE_DEPTH (RZ_MAX_PARSER_DEPTH*80/100)
+#define PHRASE_IGNORE_DEPTH    (RZ_MAX_PARSER_DEPTH*90/100)
   
 
 static NS_DEFINE_IID(kISupportsIID, NS_ISUPPORTS_IID);                 
@@ -1508,15 +1517,15 @@ nsresult CNavDTD::WillHandleStartTag(CToken* aToken,eHTMLTags aTag,nsIParserNode
      *
      **************************************************************************************/
   
-  if (stackDepth > MAX_REFLOW_DEPTH) {
+  if (stackDepth > RZ_MAX_PARSER_DEPTH) {
     if (nsHTMLElement::IsContainer(aTag) &&
         !gHTMLElements[aTag].HasSpecialProperty(kHandleStrayTag)) {
       // Ref. bug 98261,49678,55095,55980
       // Instead of throwing away the current tag close it's parent
-      // such that the stack level does not go beyond the max_reflow_depth.
+      // such that the stack level does not go beyond RZ_MAX_PARSER_DEPTH.
       // This would allow leaf tags, that follow the current tag, to find
       // the correct node. 
-      while (stackDepth != MAX_REFLOW_DEPTH && NS_SUCCEEDED(result)) {
+      while (stackDepth != RZ_MAX_PARSER_DEPTH && NS_SUCCEEDED(result)) {
         result = CloseContainersTo(mBodyContext->Last(),PR_FALSE);
         --stackDepth;
       }
