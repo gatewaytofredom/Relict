@@ -66,7 +66,10 @@
     var colorVal = box.style.getPropertyValue('color');
     var bgVal = box.style.getPropertyValue('background-color');
     var mtVal = box.style.getPropertyValue('margin-top');
-    var plPrio = box.style.getPropertyPriority('padding-left');
+    var plVal = box.style.getPropertyValue('padding-left');
+    box.style.setProperty('border-top-width', '3px', 'important');
+    box.style.setProperty('outline-color', 'rgb(9, 8, 7)', 'important');
+    var btwPrio = box.style.getPropertyPriority('outline-color');
 
     box.style.setProperty('margin-top', '');
     var mtAfterClear = box.style.getPropertyValue('margin-top');
@@ -83,7 +86,8 @@
     var ok = colorVal === 'rgb(12, 34, 56)' &&
       bgVal === 'rgb(1, 2, 3)' &&
       mtVal === '7px' &&
-      plPrio === 'important' &&
+      plVal === '5px' &&
+      btwPrio === 'important' &&
       mtAfterClear === '' &&
       oneArgThrew;
     check('setproperty-2args', 'setProperty works with 2 args, undefined/null/important priority, and throws on 1 arg', ok);

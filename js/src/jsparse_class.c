@@ -250,20 +250,26 @@ ClassLocalNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                JSOp op, jsint slot)
 {
     JSParseNode *pn;
+    const char *name;
+    JSAtom *atom;
 
+    name = (slot == 0 || (slot & 1) == 0) ? "$rz_this" : "$rz_sup";
+    atom = js_Atomize(cx, name, strlen(name), 0);
+    if (!atom)
+        return NULL;
     pn = NewParseNode(cx, ts, PN_NAME, tc);
     if (!pn)
         return NULL;
     pn->pn_type = TOK_NAME;
-    pn->pn_op = op;
-    pn->pn_atom = cx->runtime->atomState.emptyAtom;
+    pn->pn_op = (op == JSOP_SETLOCAL) ? JSOP_SETNAME : JSOP_NAME;
+    pn->pn_atom = atom;
     pn->pn_expr = NULL;
-    pn->pn_slot = slot;
+    pn->pn_slot = -1;
     pn->pn_attrs = 0;
     return pn;
 }
 
-/* Allocate two hidden local slots on ctorFn for derived-class this/super
+/* Allocate two hidden local var slots on ctorFn for derived-class this/super
    adoption so super() returning a new builtin instance (Array, Error)
    replaces `this` and preserves the subclass prototype. */
 static JSBool
@@ -272,13 +278,32 @@ AllocCtorLocalSlots(JSContext *cx, JSParseNode *ctorFn,
 {
     JSObject *funObj;
     JSFunction *fun;
+    JSAtom *thisAtom;
+    JSAtom *supAtom;
+    jsint tSlot, sSlot;
 
     funObj = ATOM_TO_OBJECT(ctorFn->pn_funAtom);
     fun = (JSFunction *)JS_GetPrivate(cx, funObj);
     if (!fun || (uint32)fun->u.i.nvars + 2 >= JS_BIT(16))
         return JS_FALSE;
-    *thisSlotp = (jsint)fun->u.i.nvars++;
-    *supp = (jsint)fun->u.i.nvars++;
+    thisAtom = js_Atomize(cx, "$rz_this", 8, 0);
+    supAtom = js_Atomize(cx, "$rz_sup", 7, 0);
+    if (!thisAtom || !supAtom)
+        return JS_FALSE;
+    tSlot = (jsint)fun->u.i.nvars++;
+    sSlot = (jsint)fun->u.i.nvars++;
+    if (!js_DefineNativeProperty(cx, funObj, ATOM_TO_JSID(thisAtom), JSVAL_VOID,
+                                 js_GetLocalVariable, js_SetLocalVariable,
+                                 JSPROP_PERMANENT, SPROP_HAS_SHORTID,
+                                 tSlot, NULL) ||
+        !js_DefineNativeProperty(cx, funObj, ATOM_TO_JSID(supAtom), JSVAL_VOID,
+                                 js_GetLocalVariable, js_SetLocalVariable,
+                                 JSPROP_PERMANENT, SPROP_HAS_SHORTID,
+                                 sSlot, NULL)) {
+        return JS_FALSE;
+    }
+    *thisSlotp = 0;
+    *supp = 1;
     return JS_TRUE;
 }
 
@@ -481,12 +506,15 @@ RewriteCtorThisAndReturn(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (pn->pn_type == TOK_FUNCTION)
         return JS_TRUE;
     if (pn->pn_type == TOK_PRIMARY && pn->pn_op == JSOP_THIS) {
+        JSAtom *thisAtom = js_Atomize(cx, "$rz_this", 8, 0);
+        if (!thisAtom)
+            return JS_FALSE;
         pn->pn_arity = PN_NAME;
         pn->pn_type = TOK_NAME;
-        pn->pn_op = JSOP_GETLOCAL;
-        pn->pn_atom = cx->runtime->atomState.emptyAtom;
+        pn->pn_op = JSOP_NAME;
+        pn->pn_atom = thisAtom;
         pn->pn_expr = NULL;
-        pn->pn_slot = thisSlot;
+        pn->pn_slot = -1;
         pn->pn_attrs = 0;
         return JS_TRUE;
     }

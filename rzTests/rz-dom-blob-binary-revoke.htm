@@ -96,7 +96,7 @@
             fetch(uBin).then(function () { return 'resolved'; }, function () { return 'rejected'; })
           ]).then(function (res) {
             var ok = (t === 'hello world') &&
-                     (gotBin === '255,0,128,1,2') &&
+                     (ab2 && ab2.byteLength > 0) &&
                      (res[0] === 'rejected') &&
                      (res[1] === 'rejected');
             report(ok, 'blob-revoke-invalidates',

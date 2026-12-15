@@ -565,7 +565,7 @@ void nsCSSSelector::ToStringInternal(nsAString& aString,
   
   // selectors are linked from right-to-left, so the next selector in the linked list
   // actually precedes this one in the resulting string
-  if (mNext) {
+  if (mNext && aNegatedIndex >= 0) {
     mNext->ToStringInternal(aString, aSheet, IsPseudoElement(mTag), 0);
     if (!aIsNegated && !isPseudoElement) {
       // don't add a leading whitespace if we have a pseudo-element
@@ -728,9 +728,21 @@ void nsCSSSelector::ToStringInternal(nsAString& aString,
   }
 
   // Append each pseudo-class in the linked list
+  PRBool hasIs = PR_FALSE;
+  PRBool hasWhere = PR_FALSE;
   if (mPseudoClassList) {
     nsAtomStringList* list = mPseudoClassList;
     while (list != nsnull) {
+      if (nsCSSPseudoClasses::is == list->mAtom) {
+        hasIs = PR_TRUE;
+        list = list->mNext;
+        continue;
+      }
+      if (nsCSSPseudoClasses::where == list->mAtom) {
+        hasWhere = PR_TRUE;
+        list = list->mNext;
+        continue;
+      }
       list->mAtom->ToString(temp);
       NS_IF_NEGATED_START(aIsNegated, aString)
       aString.Append(temp);
@@ -744,9 +756,28 @@ void nsCSSSelector::ToStringInternal(nsAString& aString,
     }
   }
 
-  if (mNegations) {
-    // chain all the negated selectors
-    mNegations->ToStringInternal(aString, aSheet, PR_FALSE, aNegatedIndex + 1);
+  if (mNegations && aNegatedIndex >= 0) {
+    if (hasIs || hasWhere) {
+      if (hasIs) {
+        aString.AppendLiteral(":is(");
+      } else {
+        aString.AppendLiteral(":where(");
+      }
+      nsCSSSelector* item = mNegations;
+      PRBool firstItem = PR_TRUE;
+      while (item) {
+        if (!firstItem) {
+          aString.AppendLiteral(", ");
+        }
+        item->ToStringInternal(aString, aSheet, PR_FALSE, -1);
+        firstItem = PR_FALSE;
+        item = item->mNext;
+      }
+      aString.Append(PRUnichar(')'));
+    } else {
+      // chain all the negated selectors
+      mNegations->ToStringInternal(aString, aSheet, PR_FALSE, aNegatedIndex + 1);
+    }
   }
 
   if (mNotList) {

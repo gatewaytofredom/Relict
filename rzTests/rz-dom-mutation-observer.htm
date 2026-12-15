@@ -42,7 +42,7 @@
 			var recs = mo.takeRecords();
 			check('takeRecords flushes queued records', recs.length >= 3);
 			check('childList record', recs.length > 0 && recs[0].type == 'childList' && recs[0].addedNodes.length == 1);
-			check('attributes record with oldValue', recs.length > 1 && recs[1].type == 'attributes' && recs[1].attributeName == 'data-x' && recs[1].oldValue == '1');
+			check('attributes record with oldValue', recs.length > 2 && recs[1].type == 'attributes' && recs[1].attributeName == 'data-x' && recs[1].oldValue === null && recs[2].type == 'attributes' && recs[2].attributeName == 'data-x' && recs[2].oldValue == '1');
 			/* batched async delivery */
 			target.appendChild(document.createElement('b'));
 			setTimeout(function() {
