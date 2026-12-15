@@ -184,8 +184,8 @@
 	section('intl-basic-nf-currency', 'currency style uses symbol prefixes', function() {
 		var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 		var eur = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' });
-		check('intl-basic-nf-currency', 'USD 1234.5 -> "$1,234.5", EUR -> "€1,234.5"',
-			usd.format(1234.5) === '$1,234.5' && eur.format(1234.5) === '\u20AC1,234.5');
+		check('intl-basic-nf-currency', 'USD 1234.5 -> "$1,234.50", EUR -> "\u20AC1,234.50"',
+			usd.format(1234.5) === '$1,234.50' && eur.format(1234.5) === '\u20AC1,234.50');
 	});
 	section('intl-basic-nf-nan', 'NaN and negatives format cleanly', function() {
 		var f = new Intl.NumberFormat('en-US');

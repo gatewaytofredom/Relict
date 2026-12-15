@@ -2466,7 +2466,8 @@ nsresult CNavDTD::HandleEndToken(CToken* aToken) {
           if (theChildTag == eHTMLTag_userdefined && aToken) {
             nsAutoString endLower(aToken->GetStringValue());
             ToLowerCase(endLower);
-            if (endLower.EqualsLiteral("math") || RZInForeignContent(mBodyContext)) {
+            if (!endLower.IsEmpty() &&
+                (endLower.EqualsLiteral("math") || RZInForeignContent(mBodyContext))) {
               PRInt32 tmplIdx = HasOpenContainer(eHTMLTag_template)
                 ? mBodyContext->LastOf(eHTMLTag_template)
                 : kNotFound;
