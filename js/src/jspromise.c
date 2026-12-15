@@ -329,6 +329,9 @@ CreateResolveRejectPair(JSContext *cx, JSObject *promiseObj,
     JSObject *guardObj;
     JSFunction *resFun;
     JSFunction *rejFun;
+    jsval roots[2];
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     guardObj = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
     if (!guardObj)
@@ -336,14 +339,25 @@ CreateResolveRejectPair(JSContext *cx, JSObject *promiseObj,
     JS_SetReservedSlot(cx, guardObj, 0, OBJECT_TO_JSVAL(promiseObj));
     JS_SetReservedSlot(cx, guardObj, 1, JSVAL_FALSE);
 
-    resFun = JS_NewFunction(cx, ResolveFnWrapper, 1, JSFUN_BOUND_METHOD, guardObj, NULL);
-    rejFun = JS_NewFunction(cx, RejectFnWrapper, 1, JSFUN_BOUND_METHOD, guardObj, NULL);
-    if (!resFun || !rejFun)
-        return JS_FALSE;
+    roots[0] = OBJECT_TO_JSVAL(guardObj);
+    roots[1] = JSVAL_VOID;
+    ok = JS_FALSE;
+    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
 
-    *outResolve = OBJECT_TO_JSVAL(JS_GetFunctionObject(resFun));
+    resFun = JS_NewFunction(cx, ResolveFnWrapper, 1, JSFUN_BOUND_METHOD, guardObj, NULL);
+    if (!resFun)
+        goto out;
+    roots[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(resFun));
+    rejFun = JS_NewFunction(cx, RejectFnWrapper, 1, JSFUN_BOUND_METHOD, guardObj, NULL);
+    if (!rejFun)
+        goto out;
+
+    *outResolve = roots[1];
     *outReject = OBJECT_TO_JSVAL(JS_GetFunctionObject(rejFun));
-    return JS_TRUE;
+    ok = JS_TRUE;
+out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 static JSBool
@@ -694,7 +708,9 @@ promise_finally(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rv
     jsval onFinally, thenArgs[2];
     JSObject *box1, *box2;
     JSFunction *f1, *f2;
+    JSBool ok;
 
+    *rval = JSVAL_VOID;
     onFinally = (argc > 0) ? argv[0] : JSVAL_VOID;
     if (JS_TypeOfValue(cx, onFinally) != JSTYPE_FUNCTION) {
         thenArgs[0] = onFinally;
@@ -702,9 +718,12 @@ promise_finally(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rv
         return JS_CallFunctionName(cx, obj, "then", 2, thenArgs, rval);
     }
 
+    if (!JS_EnterLocalRootScope(cx))
+        return JS_FALSE;
+    ok = JS_FALSE;
     box1 = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
     box2 = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
-    if (!box1 || !box2) return JS_FALSE;
+    if (!box1 || !box2) goto out;
     JS_SetReservedSlot(cx, box1, 0, onFinally);
     JS_SetReservedSlot(cx, box1, 1, JSVAL_FALSE);
     JS_SetReservedSlot(cx, box2, 0, onFinally);
@@ -712,11 +731,14 @@ promise_finally(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rv
 
     f1 = JS_NewFunction(cx, FinallyWrapper, 1, 0, box1, NULL);
     f2 = JS_NewFunction(cx, FinallyWrapper, 1, 0, box2, NULL);
-    if (!f1 || !f2) return JS_FALSE;
+    if (!f1 || !f2) goto out;
 
     thenArgs[0] = OBJECT_TO_JSVAL(JS_GetFunctionObject(f1));
     thenArgs[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(f2));
-    return JS_CallFunctionName(cx, obj, "then", 2, thenArgs, rval);
+    ok = JS_CallFunctionName(cx, obj, "then", 2, thenArgs, rval);
+out:
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -932,38 +954,52 @@ RunCombinator(JSContext *cx, JSObject *ctorObj, jsval iterable, int kind,
     JSObject *outProm, *itemsArr, *resArr, *stateObj;
     jsuint len, i;
     jsval item, itemProm, resFn, rejFn, thenArgs[2], dummy;
+    JSBool ok;
+
+    *rval = JSVAL_VOID;
+    if (!JS_EnterLocalRootScope(cx))
+        return JS_FALSE;
+    ok = JS_FALSE;
 
     outProm = CreatePromiseObject(cx, NULL);
-    if (!outProm) return JS_FALSE;
+    if (!outProm) goto out;
     *rval = OBJECT_TO_JSVAL(outProm);
 
     if (!CollectIterableItems(cx, iterable, &itemsArr, &len))
-        return JS_FALSE;
+        goto out;
 
     resArr = JS_NewArrayObject(cx, (jsint)len, NULL);
     stateObj = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
-    if (!resArr || !stateObj) return JS_FALSE;
+    if (!resArr || !stateObj) goto out;
     JS_SetReservedSlot(cx, stateObj, 0, INT_TO_JSVAL((jsint)len));
 
     if (len == 0) {
         if (kind == 0 || kind == 1) {
-            return PromiseResolve(cx, outProm, OBJECT_TO_JSVAL(resArr));
+            ok = PromiseResolve(cx, outProm, OBJECT_TO_JSVAL(resArr));
+            goto out;
         }
         if (kind == 3) {
-            return RejectWithAggregateError(cx, outProm,
-                                            OBJECT_TO_JSVAL(resArr));
+            ok = RejectWithAggregateError(cx, outProm,
+                                          OBJECT_TO_JSVAL(resArr));
+            goto out;
         }
-        return JS_TRUE; /* race([]) stays pending */
+        ok = JS_TRUE; /* race([]) stays pending */
+        goto out;
     }
 
+    resFn = JSVAL_VOID;
+    rejFn = JSVAL_VOID;
     if (!CreateResolveRejectPair(cx, outProm, &resFn, &rejFn))
-        return JS_FALSE;
+        goto out;
 
     for (i = 0; i < len; i++) {
+        item = JSVAL_VOID;
+        itemProm = JSVAL_VOID;
+        dummy = JSVAL_VOID;
         if (!JS_GetElement(cx, itemsArr, (jsint)i, &item))
-            return JS_FALSE;
+            goto out;
         if (!promise_resolve_static(cx, ctorObj, 1, &item, &itemProm))
-            return JS_FALSE;
+            goto out;
 
         if (kind == 2) {
             /* race */
@@ -973,13 +1009,13 @@ RunCombinator(JSContext *cx, JSObject *ctorObj, jsval iterable, int kind,
             /* all */
             JSObject *box = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
             JSFunction *cb;
-            if (!box) return JS_FALSE;
+            if (!box) goto out;
             JS_SetReservedSlot(cx, box, 0, OBJECT_TO_JSVAL(outProm));
             JS_SetReservedSlot(cx, box, 1, OBJECT_TO_JSVAL(resArr));
             JS_SetReservedSlot(cx, box, 2, OBJECT_TO_JSVAL(stateObj));
             JS_SetReservedSlot(cx, box, 3, INT_TO_JSVAL(((jsint)i << 4) | 0));
             cb = JS_NewFunction(cx, CombinatorCallback, 1, 0, box, NULL);
-            if (!cb) return JS_FALSE;
+            if (!cb) goto out;
             thenArgs[0] = OBJECT_TO_JSVAL(JS_GetFunctionObject(cb));
             thenArgs[1] = rejFn;
         } else if (kind == 1) {
@@ -987,7 +1023,7 @@ RunCombinator(JSContext *cx, JSObject *ctorObj, jsval iterable, int kind,
             JSObject *b1 = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
             JSObject *b2 = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
             JSFunction *c1, *c2;
-            if (!b1 || !b2) return JS_FALSE;
+            if (!b1 || !b2) goto out;
             JS_SetReservedSlot(cx, b1, 0, OBJECT_TO_JSVAL(outProm));
             JS_SetReservedSlot(cx, b1, 1, OBJECT_TO_JSVAL(resArr));
             JS_SetReservedSlot(cx, b1, 2, OBJECT_TO_JSVAL(stateObj));
@@ -998,29 +1034,32 @@ RunCombinator(JSContext *cx, JSObject *ctorObj, jsval iterable, int kind,
             JS_SetReservedSlot(cx, b2, 3, INT_TO_JSVAL(((jsint)i << 4) | 3));
             c1 = JS_NewFunction(cx, CombinatorCallback, 1, 0, b1, NULL);
             c2 = JS_NewFunction(cx, CombinatorCallback, 1, 0, b2, NULL);
-            if (!c1 || !c2) return JS_FALSE;
+            if (!c1 || !c2) goto out;
             thenArgs[0] = OBJECT_TO_JSVAL(JS_GetFunctionObject(c1));
             thenArgs[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(c2));
         } else {
             /* any */
             JSObject *box = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
             JSFunction *cb;
-            if (!box) return JS_FALSE;
+            if (!box) goto out;
             JS_SetReservedSlot(cx, box, 0, OBJECT_TO_JSVAL(outProm));
             JS_SetReservedSlot(cx, box, 1, OBJECT_TO_JSVAL(resArr));
             JS_SetReservedSlot(cx, box, 2, OBJECT_TO_JSVAL(stateObj));
             JS_SetReservedSlot(cx, box, 3, INT_TO_JSVAL(((jsint)i << 4) | 2));
             cb = JS_NewFunction(cx, CombinatorCallback, 1, 0, box, NULL);
-            if (!cb) return JS_FALSE;
+            if (!cb) goto out;
             thenArgs[0] = resFn;
             thenArgs[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(cb));
         }
         if (!JS_CallFunctionName(cx, JSVAL_TO_OBJECT(itemProm), "then",
                                  2, thenArgs, &dummy)) {
-            return JS_FALSE;
+            goto out;
         }
     }
-    return JS_TRUE;
+    ok = JS_TRUE;
+out:
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 static JSBool
