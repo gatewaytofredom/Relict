@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla DOM/CSSOM Optional Arguments</title>
+</head>
+<body>
+<h1>DOM/CSSOM Optional Arguments</h1>
+<div id="results">running...</div>
+<script type="text/javascript">
+  var failures = 0;
+  function check(id, name, cond) {
+    var div = document.getElementById('results');
+    var line = document.createElement('div');
+    line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + name));
+    div.appendChild(line);
+    if (!cond) failures++;
+  }
+  function section(id, name, fn) {
+    try {
+      fn();
+    } catch (ex) {
+      check(id, name + ' (exception: ' + ex + ')', false);
+    }
+  }
+
+  section('getcomputedstyle-1arg', 'window.getComputedStyle(el) without pseudoElt', function() {
+    var box = document.createElement('div');
+    box.style.color = 'rgb(10, 20, 30)';
+    box.style.width = '42px';
+    document.body.appendChild(box);
+
+    var cs1 = window.getComputedStyle(box);
+    var csUndef = window.getComputedStyle(box, undefined);
+    var csNull = window.getComputedStyle(box, null);
+    var csDV = document.defaultView.getComputedStyle(box);
+
+    var zeroArgThrew = false;
+    try {
+      window.getComputedStyle();
+    } catch (e) {
+      zeroArgThrew = true;
+    }
+
+    document.body.removeChild(box);
+
+    var ok = !!cs1 &&
+      cs1.getPropertyValue('color') === 'rgb(10, 20, 30)' &&
+      cs1.getPropertyValue('width') === '42px' &&
+      !!csUndef && csUndef.getPropertyValue('width') === '42px' &&
+      !!csNull && csNull.getPropertyValue('width') === '42px' &&
+      !!csDV && csDV.getPropertyValue('width') === '42px' &&
+      zeroArgThrew;
+    check('getcomputedstyle-1arg', 'getComputedStyle works with 1 arg, undefined/null pseudoElt, and throws on 0 args', ok);
+  });
+
+  section('setproperty-2args', 'el.style.setProperty(name, val) without priority', function() {
+    var box = document.createElement('div');
+    document.body.appendChild(box);
+
+    box.style.setProperty('color', 'rgb(12, 34, 56)');
+    box.style.setProperty('background-color', 'rgb(1, 2, 3)', undefined);
+    box.style.setProperty('margin-top', '7px', null);
+    box.style.setProperty('padding-left', '5px', 'important');
+
+    var colorVal = box.style.getPropertyValue('color');
+    var bgVal = box.style.getPropertyValue('background-color');
+    var mtVal = box.style.getPropertyValue('margin-top');
+    var plPrio = box.style.getPropertyPriority('padding-left');
+
+    box.style.setProperty('margin-top', '');
+    var mtAfterClear = box.style.getPropertyValue('margin-top');
+
+    var oneArgThrew = false;
+    try {
+      box.style.setProperty('color');
+    } catch (e) {
+      oneArgThrew = true;
+    }
+
+    document.body.removeChild(box);
+
+    var ok = colorVal === 'rgb(12, 34, 56)' &&
+      bgVal === 'rgb(1, 2, 3)' &&
+      mtVal === '7px' &&
+      plPrio === 'important' &&
+      mtAfterClear === '' &&
+      oneArgThrew;
+    check('setproperty-2args', 'setProperty works with 2 args, undefined/null/important priority, and throws on 1 arg', ok);
+  });
+</script>
+</body>
+</html>
