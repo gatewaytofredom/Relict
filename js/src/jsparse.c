@@ -7470,6 +7470,56 @@ js_ParseXMLTokenStream(JSContext *cx, JSObject *chain, JSTokenStream *ts,
 #endif /* JS_HAS_XMLSUPPORT */
 
 static JSParseNode *
+BuildGlobalEqCond(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
+                  const char *name, size_t len)
+{
+    JSAtom *nameAtom, *undefAtom;
+    JSParseNode *name1, *name2, *typeofN, *undefN, *neqN, *thisN, *eqN;
+
+    nameAtom = js_Atomize(cx, name, len, 0);
+    undefAtom = js_Atomize(cx, "undefined", 9, 0);
+    if (!nameAtom || !undefAtom)
+        return NULL;
+    name1 = NewParseNode(cx, ts, PN_NAME, tc);
+    name2 = NewParseNode(cx, ts, PN_NAME, tc);
+    typeofN = NewParseNode(cx, ts, PN_UNARY, tc);
+    undefN = NewParseNode(cx, ts, PN_NAME, tc);
+    thisN = NewParseNode(cx, ts, PN_NULLARY, tc);
+    if (!name1 || !name2 || !typeofN || !undefN || !thisN)
+        return NULL;
+    name1->pn_type = TOK_NAME;
+    name1->pn_op = JSOP_NAME;
+    name1->pn_atom = nameAtom;
+    name1->pn_expr = NULL;
+    name1->pn_slot = -1;
+    name1->pn_attrs = 0;
+    name2->pn_type = TOK_NAME;
+    name2->pn_op = JSOP_NAME;
+    name2->pn_atom = nameAtom;
+    name2->pn_expr = NULL;
+    name2->pn_slot = -1;
+    name2->pn_attrs = 0;
+    typeofN->pn_type = TOK_UNARYOP;
+    typeofN->pn_op = JSOP_TYPEOF;
+    typeofN->pn_kid = name1;
+    undefN->pn_type = TOK_STRING;
+    undefN->pn_op = JSOP_STRING;
+    undefN->pn_atom = undefAtom;
+    undefN->pn_expr = NULL;
+    undefN->pn_slot = -1;
+    undefN->pn_attrs = 0;
+    neqN = NewBinary(cx, TOK_EQOP, JSOP_NEW_NE, typeofN, undefN, tc);
+    if (!neqN)
+        return NULL;
+    thisN->pn_type = TOK_PRIMARY;
+    thisN->pn_op = JSOP_THIS;
+    eqN = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, thisN, name2, tc);
+    if (!eqN)
+        return NULL;
+    return NewBinary(cx, TOK_AND, JSOP_AND, neqN, eqN, tc);
+}
+
+static JSParseNode *
 PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             JSTokenType tt, JSBool afterDot)
 {
@@ -8496,60 +8546,20 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         }
         if (CURRENT_TOKEN(ts).t_op == JSOP_THIS &&
             (tc->flags & RZ_TCF_STRICT) && !(tc->flags & TCF_IN_ARROW)) {
-            JSAtom *gtAtom, *undefAtom;
-            JSParseNode *gtN, *gt2, *typeofN, *undefN, *neqN;
-            JSParseNode *this1, *this3, *eqN, *andN, *numN, *voidN;
+            JSParseNode *winCond, *gtCond, *orN, *this3, *numN, *voidN;
 
-            gtAtom = js_Atomize(cx, "globalThis", 10, 0);
-            undefAtom = js_Atomize(cx, "undefined", 9, 0);
-            if (!gtAtom || !undefAtom)
-                return NULL;
-            gtN = NewParseNode(cx, ts, PN_NAME, tc);
-            gt2 = NewParseNode(cx, ts, PN_NAME, tc);
-            typeofN = NewParseNode(cx, ts, PN_UNARY, tc);
-            undefN = NewParseNode(cx, ts, PN_NAME, tc);
-            this1 = NewParseNode(cx, ts, PN_NULLARY, tc);
+            winCond = BuildGlobalEqCond(cx, ts, tc, "window", 6);
+            gtCond = BuildGlobalEqCond(cx, ts, tc, "globalThis", 10);
+            orN = (winCond && gtCond)
+                  ? NewBinary(cx, TOK_OR, JSOP_OR, winCond, gtCond, tc)
+                  : NULL;
             this3 = NewParseNode(cx, ts, PN_NULLARY, tc);
             numN = NewParseNode(cx, ts, PN_NULLARY, tc);
             voidN = NewParseNode(cx, ts, PN_UNARY, tc);
-            if (!gtN || !gt2 || !typeofN || !undefN || !this1 || !this3 ||
-                !numN || !voidN) {
+            if (!orN || !this3 || !numN || !voidN)
                 return NULL;
-            }
-            gtN->pn_type = TOK_NAME;
-            gtN->pn_op = JSOP_NAME;
-            gtN->pn_atom = gtAtom;
-            gtN->pn_expr = NULL;
-            gtN->pn_slot = -1;
-            gtN->pn_attrs = 0;
-            gt2->pn_type = TOK_NAME;
-            gt2->pn_op = JSOP_NAME;
-            gt2->pn_atom = gtAtom;
-            gt2->pn_expr = NULL;
-            gt2->pn_slot = -1;
-            gt2->pn_attrs = 0;
-            typeofN->pn_type = TOK_UNARYOP;
-            typeofN->pn_op = JSOP_TYPEOF;
-            typeofN->pn_kid = gtN;
-            undefN->pn_type = TOK_STRING;
-            undefN->pn_op = JSOP_STRING;
-            undefN->pn_atom = undefAtom;
-            undefN->pn_expr = NULL;
-            undefN->pn_slot = -1;
-            undefN->pn_attrs = 0;
-            neqN = NewBinary(cx, TOK_EQOP, JSOP_NEW_NE, typeofN, undefN, tc);
-            if (!neqN)
-                return NULL;
-            this1->pn_type = TOK_PRIMARY;
-            this1->pn_op = JSOP_THIS;
             this3->pn_type = TOK_PRIMARY;
             this3->pn_op = JSOP_THIS;
-            eqN = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, this1, gt2, tc);
-            if (!eqN)
-                return NULL;
-            andN = NewBinary(cx, TOK_AND, JSOP_AND, neqN, eqN, tc);
-            if (!andN)
-                return NULL;
             numN->pn_type = TOK_NUMBER;
             numN->pn_op = JSOP_NUMBER;
             numN->pn_dval = 0;
@@ -8561,7 +8571,7 @@ PrimaryExpr(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 return NULL;
             pn->pn_type = TOK_HOOK;
             pn->pn_op = JSOP_NOP;
-            pn->pn_kid1 = andN;
+            pn->pn_kid1 = orN;
             pn->pn_kid2 = voidN;
             pn->pn_kid3 = this3;
 #if JS_HAS_SHARP_VARS
