@@ -211,7 +211,7 @@ MakeAsyncGenAwaitNode(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSAtom *awAtom, *tAtom, *vAtom;
     JSParseNode *objLit, *p1, *p2, *k1, *k2, *awName, *yn;
 
-    awAtom = js_Atomize(cx, "$aw", 3, 0);
+    awAtom = js_Atomize(cx, "__rzAwaitTag", 12, 0);
     tAtom = js_Atomize(cx, "$t", 2, 0);
     vAtom = js_Atomize(cx, "$v", 2, 0);
     if (!awAtom || !tAtom || !vAtom)
@@ -262,7 +262,7 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         "      Promise.resolve(r.value).then("
         "        function(v) { run = false; req.res({ value: v, done: true }); pump(); },"
         "        function(e) { run = false; req.rej(e); pump(); });"
-        "    } else if (r.value && typeof r.value === 'object' && r.value.$t === $aw) {"
+        "    } else if (r.value && typeof r.value === 'object' && r.value.$t === __rzAwaitTag) {"
         "      Promise.resolve(r.value.$v).then("
         "        function(v) { step('next', v); },"
         "        function(e) { step('throw', e); });"
@@ -294,33 +294,19 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         "};"
         "ag[Symbol.asyncIterator] = function() { return this; };"
         "return ag;";
-    static const char *argNames[2] = { "$aw", "g" };
-    JSAtom *awAtom, *applyAtom, *argsAtom, *drvAtom;
+    static const char *argNames[1] = { "g" };
+    JSAtom *applyAtom, *argsAtom, *drvAtom;
     JSFunction *drvFun;
-    JSObject *glob;
+    JSObject *glob, *tagObj;
     jsval drvVal;
-    BindData data;
-    JSParseNode *awName, *awObj, *varPn, *drvNode, *dotApply, *thisNode;
+    JSParseNode *drvNode, *dotApply, *thisNode;
     JSParseNode *argsName, *applyCall, *drvCall, *retNode, *body;
 
-    awAtom = js_Atomize(cx, "$aw", 3, 0);
+    (void)outerFun;
     applyAtom = js_Atomize(cx, "apply", 5, 0);
     drvAtom = js_Atomize(cx, "__rzAsyncGen", 12, 0);
     argsAtom = cx->runtime->atomState.argumentsAtom;
-    if (!awAtom || !applyAtom || !drvAtom || !argsAtom)
-        return NULL;
-
-    data.pn = NULL;
-    data.ts = ts;
-    data.obj = outerFun->object;
-    data.op = JSOP_DEFVAR;
-    data.binder = BindVarOrConst;
-    data.u.var.fun = outerFun;
-    data.u.var.clasp = &js_FunctionClass;
-    data.u.var.getter = js_GetLocalVariable;
-    data.u.var.setter = js_SetLocalVariable;
-    data.u.var.attrs = JSPROP_PERMANENT;
-    if (!data.binder(cx, &data, awAtom, tc))
+    if (!applyAtom || !drvAtom || !argsAtom)
         return NULL;
 
     glob = JS_GetGlobalObject(cx);
@@ -332,7 +318,14 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     if (!JS_LookupProperty(cx, glob, "__rzAsyncGen", &drvVal))
         return NULL;
     if (JSVAL_IS_VOID(drvVal)) {
-        drvFun = JS_CompileFunction(cx, glob, NULL, 2, argNames,
+        tagObj = JS_NewObject(cx, NULL, NULL, NULL);
+        if (!tagObj)
+            return NULL;
+        if (!JS_DefineProperty(cx, glob, "__rzAwaitTag",
+                               OBJECT_TO_JSVAL(tagObj), NULL, NULL,
+                               JSPROP_READONLY | JSPROP_PERMANENT))
+            return NULL;
+        drvFun = JS_CompileFunction(cx, glob, NULL, 1, argNames,
                                     kAsyncGenDriver, strlen(kAsyncGenDriver),
                                     "asyncgen", 1);
         if (!drvFun)
@@ -343,9 +336,6 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
             return NULL;
     }
 
-    awObj = NewParseNode(cx, ts, PN_LIST, tc);
-    awName = NewParseNode(cx, ts, PN_NAME, tc);
-    varPn = NewParseNode(cx, ts, PN_LIST, tc);
     drvNode = ForOfNameNode(cx, ts, tc, drvAtom, JSOP_NAME);
     dotApply = NewParseNode(cx, ts, PN_NAME, tc);
     thisNode = NewParseNode(cx, ts, PN_NULLARY, tc);
@@ -354,24 +344,9 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     drvCall = NewParseNode(cx, ts, PN_LIST, tc);
     retNode = NewParseNode(cx, ts, PN_UNARY, tc);
     body = NewParseNode(cx, ts, PN_LIST, tc);
-    if (!awObj || !awName || !varPn || !drvNode || !dotApply || !thisNode ||
+    if (!drvNode || !dotApply || !thisNode ||
         !argsName || !applyCall || !drvCall || !retNode || !body)
         return NULL;
-
-    awObj->pn_type = TOK_RC;
-    PN_INIT_LIST(awObj);
-
-    awName->pn_type = TOK_NAME;
-    awName->pn_op = JSOP_SETNAME;
-    awName->pn_atom = awAtom;
-    awName->pn_expr = awObj;
-    awName->pn_slot = -1;
-    awName->pn_attrs = JSPROP_PERMANENT;
-
-    varPn->pn_type = TOK_VAR;
-    varPn->pn_op = JSOP_DEFVAR;
-    varPn->pn_extra |= PNX_POPVAR;
-    PN_INIT_LIST_1(varPn, awName);
 
     dotApply->pn_type = TOK_DOT;
     dotApply->pn_op = JSOP_GETPROP;
@@ -392,9 +367,6 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     drvCall->pn_type = TOK_LP;
     drvCall->pn_op = JSOP_CALL;
     PN_INIT_LIST_1(drvCall, drvNode);
-    PN_APPEND(drvCall, ForOfNameNode(cx, ts, tc, awAtom, JSOP_NAME));
-    if (!drvCall->pn_head->pn_next)
-        return NULL;
     PN_APPEND(drvCall, applyCall);
 
     retNode->pn_type = TOK_RETURN;
@@ -402,8 +374,7 @@ MakeAsyncGenBody(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     retNode->pn_kid = drvCall;
 
     body->pn_type = TOK_LC;
-    PN_INIT_LIST_1(body, varPn);
-    PN_APPEND(body, retNode);
+    PN_INIT_LIST_1(body, retNode);
     return body;
 }
 
