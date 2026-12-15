@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla structuredClone Collections and TypedArray Test</title>
+  <style type="text/css">
+    .result-pass { color: green; font-weight: bold; }
+    .result-fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>RetroZilla structuredClone Collections and TypedArray Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, cond, msg) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.className = cond ? 'result-pass' : 'result-fail';
+      line.appendChild(document.createTextNode(
+        (cond ? 'PASS [' : 'FAIL [') + id + ']: ' + msg));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+
+    try {
+      check('clone-map-set-ta', typeof structuredClone === 'function',
+            'structuredClone is a function');
+
+      /* 1. Map deep clone + independence + cycle */
+      var m = new Map([['a', 1], ['b', { nested: 2 }]]);
+      m.set('self', m);
+      var mClone = structuredClone(m);
+      m.get('b').nested = 99;
+      m.set('extra', 3);
+      check('clone-map-set-ta',
+            mClone instanceof Map &&
+            mClone !== m &&
+            mClone.get('a') === 1 &&
+            mClone.get('b').nested === 2 &&
+            mClone.get('b') !== m.get('b') &&
+            mClone.get('self') === mClone &&
+            !mClone.has('extra'),
+            'Map deep-cloned with independence and cycle preservation');
+
+      /* 2. Set deep clone + independence + cycle */
+      var sItem = { x: 10 };
+      var s = new Set([1, 2, sItem]);
+      s.add(s);
+      var sClone = structuredClone(s);
+      sItem.x = 77;
+      s.add(99);
+      var sValues = [];
+      sClone.forEach(function(v) { sValues.push(v); });
+      check('clone-map-set-ta',
+            sClone instanceof Set &&
+            sClone !== s &&
+            sClone.has(1) &&
+            sClone.has(2) &&
+            sClone.has(sClone) &&
+            !sClone.has(99) &&
+            sClone.size === 4 &&
+            sValues[2] !== sItem &&
+            sValues[2].x === 10,
+            'Set deep-cloned with independence and cycle preservation');
+
+      /* 3. ArrayBuffer clone + independence */
+      var ab = new ArrayBuffer(4);
+      var abView = new Uint8Array(ab);
+      abView[0] = 11; abView[1] = 22; abView[2] = 33; abView[3] = 44;
+      var abClone = structuredClone(ab);
+      abView[0] = 255;
+      var abCloneView = new Uint8Array(abClone);
+      check('clone-map-set-ta',
+            abClone instanceof ArrayBuffer &&
+            abClone !== ab &&
+            abClone.byteLength === 4 &&
+            abCloneView[0] === 11 &&
+            abCloneView[3] === 44,
+            'ArrayBuffer cloned independently');
+
+      /* 4. Uint8Array clone + independence */
+      var u8 = new Uint8Array([7, 8, 9]);
+      var u8Clone = structuredClone(u8);
+      u8[0] = 99;
+      check('clone-map-set-ta',
+            u8Clone instanceof Uint8Array &&
+            u8Clone !== u8 &&
+            u8Clone.buffer !== u8.buffer &&
+            u8Clone.length === 3 &&
+            u8Clone[0] === 7 &&
+            u8Clone[1] === 8 &&
+            u8Clone[2] === 9,
+            'Uint8Array cloned independently');
+
+      /* 5. Shared ArrayBuffer + TypedArray sub-view + DataView */
+      var sharedBuf = new ArrayBuffer(8);
+      var subA = new Uint8Array(sharedBuf, 2, 4);
+      subA[0] = 5; subA[1] = 6;
+      var subB = new Int16Array(sharedBuf, 2, 2);
+      var dv = new DataView(sharedBuf, 2, 4);
+      var pairClone = structuredClone([subA, subB, dv]);
+      subA[0] = 123;
+      check('clone-map-set-ta',
+            pairClone[0] instanceof Uint8Array &&
+            pairClone[1] instanceof Int16Array &&
+            pairClone[2] instanceof DataView &&
+            pairClone[0].buffer === pairClone[1].buffer &&
+            pairClone[0].buffer === pairClone[2].buffer &&
+            pairClone[0].buffer !== sharedBuf &&
+            pairClone[0].byteOffset === 2 &&
+            pairClone[0].length === 4 &&
+            pairClone[0][0] === 5 &&
+            pairClone[2].getUint8(1) === 6,
+            'TypedArray sub-views and DataView preserve shared buffer and offsets');
+
+      /* 6. DataCloneError on function */
+      var fnErr = null;
+      try {
+        structuredClone(function() {});
+      } catch (e1) {
+        fnErr = e1;
+      }
+      check('clone-error-name',
+            fnErr !== null && fnErr.name === 'DataCloneError',
+            'function throws error with name === DataCloneError (got ' +
+            (fnErr ? fnErr.name : 'no throw') + ')');
+
+      /* 7. DataCloneError on DOM node */
+      var nodeErr = null;
+      try {
+        structuredClone(document.body);
+      } catch (e2) {
+        nodeErr = e2;
+      }
+      check('clone-error-name',
+            nodeErr !== null && nodeErr.name === 'DataCloneError',
+            'DOM node throws error with name === DataCloneError (got ' +
+            (nodeErr ? nodeErr.name : 'no throw') + ')');
+    } catch (e) {
+      check('clone-map-set-ta', false, 'unexpected exception: ' + e);
+    }
+  </script>
+</body>
+</html>
