@@ -1373,14 +1373,16 @@ gen_es6_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     jsval v;
     JSGeneratorOp op;
 
+    if (!JS_InstanceOf(cx, obj, &js_GeneratorClass, argv))
+        return JS_FALSE;
+    v = JSVAL_VOID;
     gen = (JSGenerator *) JS_GetPrivate(cx, obj);
     op = (gen && gen->state == JSGEN_NEWBORN) ? JSGENOP_NEXT : JSGENOP_SEND;
     if (!generator_op(cx, op, obj, argc, argv, &v)) {
         if (pending_is_stop_iteration(cx)) {
             JS_ClearPendingException(cx);
             /* ES6: the generator's return value is the completion value. */
-            if (gen)
-                v = gen->frame.rval;
+            v = gen ? gen->frame.rval : JSVAL_VOID;
             return make_iterator_result(cx, v, JS_TRUE, rval);
         }
         return JS_FALSE;
@@ -1397,7 +1399,10 @@ gen_es6_return(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     JSBool wasOpen;
     jsval arg, v;
 
+    if (!JS_InstanceOf(cx, obj, &js_GeneratorClass, argv))
+        return JS_FALSE;
     arg = argc > 0 ? argv[0] : JSVAL_VOID;
+    v = JSVAL_VOID;
     gen = (JSGenerator *) JS_GetPrivate(cx, obj);
     wasOpen = (gen && gen->state == JSGEN_OPEN);
     if (wasOpen) {
@@ -1407,7 +1412,7 @@ gen_es6_return(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!generator_op(cx, JSGENOP_RETURN, obj, 1, &arg, &v)) {
         if (pending_is_stop_iteration(cx)) {
             JS_ClearPendingException(cx);
-            v = wasOpen ? gen->frame.rval : arg;
+            v = (wasOpen && gen) ? gen->frame.rval : arg;
             return make_iterator_result(cx, v, JS_TRUE, rval);
         }
         return JS_FALSE;
@@ -1421,7 +1426,12 @@ gen_es6_throw(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
               jsval *rval)
 {
     jsval v;
-    JSGenerator *gen = (JSGenerator *) JS_GetPrivate(cx, obj);
+    JSGenerator *gen;
+
+    if (!JS_InstanceOf(cx, obj, &js_GeneratorClass, argv))
+        return JS_FALSE;
+    v = JSVAL_VOID;
+    gen = (JSGenerator *) JS_GetPrivate(cx, obj);
     if (!generator_op(cx, JSGENOP_THROW, obj, argc, argv, &v)) {
         if (pending_is_stop_iteration(cx)) {
             JS_ClearPendingException(cx);
