@@ -27,8 +27,12 @@ function check(id, cond, msg) {
           "positive lookbehind /(?<=\\$)\\d+/ matches '$42'");
 
     var m5 = /(?<!\$)\d+/.exec("$42 99");
-    check("regexp-lookbehind", m5 !== null && m5[0] === "99",
-          "negative lookbehind /(?<!\\$)\\d+/ matches '99'");
+    check("regexp-lookbehind", m5 !== null && m5[0] === "2" && m5.index === 2,
+          "negative lookbehind /(?<!\\$)\\d+/ matches '2' after '$4'");
+
+    var m5b = /(?<!\$)\b\d+/.exec("$42 99");
+    check("regexp-lookbehind", m5b !== null && m5b[0] === "99" && m5b.index === 4,
+          "negative lookbehind /(?<!\\$)\\b\\d+/ matches '99'");
 
     var m6 = /(?<=(foo|bar))baz/.exec("barbaz");
     check("regexp-lookbehind", m6 !== null && m6[0] === "baz" && m6[1] === "bar",
