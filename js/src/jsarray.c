@@ -2098,7 +2098,7 @@ array_toSorted(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     uintN sortArgc;
     jsuint length, i;
     JSObject *arr;
-    jsval roots[2];
+    jsval roots[5];
     JSTempValueRooter tvr;
     JSBool ok;
 
@@ -2121,7 +2121,10 @@ array_toSorted(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         return JS_FALSE;
     roots[0] = OBJECT_TO_JSVAL(arr);
     roots[1] = JSVAL_VOID;
-    JS_PUSH_TEMP_ROOT(cx, 2, roots, &tvr);
+    roots[2] = (sortArgc > 0) ? argv[0] : JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    roots[4] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 5, roots, &tvr);
     for (i = 0; i < length; i++) {
         if (!JS_GetElement(cx, obj, (jsint)i, &roots[1]) ||
             !JS_SetElement(cx, arr, (jsint)i, &roots[1])) {
@@ -2129,7 +2132,7 @@ array_toSorted(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
             return JS_FALSE;
         }
     }
-    ok = array_sort(cx, arr, sortArgc, argv, rval);
+    ok = array_sort(cx, arr, sortArgc, &roots[2], rval);
     JS_POP_TEMP_ROOT(cx, &tvr);
     return ok;
 }
@@ -2689,7 +2692,7 @@ static JSFunctionSpec array_methods[] = {
     {"findLast",            array_findLast,         1,JSFUN_GENERIC_NATIVE,0},
     {"findLastIndex",       array_findLastIndex,    1,JSFUN_GENERIC_NATIVE,0},
     {"toReversed",          array_toReversed,       0,JSFUN_GENERIC_NATIVE,0},
-    {"toSorted",            array_toSorted,         1,JSFUN_GENERIC_NATIVE,0},
+    {"toSorted",            array_toSorted,         1,JSFUN_GENERIC_NATIVE,2},
     {"with",                array_with,             2,JSFUN_GENERIC_NATIVE,0},
     {"flat",                array_flat,             0,JSFUN_GENERIC_NATIVE,0},
     /* RetroZilla (card 164): more ES2019+ array methods */
