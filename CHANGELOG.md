@@ -14,7 +14,11 @@ All notable changes to RetroZilla are documented in this file.
 Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).
 
 ### Changes
-- TBD
+- **JavaScript (SpiderMonkey):** Native `ArrayBuffer`, `DataView`, `TypedArray`, `Proxy`, `Reflect`, well-known `Symbol`s, `**` exponentiation, `0b`/`0o` literals, `globalThis`, `Function.prototype.bind`, `Date.prototype.toISOString`/`toJSON`, ES6 `Number.*`/`Math.*`, and `JSON.stringify` fixes (null object members, function/Symbol array elements).
+- **CSS & Layout:** Layout-time `calc(% + px)` in containers, CSS Grid tracks, and gradient stops; `border-image` (9-slice and gradients), `mix-blend-mode`, RTL-aware logical properties, `background` shorthand slash-size and multi-layer positioning, `border-radius` overflow clipping, extra `filter()` functions, `-webkit-line-clamp`, 2D affine projection of 3D transforms, `@supports` value/selector validation, CSS Color 4 `rgb`/`rgba`/`hsl`/`hsla` forms + `none` keyword, and `getComputedStyle` alpha serialization.
+- **DOM, Canvas & SVG:** `File`/`FileList`/`<input type="file">.files`, `window.matchMedia`, `postMessage`/`MessageChannel`, `history.pushState`/`replaceState`/`popstate`, `requestAnimationFrame`, `TextEncoder`/`TextDecoder`, basic `Intl`, modern `Event` constructors and listener options, Canvas 2D text/transforms/straight-alpha `ImageData`/channel clamping/invalid-style handling, SVG `<use>`/`<style>`/`<a>`, `<a download>`, and minimal media element stub.
+- **Images, Fonts & Networking:** C89 zero-SSE WebP decoder, shared C89 Brotli decoder for HTTP `br` and WOFF2 `@font-face`, PNG-in-ICO, JPEG EXIF orientation, APNG frames, real CORS + XHR Level 2 + `blob:` URLs, `SameSite` cookies, and legacy TLS cipher lockdown.
+- **Security & Stability:** Reject malformed HTTP/2 HPACK response headers (RFC 9113), fix `content`/`counter-*`/`stroke-dasharray: unset` and `text-shadow` restyle crashes, fix `putImageData({data: null})` crash, and restore Win32 XP+ plugin sibling DLL search under `SetDllDirectoryA("")` hardening.
 
 <details>
 <summary>Technical Details</summary>
