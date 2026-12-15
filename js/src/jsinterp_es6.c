@@ -252,7 +252,6 @@ js_ES6OpRestArgs(JSContext *cx, JSStackFrame *fp, jsbytecode *pc, jsval **spp)
     jsint depth = (jsint) fp->script->depth;
     jsuint rslot, ri, n;
     JSObject *arrobj;
-    jsval rv;
 
     rslot = GET_UINT16(pc);
     n = (fp->argc > rslot) ? fp->argc - rslot : 0;
@@ -261,9 +260,8 @@ js_ES6OpRestArgs(JSContext *cx, JSStackFrame *fp, jsbytecode *pc, jsval **spp)
     arrobj = JS_NewArrayObject(cx, (jsint) n, NULL);
     if (!arrobj)
         return JS_FALSE;
-    rv = OBJECT_TO_JSVAL(arrobj);
     sp[-depth] = (jsval) pc;
-    *sp++ = rv;
+    *sp++ = OBJECT_TO_JSVAL(arrobj);
     fp->sp = sp;
     for (ri = 0; ri < n; ri++) {
         if (!OBJ_SET_PROPERTY(cx, arrobj, INT_TO_JSID((jsint) ri),
