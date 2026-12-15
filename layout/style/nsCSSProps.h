@@ -201,6 +201,7 @@ public:
   static const PRInt32 kAnimationPlayStateKTable[];
   static const PRInt32 kMixBlendModeKTable[];
   static const PRInt32 kBorderImageRepeatKTable[];
+  static const PRInt32 kColorSchemeKTable[];
 };
 
 #endif /* nsCSSProps_h___ */

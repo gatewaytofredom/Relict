@@ -956,6 +956,7 @@ struct nsStyleVisibility : public nsStyleStruct {
   
   PRUint8 mDirection;                  // [inherited] see nsStyleConsts.h NS_STYLE_DIRECTION_*
   PRUint8   mVisible;                  // [inherited]
+  PRUint8   mColorScheme;              // [inherited] see nsStyleConsts.h NS_STYLE_COLOR_SCHEME_*
   nsCOMPtr<nsIAtom> mLangGroup;        // [inherited]
  
   PRBool IsVisible() const {

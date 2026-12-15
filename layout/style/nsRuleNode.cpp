@@ -3152,6 +3152,19 @@ nsRuleNode::ComputeVisibilityData(nsStyleStruct* aStartStruct,
     visibility->mVisible = parentVisibility->mVisible;
   }
 
+  // color-scheme: enum, inherit
+  if (eCSSUnit_Enumerated == displayData.mColorScheme.GetUnit()) {
+    visibility->mColorScheme = displayData.mColorScheme.GetIntValue();
+  }
+  else if (eCSSUnit_Initial == displayData.mColorScheme.GetUnit() ||
+           eCSSUnit_Normal == displayData.mColorScheme.GetUnit()) {
+    visibility->mColorScheme = NS_STYLE_COLOR_SCHEME_NORMAL;
+  }
+  else if (eCSSUnit_Inherit == displayData.mColorScheme.GetUnit()) {
+    inherited = PR_TRUE;
+    visibility->mColorScheme = parentVisibility->mColorScheme;
+  }
+
   // lang: string, inherit
   // this is not a real CSS property, it is a html attribute mapped to CSS struture
   if (eCSSUnit_String == displayData.mLang.GetUnit()) {

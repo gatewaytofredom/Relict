@@ -402,8 +402,115 @@ PRBool CSSParserImpl::ParseLightDarkColor(nsresult& aErrorCode, nsCSSValue& aVal
   if (!ok) {
     return PR_FALSE;
   }
-  // Default color-scheme in RetroZilla is light: resolve to <color1>.
-  aValue = lightVal;
+  nsCSSValue::Array* arr = nsCSSValue::Array::Create(3);
+  if (!arr) {
+    return PR_FALSE;
+  }
+  arr->Item(0).SetIntValue(NS_CSS_FUNC_LIGHT_DARK, eCSSUnit_Enumerated);
+  arr->Item(1) = lightVal;
+  arr->Item(2) = darkVal;
+  aValue.SetArrayValue(arr, eCSSUnit_Array);
+  return PR_TRUE;
+}
+
+static PRBool
+RZExtractFallbackColor(const nsCSSValue& aVal, nscolor& aOut)
+{
+  if (aVal.GetUnit() == eCSSUnit_Color) {
+    aOut = aVal.GetColorValue();
+    return PR_TRUE;
+  }
+  if (aVal.GetUnit() == eCSSUnit_String) {
+    nsAutoString s;
+    aVal.GetStringValue(s);
+    return NS_ColorNameToRGB(s, &aOut);
+  }
+  if (aVal.GetUnit() == eCSSUnit_Integer &&
+      aVal.GetIntValue() == NS_STYLE_COLOR_TRANSPARENT) {
+    aOut = NS_RGBA(0, 0, 0, 0);
+    return PR_TRUE;
+  }
+  if (aVal.GetUnit() == eCSSUnit_Array) {
+    nsCSSValue::Array* arr = aVal.GetArrayValue();
+    if (arr && arr->Count() == 3 &&
+        eCSSUnit_Enumerated == arr->Item(0).GetUnit() &&
+        NS_CSS_FUNC_LIGHT_DARK == arr->Item(0).GetIntValue()) {
+      return RZExtractFallbackColor(arr->Item(1), aOut);
+    }
+  }
+  return PR_FALSE;
+}
+
+PRBool CSSParserImpl::ParseColorScheme(nsresult& aErrorCode, nsCSSValue& aValue)
+{
+  if (ParseVariant(aErrorCode, aValue, VARIANT_INHERIT, nsnull)) {
+    return PR_TRUE;
+  }
+
+  PRBool hasNormal = PR_FALSE;
+  PRBool hasLight = PR_FALSE;
+  PRBool hasDark = PR_FALSE;
+  PRBool hasOnly = PR_FALSE;
+  PRBool onlyAfterScheme = PR_FALSE;
+  PRBool hasScheme = PR_FALSE;
+  PRInt32 count = 0;
+
+  for (;;) {
+    if (!GetToken(aErrorCode, PR_TRUE)) {
+      break;
+    }
+    if (eCSSToken_Ident != mToken.mType) {
+      UngetToken();
+      break;
+    }
+    if (mToken.mIdent.LowerCaseEqualsLiteral("normal")) {
+      if (count > 0) {
+        return PR_FALSE;
+      }
+      hasNormal = PR_TRUE;
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("only")) {
+      if (hasOnly || hasNormal) {
+        return PR_FALSE;
+      }
+      hasOnly = PR_TRUE;
+      if (hasScheme) {
+        onlyAfterScheme = PR_TRUE;
+      }
+    } else if (mToken.mIdent.LowerCaseEqualsLiteral("inherit") ||
+               mToken.mIdent.LowerCaseEqualsLiteral("initial") ||
+               mToken.mIdent.LowerCaseEqualsLiteral("unset") ||
+               mToken.mIdent.LowerCaseEqualsLiteral("revert") ||
+               mToken.mIdent.LowerCaseEqualsLiteral("revert-layer") ||
+               mToken.mIdent.LowerCaseEqualsLiteral("default")) {
+      return PR_FALSE;
+    } else {
+      if (hasNormal || onlyAfterScheme) {
+        return PR_FALSE;
+      }
+      if (mToken.mIdent.LowerCaseEqualsLiteral("light")) {
+        hasLight = PR_TRUE;
+      } else if (mToken.mIdent.LowerCaseEqualsLiteral("dark")) {
+        hasDark = PR_TRUE;
+      }
+      hasScheme = PR_TRUE;
+    }
+    ++count;
+  }
+
+  if (hasNormal) {
+    aValue.SetIntValue(NS_STYLE_COLOR_SCHEME_NORMAL, eCSSUnit_Enumerated);
+    return PR_TRUE;
+  }
+  if (!hasScheme) {
+    return PR_FALSE;
+  }
+  if (hasDark && !hasLight) {
+    aValue.SetIntValue(NS_STYLE_COLOR_SCHEME_DARK, eCSSUnit_Enumerated);
+  } else if (hasLight && hasDark) {
+    aValue.SetIntValue(NS_STYLE_COLOR_SCHEME_LIGHT_DARK, eCSSUnit_Enumerated);
+  } else {
+    aValue.SetIntValue(NS_STYLE_COLOR_SCHEME_LIGHT, eCSSUnit_Enumerated);
+  }
   return PR_TRUE;
 }
 
@@ -510,14 +617,7 @@ PRBool CSSParserImpl::ParseColorMixArg(nsresult& aErrorCode, nscolor& aColor,
   if (!ok) {
     return PR_FALSE;
   }
-  if (val.GetUnit() == eCSSUnit_Color) {
-    aColor = val.GetColorValue();
-  } else if (val.GetUnit() == eCSSUnit_String) {
-    nsAutoString s;
-    if (!NS_ColorNameToRGB(val.GetStringValue(s), &aColor)) {
-      return PR_FALSE;
-    }
-  } else {
+  if (!RZExtractFallbackColor(val, aColor)) {
     return PR_FALSE;
   }
   if (!GetToken(aErrorCode, PR_TRUE)) {
@@ -878,17 +978,7 @@ PRBool CSSParserImpl::ParseRelativeColor(nsresult& aErrorCode, PRInt32 aSpace,
     return PR_FALSE;
   }
   nscolor origin = NS_RGB(0, 0, 0);
-  if (originVal.GetUnit() == eCSSUnit_Color) {
-    origin = originVal.GetColorValue();
-  } else if (originVal.GetUnit() == eCSSUnit_String) {
-    nsAutoString name;
-    if (!NS_ColorNameToRGB(originVal.GetStringValue(name), &origin)) {
-      return PR_FALSE;
-    }
-  } else if (originVal.GetUnit() == eCSSUnit_Integer &&
-             originVal.GetIntValue() == NS_STYLE_COLOR_TRANSPARENT) {
-    origin = NS_RGBA(0, 0, 0, 0);
-  } else {
+  if (!RZExtractFallbackColor(originVal, origin)) {
     return PR_FALSE;
   }
 

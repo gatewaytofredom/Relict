@@ -627,6 +627,11 @@ CSS_KEY(screen, screen)
 CSS_KEY(soft-light, soft_light)
 CSS_KEY(space, space)
 
+/* RetroZilla: color-scheme keywords */
+CSS_KEY(light, light)
+CSS_KEY(dark, dark)
+CSS_KEY(only, only)
+
 #ifdef MOZ_SVG
 //CSS_KEY(all, all)
 CSS_KEY(alphabetic, alphabetic)

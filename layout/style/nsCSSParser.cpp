@@ -4499,6 +4499,8 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
                         nsCSSProps::kClearKTable);
   case eCSSProperty_color:
     return ParseVariant(aErrorCode, aValue, VARIANT_HC, nsnull);
+  case eCSSProperty_color_scheme:
+    return ParseColorScheme(aErrorCode, aValue);
   case eCSSProperty__webkit_text_fill_color:
     return ParseVariant(aErrorCode, aValue, VARIANT_HCK,
                         nsCSSProps::kBackgroundColorKTable);

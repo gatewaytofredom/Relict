@@ -479,6 +479,7 @@ protected:
   PRInt32 ParseChoice(nsresult& aErrorCode, nsCSSValue aValues[],
                       const nsCSSProperty aPropIDs[], PRInt32 aNumIDs);
   PRBool ParseColor(nsresult& aErrorCode, nsCSSValue& aValue);
+  PRBool ParseColorScheme(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseLightDarkColor(nsresult& aErrorCode, nsCSSValue& aValue);
   PRBool ParseLightDarkArg(nsresult& aErrorCode, nsCSSValue& aValue);
   // RetroZilla (card 166): color-mix()/oklch()/oklab() (CSS Color 4/5)

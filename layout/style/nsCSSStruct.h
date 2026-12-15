@@ -321,6 +321,7 @@ struct nsCSSDisplay : public nsCSSStruct  {
   nsCSSValue mTransitionDuration;
   nsCSSValue mTransitionTimingFunction;
   nsCSSValue mTransitionDelay;
+  nsCSSValue mColorScheme;
 };
 
 struct nsRuleDataDisplay : public nsCSSDisplay {

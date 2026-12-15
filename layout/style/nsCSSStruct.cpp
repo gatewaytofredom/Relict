@@ -544,7 +544,8 @@ nsCSSDisplay::nsCSSDisplay(const nsCSSDisplay& aCopy)
     mTransitionProperty(aCopy.mTransitionProperty),
     mTransitionDuration(aCopy.mTransitionDuration),
     mTransitionTimingFunction(aCopy.mTransitionTimingFunction),
-    mTransitionDelay(aCopy.mTransitionDelay)
+    mTransitionDelay(aCopy.mTransitionDelay),
+    mColorScheme(aCopy.mColorScheme)
     // end temp
 {
   MOZ_COUNT_CTOR(nsCSSDisplay);

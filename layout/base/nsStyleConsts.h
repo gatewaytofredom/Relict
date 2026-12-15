@@ -838,4 +838,10 @@
 #define NS_STYLE_BORDER_IMAGE_REPEAT_ROUND   2
 #define NS_STYLE_BORDER_IMAGE_REPEAT_SPACE   3
 
+// CSS Color Adjustment: color-scheme
+#define NS_STYLE_COLOR_SCHEME_NORMAL     0
+#define NS_STYLE_COLOR_SCHEME_LIGHT      1
+#define NS_STYLE_COLOR_SCHEME_DARK       2
+#define NS_STYLE_COLOR_SCHEME_LIGHT_DARK 3
+
 #endif /* nsStyleConsts_h___ */

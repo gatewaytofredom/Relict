@@ -310,6 +310,7 @@ private:
   nsresult GetBorderImageWidth(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetBorderImageOutset(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
   nsresult GetBorderImageRepeat(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
+  nsresult GetColorScheme(nsIFrame *aFrame, nsIDOMCSSValue** aValue);
 
   /* User interface properties */
   nsresult GetCursor(nsIFrame *aFrame, nsIDOMCSSValue** aValue);

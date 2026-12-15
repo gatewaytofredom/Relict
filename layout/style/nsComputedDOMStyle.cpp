@@ -2809,6 +2809,22 @@ nsComputedDOMStyle::GetMixBlendMode(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
 }
 
 nsresult
+nsComputedDOMStyle::GetColorScheme(nsIFrame *aFrame, nsIDOMCSSValue** aValue)
+{
+  nsROCSSPrimitiveValue *val = GetROCSSPrimitiveValue();
+  NS_ENSURE_TRUE(val, NS_ERROR_OUT_OF_MEMORY);
+  const nsStyleVisibility* visData = nsnull;
+  GetStyleData(eStyleStruct_Visibility, (const nsStyleStruct*&)visData, aFrame);
+  PRInt32 scheme = visData ? visData->mColorScheme : NS_STYLE_COLOR_SCHEME_NORMAL;
+  if (scheme == NS_STYLE_COLOR_SCHEME_LIGHT_DARK) {
+    val->SetString(NS_LITERAL_STRING("light dark"));
+  } else {
+    val->SetIdent(nsCSSProps::ValueToKeyword(scheme, nsCSSProps::kColorSchemeKTable));
+  }
+  return CallQueryInterface(val, aValue);
+}
+
+nsresult
 nsComputedDOMStyle::GetBorderImageProp(nsIFrame *aFrame, nsCSSProperty aProp,
                                        nsIDOMCSSValue** aValue)
 {
@@ -4526,7 +4542,8 @@ nsComputedDOMStyle::GetQueryablePropertyMap(PRUint32* aLength)
     COMPUTED_STYLE_MAP_ENTRY(border_image_slice,            BorderImageSlice),
     COMPUTED_STYLE_MAP_ENTRY(border_image_width,            BorderImageWidth),
     COMPUTED_STYLE_MAP_ENTRY(border_image_outset,           BorderImageOutset),
-    COMPUTED_STYLE_MAP_ENTRY(border_image_repeat,           BorderImageRepeat)
+    COMPUTED_STYLE_MAP_ENTRY(border_image_repeat,           BorderImageRepeat),
+    COMPUTED_STYLE_MAP_ENTRY(color_scheme,                  ColorScheme)
   };
 
   *aLength = NS_ARRAY_LENGTH(map);

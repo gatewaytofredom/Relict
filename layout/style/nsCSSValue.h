@@ -77,6 +77,7 @@ enum nsCSSUnit {
 #define NS_CSS_MATH_MUL    0x7ffffff8
 #define NS_CSS_MATH_DIV    0x7ffffff7
 #define NS_CSS_FUNC_FIT_CONTENT 0x7ffffff6
+#define NS_CSS_FUNC_LIGHT_DARK  0x7ffffff5
   eCSSUnit_URL          = 30,     // (nsCSSValue::URL*) value
   eCSSUnit_Image        = 31,     // (nsCSSValue::Image*) value
   eCSSUnit_Integer      = 50,     // (int) simple value

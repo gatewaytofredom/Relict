@@ -1932,6 +1932,13 @@ const PRInt32 nsCSSProps::kBorderImageRepeatKTable[] = {
   eCSSKeyword_UNKNOWN, -1
 };
 
+const PRInt32 nsCSSProps::kColorSchemeKTable[] = {
+  eCSSKeyword_normal, NS_STYLE_COLOR_SCHEME_NORMAL,
+  eCSSKeyword_light, NS_STYLE_COLOR_SCHEME_LIGHT,
+  eCSSKeyword_dark, NS_STYLE_COLOR_SCHEME_DARK,
+  eCSSKeyword_UNKNOWN, -1
+};
+
 static const nsCSSProperty gBorderImageSubpropTable[] = {
   eCSSProperty_border_image_source,
   eCSSProperty_border_image_slice,

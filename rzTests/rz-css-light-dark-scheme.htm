@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS light-dark() dynamic resolution against color-scheme</title>
+<style>
+  #ld-default {
+    color: light-dark(white, black);
+  }
+  #ld-light {
+    color-scheme: light;
+    color: light-dark(rgb(11, 22, 33), rgb(220, 230, 240));
+  }
+  #ld-dark {
+    color-scheme: dark;
+    color: light-dark(white, black);
+  }
+  #ld-dark-parent {
+    color-scheme: dark;
+  }
+  #ld-dark-child {
+    color: light-dark(rgb(1, 2, 3), rgb(4, 5, 6));
+    background-color: light-dark(rgb(10, 20, 30), rgb(40, 50, 60));
+    border: 1px solid light-dark(rgb(70, 80, 90), rgb(100, 110, 120));
+  }
+  #ld-override-light {
+    color-scheme: light;
+    color: light-dark(rgb(1, 2, 3), rgb(4, 5, 6));
+  }
+  #ld-both {
+    color-scheme: light dark;
+    color: light-dark(rgb(15, 25, 35), rgb(215, 225, 235));
+  }
+  #ld-nested {
+    color-scheme: dark;
+    color: light-dark(light-dark(rgb(1, 1, 1), rgb(2, 2, 2)),
+                      light-dark(rgb(3, 3, 3), rgb(4, 4, 4)));
+  }
+</style>
+</head>
+<body>
+<div id="ld-default">default</div>
+<div id="ld-light">light</div>
+<div id="ld-dark">dark</div>
+<div id="ld-dark-parent">
+  <div id="ld-dark-child">child</div>
+  <div id="ld-override-light">override</div>
+</div>
+<div id="ld-both">both</div>
+<div id="ld-nested">nested</div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function cs(id, prop) {
+    return getComputedStyle(document.getElementById(id), null)
+           .getPropertyValue(prop);
+  }
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+
+  try {
+    var defCol = cs("ld-default", "color");
+    var lightCol = cs("ld-light", "color");
+    assert("light-dark-light",
+           defCol === "rgb(255, 255, 255)" && lightCol === "rgb(11, 22, 33)",
+           "default=" + defCol + ", light=" + lightCol);
+
+    var darkCol = cs("ld-dark", "color");
+    assert("light-dark-dark",
+           darkCol === "rgb(0, 0, 0)",
+           "color-scheme: dark light-dark(white, black)=" + darkCol);
+
+    var childCol = cs("ld-dark-child", "color");
+    assert("light-dark-inherited",
+           childCol === "rgb(4, 5, 6)",
+           "inherited color-scheme: dark child color=" + childCol);
+
+    var ovCol = cs("ld-override-light", "color");
+    assert("light-dark-override-light",
+           ovCol === "rgb(1, 2, 3)",
+           "child color-scheme: light override=" + ovCol);
+
+    var bothCol = cs("ld-both", "color");
+    assert("light-dark-light-dark",
+           bothCol === "rgb(15, 25, 35)",
+           "color-scheme: light dark=" + bothCol);
+
+    var childBg = cs("ld-dark-child", "background-color");
+    var childBorder = cs("ld-dark-child", "border-top-color");
+    assert("light-dark-background-border",
+           childBg === "rgb(40, 50, 60)" && childBorder === "rgb(100, 110, 120)",
+           "bg=" + childBg + ", border=" + childBorder);
+
+    var nestCol = cs("ld-nested", "color");
+    assert("light-dark-nested",
+           nestCol === "rgb(4, 4, 4)",
+           "nested light-dark() in dark mode=" + nestCol);
+  } catch (e) {
+    assert("exception", false, String(e));
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

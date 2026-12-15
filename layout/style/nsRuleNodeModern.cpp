@@ -893,6 +893,23 @@ PRBool SetColor(const nsCSSValue& aValue, const nscolor aParentColor,
     result = PR_TRUE;
     aInherited = PR_TRUE;
   }
+  else if (eCSSUnit_Array == unit) {
+    nsCSSValue::Array* arr = aValue.GetArrayValue();
+    if (arr && arr->Count() == 3 &&
+        eCSSUnit_Enumerated == arr->Item(0).GetUnit() &&
+        NS_CSS_FUNC_LIGHT_DARK == arr->Item(0).GetIntValue()) {
+      aInherited = PR_TRUE;
+      PRBool isDark = PR_FALSE;
+      if (aContext) {
+        const nsStyleVisibility* vis = aContext->GetStyleVisibility();
+        if (vis && vis->mColorScheme == NS_STYLE_COLOR_SCHEME_DARK) {
+          isDark = PR_TRUE;
+        }
+      }
+      result = SetColor(arr->Item(isDark ? 2 : 1), aParentColor,
+                        aPresContext, aContext, aResult, aInherited);
+    }
+  }
   return result;
 }
 

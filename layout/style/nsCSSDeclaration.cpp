@@ -441,6 +441,16 @@ PRBool nsCSSDeclaration::AppendCSSValueToString(nsCSSProperty aProperty, const n
         aResult.Append(PRUnichar(')'));
         return PR_TRUE;
       }
+      if (array->Count() == 3 &&
+          eCSSUnit_Enumerated == array->Item(0).GetUnit() &&
+          NS_CSS_FUNC_LIGHT_DARK == array->Item(0).GetIntValue()) {
+        aResult.AppendLiteral("light-dark(");
+        AppendCSSValueToString(aProperty, array->Item(1), aResult);
+        aResult.AppendLiteral(", ");
+        AppendCSSValueToString(aProperty, array->Item(2), aResult);
+        aResult.Append(PRUnichar(')'));
+        return PR_TRUE;
+      }
       if (array->Count() >= 2 &&
           eCSSUnit_Enumerated == array->Item(0).GetUnit()) {
         PRInt32 mathFn = array->Item(0).GetIntValue();

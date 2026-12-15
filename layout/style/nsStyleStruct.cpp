@@ -1652,12 +1652,14 @@ nsStyleVisibility::nsStyleVisibility(nsPresContext* aPresContext)
 
   mLangGroup = aPresContext->GetLangGroup();
   mVisible = NS_STYLE_VISIBILITY_VISIBLE;
+  mColorScheme = NS_STYLE_COLOR_SCHEME_NORMAL;
 }
 
 nsStyleVisibility::nsStyleVisibility(const nsStyleVisibility& aSource)
 {
   mDirection = aSource.mDirection;
   mVisible = aSource.mVisible;
+  mColorScheme = aSource.mColorScheme;
   mLangGroup = aSource.mLangGroup;
 } 
 
@@ -1666,6 +1668,9 @@ nsChangeHint nsStyleVisibility::CalcDifference(const nsStyleVisibility& aOther) 
   if ((mDirection == aOther.mDirection) &&
       (mLangGroup == aOther.mLangGroup)) {
     if ((mVisible == aOther.mVisible)) {
+      if (mColorScheme != aOther.mColorScheme) {
+        return NS_STYLE_HINT_VISUAL;
+      }
       return NS_STYLE_HINT_NONE;
     }
     if ((NS_STYLE_VISIBILITY_COLLAPSE == mVisible) || 
