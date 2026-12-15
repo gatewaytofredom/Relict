@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS font-weight: revert and relative bolder/lighter computed style</title>
+<style>
+  .w100 { font-weight: 100; }
+  .w400 { font-weight: 400; }
+  .w600 { font-weight: 600; }
+  .w700 { font-weight: 700; }
+  .w900 { font-weight: 900; }
+  .bolder { font-weight: bolder; }
+  .lighter { font-weight: lighter; }
+  .normal { font-weight: normal; }
+  .bold { font-weight: bold; }
+</style>
+</head>
+<body>
+<pre id="out"></pre>
+
+<b id="rev-b" style="font-weight: 400; font-weight: revert;">reverted bold</b>
+<b id="plain-b">plain bold</b>
+<b><b id="nested-b">nested bold</b></b>
+
+<div class="w100"><span id="b100" class="bolder">b100</span><span id="l100" class="lighter">l100</span></div>
+<div class="w400"><span id="b400" class="bolder">b400</span><span id="l400" class="lighter">l400</span></div>
+<div class="w600"><span id="b600" class="bolder">b600</span><span id="l600" class="lighter">l600</span></div>
+<div class="w700"><span id="b700" class="bolder">b700</span><span id="l700" class="lighter">l700</span></div>
+<div class="w900"><span id="b900" class="bolder">b900</span><span id="l900" class="lighter">l900</span></div>
+
+<span id="kw-normal" class="normal">normal</span>
+<span id="kw-bold" class="bold">bold</span>
+
+<script>
+(function() {
+  var out = [];
+  function assertEq(id, actual, expected, msg) {
+    var ok = (actual === expected);
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg +
+             " (expected=" + expected + ", got=" + actual + ")");
+  }
+  function fw(id) {
+    return getComputedStyle(document.getElementById(id), null).fontWeight;
+  }
+
+  try {
+    assertEq("revert-b-font-weight", fw("rev-b"), "700",
+             "<b style='font-weight: 400; font-weight: revert;'> computes to 700");
+    assertEq("plain-b-font-weight", fw("plain-b"), "700",
+             "plain <b> computes to 700");
+    assertEq("nested-b-font-weight", fw("nested-b"), "900",
+             "nested <b><b> computes to 900");
+
+    assertEq("bolder-from-100", fw("b100"), "400", "bolder from 100 -> 400");
+    assertEq("bolder-from-400", fw("b400"), "700", "bolder from 400 -> 700");
+    assertEq("bolder-from-600", fw("b600"), "900", "bolder from 600 -> 900");
+    assertEq("bolder-from-700", fw("b700"), "900", "bolder from 700 -> 900");
+    assertEq("bolder-from-900", fw("b900"), "900", "bolder from 900 -> 900");
+
+    assertEq("lighter-from-100", fw("l100"), "100", "lighter from 100 -> 100");
+    assertEq("lighter-from-400", fw("l400"), "100", "lighter from 400 -> 100");
+    assertEq("lighter-from-600", fw("l600"), "400", "lighter from 600 -> 400");
+    assertEq("lighter-from-700", fw("l700"), "400", "lighter from 700 -> 400");
+    assertEq("lighter-from-900", fw("l900"), "700", "lighter from 900 -> 700");
+
+    assertEq("keyword-normal", fw("kw-normal"), "400", "normal -> 400");
+    assertEq("keyword-bold", fw("kw-bold"), "700", "bold -> 700");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

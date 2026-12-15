@@ -912,6 +912,56 @@ nsComputedDOMStyle::GetFontStyle(nsIFrame *aFrame,
   return CallQueryInterface(val, aValue);
 }
 
+static PRInt32
+ResolveComputedFontWeight(PRInt32 aWeight)
+{
+  if (aWeight < 100) {
+    aWeight = 100;
+  } else if (aWeight > 900) {
+    aWeight = 900;
+  }
+
+  PRInt32 remainder = aWeight % 100;
+  if (remainder == 0) {
+    return aWeight;
+  }
+
+  // nsRuleNode::ComputeFontData encodes bolder/lighter as +/-1 steps
+  // in the ones digit (e.g. 401 for <b>, 699 for lighter on 700).
+  PRInt32 base = (aWeight / 100) * 100;
+  PRInt32 steps;
+  if (remainder <= 50) {
+    steps = remainder;
+    while (steps > 0) {
+      if (base < 400) {
+        base = 400;
+      } else if (base < 600) {
+        base = 700;
+      } else {
+        base = 900;
+        break;
+      }
+      steps--;
+    }
+  } else {
+    base += 100;
+    steps = 100 - remainder;
+    while (steps > 0) {
+      if (base > 700) {
+        base = 700;
+      } else if (base > 500) {
+        base = 400;
+      } else {
+        base = 100;
+        break;
+      }
+      steps--;
+    }
+  }
+
+  return base;
+}
+
 nsresult
 nsComputedDOMStyle::GetFontWeight(nsIFrame *aFrame,
                                   nsIDOMCSSValue** aValue)
@@ -923,14 +973,7 @@ nsComputedDOMStyle::GetFontWeight(nsIFrame *aFrame,
   GetStyleData(eStyleStruct_Font, (const nsStyleStruct*&)font, aFrame);
 
   if (font) {
-    const nsAFlatCString& str_weight=
-      nsCSSProps::ValueToKeyword(font->mFont.weight,
-                                 nsCSSProps::kFontWeightKTable);
-    if (!str_weight.IsEmpty()) {
-      val->SetIdent(str_weight);
-    } else {
-      val->SetNumber(font->mFont.weight);
-    }
+    val->SetNumber(ResolveComputedFontWeight(font->mFont.weight));
   }
 
   return CallQueryInterface(val, aValue);
