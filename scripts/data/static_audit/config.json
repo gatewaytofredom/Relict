@@ -1,0 +1,148 @@
+{
+  "_comment": "Configuration for scripts/static_audit.py. Paths are repo-relative prefixes.",
+  "upstream": {
+    "remote_ref": "origin/master",
+    "base_commit": "e24fed2c1a0f2701ca2916341c088862e6d49e63",
+    "note": "origin/master mirrors rn10950/RetroZilla; e24fed2c ('enable updater for 2.3') is the merge-base of nightly and origin/master and is the fallback when the remote ref is absent."
+  },
+  "source_exts": [
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".h",
+    ".hh",
+    ".hpp",
+    ".hxx",
+    ".tbl"
+  ],
+  "tu_exts": [
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx"
+  ],
+  "canary_dir": "tests/fixtures/static_audit/canary",
+  "canary_note": "Planted-bug fixtures are analyzed only by --canary; they are excluded from diff scopes so the canary cannot fail ordinary runs.",
+  "tiers": {
+    "_comment": "tier1: code that parses untrusted network or page input (RCE surface). tier3: tooling, tests, installers. Everything else is tier2.",
+    "tier1": [
+      "netwerk/",
+      "parser/",
+      "js/src/",
+      "js/jsd/",
+      "modules/libpr0n/",
+      "modules/libimg/",
+      "modules/brotli/",
+      "modules/zlib/",
+      "jpeg/",
+      "layout/style/",
+      "content/html/",
+      "content/base/",
+      "content/svg/",
+      "content/canvas/",
+      "dom/src/",
+      "security/nss/lib/ssl/",
+      "security/nss/lib/freebl/",
+      "security/manager/ssl/",
+      "gfx/cairo/",
+      "caps/",
+      "db/sqlite3/",
+      "security/nss/lib/sqlite/"
+    ],
+    "tier3": [
+      "build/",
+      "fuzz/",
+      "gfx/tests/",
+      "xpinstall/wizard/",
+      "xpinstall/cleanup/",
+      "security/nss/cmd/",
+      "tests/",
+      "rzTests/",
+      "tools/"
+    ]
+  },
+  "vendored": [
+    "modules/brotli/",
+    "modules/zlib/",
+    "jpeg/",
+    "modules/libimg/png/",
+    "gfx/cairo/",
+    "security/nss/",
+    "db/sqlite3/",
+    "db/mork/"
+  ],
+  "templates": {
+    "_comment": "Fallback compile context for fork TUs that no configured Makefile builds. Each entry borrows the flags of a real objdir directory and adds the source directory to the include path. fidelity=dir-template marks these in the compile database.",
+    "fuzz/": {
+      "platform": "linux",
+      "dir": "layout/build",
+      "lang_dirs": {
+        "c": "js/src"
+      }
+    },
+    "gfx/tests/": {
+      "platform": "linux",
+      "dir": "gfx/src"
+    }
+  },
+  "synthesized": {
+    "_comment": "Exact commands for TUs compiled outside the Makefile system. Source: the cross wrapper build/mingw32-cross/i686-w64-mingw32-gcc and the usage comment in test_mingw_crt_compat.c.",
+    "build/mingw32-cross/mingw_crt_compat.c": {
+      "platform": "win32",
+      "args": [
+        "i686-w64-mingw32-gcc",
+        "-march=pentium2",
+        "-mtune=pentium2",
+        "-mno-sse",
+        "-mno-sse2",
+        "-O2"
+      ]
+    },
+    "build/mingw32-cross/test_mingw_crt_compat.c": {
+      "platform": "linux",
+      "args": [
+        "gcc",
+        "-Wall",
+        "-Wextra",
+        "-O2"
+      ]
+    }
+  },
+  "included_sources": {
+    "_comment": "Source files that are #included by another TU instead of compiled alone. They are analyzed through the including TU; findings map back to their own path.",
+    "security/nss/lib/freebl/unix_rand.c": {
+      "via": "security/nss/lib/freebl/sysrand.c",
+      "platform": "linux"
+    },
+    "xpcom/obsolete/nsFileSpecWin.cpp": {
+      "via": "xpcom/obsolete/nsFileSpec.cpp",
+      "platform": "win32"
+    }
+  },
+  "parent_vars": {
+    "_comment": "Variables a parent Makefile passes to sub-makes on the command line (LOOP_OVER_DIRS). A leaf dry run must receive them too. Values are read from the parent objdir Makefile at extraction time.",
+    "modules/libpr0n/": {
+      "from": "modules/libpr0n",
+      "vars": [
+        "MOZ_IMG_DECODERS"
+      ]
+    }
+  },
+  "unbuildable": {
+    "_comment": "TUs no available toolchain can compile. They are still covered by Layer D (pattern rules) and listed as a coverage gap in every report.",
+    "modules/libpr0n/decoders/icon/os2/": "OS/2-only (no OS/2 toolchain or headers on this host)",
+    "modules/libpr0n/decoders/icon/gtk/": "needs libgnome/libgnomeui headers, which this host lacks (the Linux objdir never builds it either)",
+    "xpinstall/wizard/windows/test/": "uses Windows backslash #include paths (..\\\\setup\\\\xpistub.h) that no POSIX-hosted compiler resolves"
+  },
+  "win32_markers": [
+    "/windows/",
+    "/win/",
+    "/win32/",
+    "Win.cpp",
+    "Win.c",
+    "Win_mmx.c",
+    "WinCompositor.cpp",
+    "PerfWin.cpp"
+  ]
+}
