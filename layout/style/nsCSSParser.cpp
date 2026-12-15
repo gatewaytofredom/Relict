@@ -2073,7 +2073,6 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
             if (newSel) {
               nsSelectorParsingStatus st = sub->ParseSelector(subErr, *newSel);
               PRBool valid = (eSelectorParsingStatus_Done == st) &&
-                             sub->GetToken(subErr, PR_TRUE) &&
                              sub->mToken.IsSymbol('{');
               if (valid) {
                 nsAtomStringList* plist = newSel->mPseudoClassList;
