@@ -192,7 +192,9 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSParseNode *rhs, *body, *block, *whilePn, *loopBody, *ifPn, *thenBlk;
     JSParseNode *elseBlk, *objLit, *cond, *callN, *tern, *if2, *if3, *semi;
     JSParseNode *assign, *lhsT, *lhsE, *brk, *brk2, *plus, *elem2, *dot;
-    JSAtom *ofAtom, *cAtom, *fAtom, *itAtom, *iAtom, *rAtom, *atIterAtom;
+    JSParseNode *tryPn, *finBlk, *finIf, *finThen, *finCall, *finNotD;
+    JSAtom *ofAtom, *cAtom, *fAtom, *itAtom, *iAtom, *rAtom, *dAtom;
+    JSAtom *retAtom, *returnAtom, *atIterAtom;
     JSAtom *callAtom, *doneAtom, *valueAtom, *lengthAtom, *nextAtom;
     char nbuf[32];
     static jsint forOfCounter = 0;
@@ -217,13 +219,18 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     itAtom = js_Atomize(cx, "it", 2, 0);
     iAtom = js_Atomize(cx, "i", 1, 0);
     rAtom = js_Atomize(cx, "r", 1, 0);
+    dAtom = js_Atomize(cx, "d", 1, 0);
+    retAtom = js_Atomize(cx, "ret", 3, 0);
+    returnAtom = js_Atomize(cx, "return", 6, 0);
     atIterAtom = js_Atomize(cx, "@@iterator", 10, 0);
     callAtom = js_Atomize(cx, "call", 4, 0);
     doneAtom = js_Atomize(cx, "done", 4, 0);
     valueAtom = js_Atomize(cx, "value", 5, 0);
     lengthAtom = js_Atomize(cx, "length", 6, 0);
     nextAtom = js_Atomize(cx, "next", 4, 0);
-    if (!ofAtom)
+    if (!ofAtom || !cAtom || !fAtom || !itAtom || !iAtom || !rAtom ||
+        !dAtom || !retAtom || !returnAtom || !atIterAtom || !callAtom ||
+        !doneAtom || !valueAtom || !lengthAtom || !nextAtom)
         return NULL;
 
     block = NewParseNode(cx, ts, PN_LIST, tc);
@@ -327,6 +334,19 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         FOROF_SEMI(assign);
     }
 
+    /* $ofN.d = 0; (0 = iterator active, 1 = done or next() threw) */
+    {
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), dAtom, JSOP_GETPROP);
+        JSParseNode *num0 = ForOfNumNode(cx, ts, tc, 0);
+        if (!lhs_ || !num0)
+            return NULL;
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, num0);
+        if (!assign)
+            return NULL;
+        FOROF_SEMI(assign);
+    }
+
     /* keep the loop variable's declaration */
     if (isDecl) {
         lhs->pn_extra |= PNX_FORINVAR;
@@ -384,7 +404,21 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     elseBlk->pn_type = TOK_LC;
     PN_INIT_LIST(elseBlk);
 
-    /* then: $ofN.r = $ofN.it.next(); */
+    /* then: $ofN.d = 1; $ofN.r = $ofN.it.next(); $ofN.d = 0; */
+    {
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), dAtom, JSOP_GETPROP);
+        JSParseNode *num1 = ForOfNumNode(cx, ts, tc, 1);
+        if (!lhs_ || !num1)
+            return NULL;
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, num1);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(thenBlk, semi);
+    }
     callN = NewParseNode(cx, ts, PN_LIST, tc);
     if (!callN)
         return NULL;
@@ -405,8 +439,22 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
       semi->pn_type = TOK_SEMI;
       semi->pn_kid = assign;
       PN_APPEND(thenBlk, semi); }
+    {
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), dAtom, JSOP_GETPROP);
+        JSParseNode *num0 = ForOfNumNode(cx, ts, tc, 0);
+        if (!lhs_ || !num0)
+            return NULL;
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, num0);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(thenBlk, semi);
+    }
 
-    /* then: if ($ofN.r.done) break; */
+    /* then: if ($ofN.r.done) { $ofN.d = 1; break; } */
     if2 = NewParseNode(cx, ts, PN_TERNARY, tc);
     brk = NewParseNode(cx, ts, PN_NULLARY, tc);
     if (!if2 || !brk)
@@ -417,7 +465,25 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     brk->pn_atom = NULL;
     brk->pn_kid = NULL;
     brk->pn_kid3 = NULL;
-    if2->pn_kid2 = brk;
+    {
+        JSParseNode *doneBlk = NewParseNode(cx, ts, PN_LIST, tc);
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), dAtom, JSOP_GETPROP);
+        JSParseNode *num1 = ForOfNumNode(cx, ts, tc, 1);
+        if (!doneBlk || !lhs_ || !num1)
+            return NULL;
+        doneBlk->pn_type = TOK_LC;
+        PN_INIT_LIST(doneBlk);
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, num1);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(doneBlk, semi);
+        PN_APPEND(doneBlk, brk);
+        if2->pn_kid2 = doneBlk;
+    }
     if2->pn_kid3 = NULL;
     PN_APPEND(thenBlk, if2);
 
@@ -484,6 +550,99 @@ ParseForOf(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     PN_APPEND(loopBody, ifPn);
     PN_APPEND(loopBody, body);
     whilePn->pn_right = loopBody;
+
+    /*
+     * Build try { whilePn } finally { if ($ofN.it && !$ofN.d) { ... } }.
+     * Append tryPn before whilePn so PN_LAST(block) remains whilePn for
+     * jsparse.c's ForLetBodyPerIterationDesugar; jsemit.c's TOK_LC handler
+     * splices whilePn into tryPn->pn_kid1 at emit time.
+     */
+    tryPn = NewParseNode(cx, ts, PN_TERNARY, tc);
+    finBlk = NewParseNode(cx, ts, PN_LIST, tc);
+    finIf = NewParseNode(cx, ts, PN_TERNARY, tc);
+    finThen = NewParseNode(cx, ts, PN_LIST, tc);
+    finNotD = NewParseNode(cx, ts, PN_UNARY, tc);
+    if (!tryPn || !finBlk || !finIf || !finThen || !finNotD)
+        return NULL;
+    finNotD->pn_type = TOK_UNARYOP;
+    finNotD->pn_op = JSOP_NOT;
+    finNotD->pn_kid = FOROF_DOT(FOROF_NAME(JSOP_NAME), dAtom, JSOP_GETPROP);
+    cond = NewBinary(cx, TOK_AND, JSOP_AND,
+                     FOROF_DOT(FOROF_NAME(JSOP_NAME), itAtom, JSOP_GETPROP),
+                     finNotD, tc);
+    if (!finNotD->pn_kid || !cond)
+        return NULL;
+    finThen->pn_type = TOK_LC;
+    PN_INIT_LIST(finThen);
+
+    /* $ofN.ret = $ofN.it.return; */
+    {
+        JSParseNode *lhs_ = FOROF_DOT(FOROF_NAME(JSOP_NAME), retAtom, JSOP_GETPROP);
+        JSParseNode *rhs_ = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), itAtom, JSOP_GETPROP),
+                                      returnAtom, JSOP_GETPROP);
+        if (!lhs_ || !rhs_)
+            return NULL;
+        lhs_->pn_op = JSOP_SETPROP;
+        assign = FOROF_ASSIGN(lhs_, rhs_);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        if (!assign || !semi)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = assign;
+        PN_APPEND(finThen, semi);
+    }
+
+    /* if (typeof $ofN.ret === "function") $ofN.ret.call($ofN.it); */
+    {
+        JSParseNode *typeofN, *strN, *dotN, *itArg, *ifFin;
+        typeofN = NewParseNode(cx, ts, PN_UNARY, tc);
+        strN = ForOfStrNode(cx, ts, tc, "function");
+        finCall = NewParseNode(cx, ts, PN_LIST, tc);
+        dotN = FOROF_DOT(FOROF_DOT(FOROF_NAME(JSOP_NAME), retAtom, JSOP_GETPROP),
+                         callAtom, JSOP_GETPROP);
+        itArg = FOROF_DOT(FOROF_NAME(JSOP_NAME), itAtom, JSOP_GETPROP);
+        if (!typeofN || !strN || !finCall || !dotN || !itArg)
+            return NULL;
+        typeofN->pn_type = TOK_UNARYOP;
+        typeofN->pn_op = JSOP_TYPEOF;
+        typeofN->pn_kid = FOROF_DOT(FOROF_NAME(JSOP_NAME), retAtom, JSOP_GETPROP);
+        if (!typeofN->pn_kid)
+            return NULL;
+        finCall->pn_type = TOK_LP;
+        finCall->pn_op = JSOP_CALL;
+        PN_INIT_LIST_1(finCall, dotN);
+        PN_APPEND(finCall, itArg);
+        semi = NewParseNode(cx, ts, PN_UNARY, tc);
+        ifFin = NewParseNode(cx, ts, PN_TERNARY, tc);
+        if (!semi || !ifFin)
+            return NULL;
+        semi->pn_type = TOK_SEMI;
+        semi->pn_kid = finCall;
+        ifFin->pn_type = TOK_IF;
+        ifFin->pn_kid1 = NewBinary(cx, TOK_EQOP, JSOP_NEW_EQ, typeofN, strN, tc);
+        ifFin->pn_kid2 = semi;
+        ifFin->pn_kid3 = NULL;
+        if (!ifFin->pn_kid1)
+            return NULL;
+        PN_APPEND(finThen, ifFin);
+    }
+
+    finIf->pn_type = TOK_IF;
+    finIf->pn_kid1 = cond;
+    finIf->pn_kid2 = finThen;
+    finIf->pn_kid3 = NULL;
+    finBlk->pn_type = TOK_LC;
+    PN_INIT_LIST(finBlk);
+    PN_APPEND(finBlk, finIf);
+
+    tryPn->pn_type = TOK_TRY;
+    tryPn->pn_op = JSOP_NOP;
+    tryPn->pn_kid1 = NULL;
+    tryPn->pn_kid2 = NULL;
+    tryPn->pn_kid3 = finBlk;
+    tc->tryCount += 2;
+
+    PN_APPEND(block, tryPn);
     PN_APPEND(block, whilePn);
     return block;
 }

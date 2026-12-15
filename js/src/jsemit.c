@@ -4935,6 +4935,12 @@ js_EmitTree(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
 
         js_PushStatement(&cg->treeContext, &stmtInfo, STMT_BLOCK, top);
         for (pn2 = pn->pn_head; pn2; pn2 = pn2->pn_next) {
+            if (pn2->pn_type == TOK_TRY && !pn2->pn_kid1 &&
+                pn2->pn_next && pn2->pn_next->pn_type == TOK_WHILE) {
+                pn2->pn_kid1 = pn2->pn_next;
+                pn2->pn_next = pn2->pn_kid1->pn_next;
+                pn2->pn_kid1->pn_next = NULL;
+            }
             if (!js_EmitTree(cx, cg, pn2))
                 return JS_FALSE;
         }
