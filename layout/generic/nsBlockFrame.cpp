@@ -1548,15 +1548,20 @@ nsBlockFrame::ComputeFinalSize(const nsHTMLReflowState& aReflowState,
     if (aState.GetFlag(BRS_SHRINKWRAPWIDTH) && aState.GetFlag(BRS_NEEDRESIZEREFLOW)) {
       // If the closest block ancestor (and anything in between) is also
       // shrink wrap width, then we don't need to do this, because it
-      // will reflow us after it calculates the final width
+      // will reflow us after it calculates the final width. An independent
+      // shrink-wrap root (float, abspos, or inline-block with its own space
+      // manager) determines its own final width and must rewrap itself.
       PRBool rewrap = PR_TRUE;
-      for (const nsHTMLReflowState *prs = aReflowState.parentReflowState;
-           prs && prs->mComputedWidth == NS_SHRINKWRAPWIDTH;
-           prs = prs->parentReflowState) {
-        if (prs->frame->GetType() == nsLayoutAtoms::blockFrame ||
-            prs->frame->GetType() == nsLayoutAtoms::areaFrame) {
-          rewrap = PR_FALSE;
-          break;
+      PRUint32 shrinkWrapMask = NS_BLOCK_SHRINK_WRAP | NS_BLOCK_SPACE_MGR;
+      if (shrinkWrapMask != (shrinkWrapMask & mState)) {
+        for (const nsHTMLReflowState *prs = aReflowState.parentReflowState;
+             prs && prs->mComputedWidth == NS_SHRINKWRAPWIDTH;
+             prs = prs->parentReflowState) {
+          if (prs->frame->GetType() == nsLayoutAtoms::blockFrame ||
+              prs->frame->GetType() == nsLayoutAtoms::areaFrame) {
+            rewrap = PR_FALSE;
+            break;
+          }
         }
       }
       if (rewrap) {

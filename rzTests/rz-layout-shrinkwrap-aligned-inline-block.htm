@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Shrink-to-fit width with centered or right-aligned inline-blocks</title>
+<style>
+  body { margin: 8px; font: 16px/1.2 sans-serif; }
+  .cb { position: relative; width: 700px; height: 48px; margin-bottom: 8px; background: #f4f4f4; }
+  .abs-center { position: absolute; left: 0; top: 0; text-align: center; background: #ccf; }
+  .abs-plain { position: absolute; left: 0; top: 0; background: #cfc; }
+  .ib { display: inline-block; }
+  .ib-right { display: inline-block; text-align: right; background: #fcc; }
+  .float-cb { width: 700px; overflow: hidden; margin-bottom: 8px; background: #f4f4f4; }
+  .float-center { float: left; text-align: center; background: #ccf; }
+  .explicit-center { width: 400px; text-align: center; margin-bottom: 8px; background: #eee; }
+</style>
+</head>
+<body>
+
+<div class="cb">
+  <span class="abs-center" id="abs-center-outer"><span class="ib" id="abs-center-ib">X</span></span>
+</div>
+
+<div class="cb">
+  <span class="abs-plain" id="abs-right-outer"><span class="ib-right" id="abs-right-mid"><span class="ib" id="abs-right-inner">X</span></span></span>
+</div>
+
+<div class="float-cb">
+  <div class="float-center" id="float-center-outer"><span class="ib" id="float-center-ib">X</span></div>
+</div>
+
+<div class="explicit-center" id="explicit-outer">
+  <span class="ib" id="explicit-ib">X</span>
+</div>
+
+<div class="cb" style="height: 60px;">
+  <span class="abs-plain" id="multi-outer"><span class="ib-right" id="multi-ib"><span id="multi-short">X</span><br><span id="multi-wide">WIDE CONTENT LINE</span></span></span>
+</div>
+
+<div class="cb">
+  <span class="abs-center" id="blockchild-outer"><span class="ib" id="blockchild-ib"><div id="blockchild-div">X</div></span></span>
+</div>
+
+<div id="results"></div>
+<script>
+function check(id, cond, msg) {
+  var el = document.createElement("div");
+  el.textContent = (cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg;
+  document.getElementById("results").appendChild(el);
+}
+
+window.addEventListener("load", function() {
+  var absOuter = document.getElementById("abs-center-outer").getBoundingClientRect();
+  var absIb = document.getElementById("abs-center-ib").getBoundingClientRect();
+  check("abs-center",
+        absOuter.width > 0 && absOuter.width < 80 &&
+        absIb.width > 0 && absIb.width < 80 &&
+        Math.abs(absOuter.width - absIb.width) <= 2,
+        "outer=" + absOuter.width.toFixed(1) + " ib=" + absIb.width.toFixed(1));
+
+  var rightOuter = document.getElementById("abs-right-outer").getBoundingClientRect();
+  var rightMid = document.getElementById("abs-right-mid").getBoundingClientRect();
+  var rightInner = document.getElementById("abs-right-inner").getBoundingClientRect();
+  check("abs-right-nested",
+        rightOuter.width > 0 && rightOuter.width < 80 &&
+        rightMid.width > 0 && rightMid.width < 80 &&
+        rightInner.width > 0 && rightInner.width < 80 &&
+        Math.abs(rightOuter.width - rightInner.width) <= 2,
+        "outer=" + rightOuter.width.toFixed(1) + " mid=" + rightMid.width.toFixed(1) + " inner=" + rightInner.width.toFixed(1));
+
+  var floatOuter = document.getElementById("float-center-outer").getBoundingClientRect();
+  var floatIb = document.getElementById("float-center-ib").getBoundingClientRect();
+  check("float-center",
+        floatOuter.width > 0 && floatOuter.width < 80 &&
+        floatIb.width > 0 && floatIb.width < 80 &&
+        Math.abs(floatOuter.width - floatIb.width) <= 2,
+        "outer=" + floatOuter.width.toFixed(1) + " ib=" + floatIb.width.toFixed(1));
+
+  var expOuter = document.getElementById("explicit-outer").getBoundingClientRect();
+  var expIb = document.getElementById("explicit-ib").getBoundingClientRect();
+  var expOuterCenter = (expOuter.left + expOuter.right) / 2;
+  var expIbCenter = (expIb.left + expIb.right) / 2;
+  check("explicit-width-centered",
+        Math.abs(expOuter.width - 400) <= 2 &&
+        expIb.width > 0 && expIb.width < 80 &&
+        Math.abs(expIbCenter - expOuterCenter) <= 3,
+        "outerW=" + expOuter.width.toFixed(1) + " ibW=" + expIb.width.toFixed(1) +
+        " outerCenter=" + expOuterCenter.toFixed(1) + " ibCenter=" + expIbCenter.toFixed(1));
+
+  var multiOuter = document.getElementById("multi-outer").getBoundingClientRect();
+  var multiIb = document.getElementById("multi-ib").getBoundingClientRect();
+  var multiShort = document.getElementById("multi-short").getBoundingClientRect();
+  var multiWide = document.getElementById("multi-wide").getBoundingClientRect();
+  check("nested-right-multiline",
+        multiOuter.width < 350 &&
+        Math.abs(multiOuter.width - multiWide.width) <= 4 &&
+        Math.abs(multiShort.right - multiIb.right) <= 3,
+        "outerW=" + multiOuter.width.toFixed(1) + " wideW=" + multiWide.width.toFixed(1) +
+        " shortRight=" + multiShort.right.toFixed(1) + " ibRight=" + multiIb.right.toFixed(1));
+
+  var bcOuter = document.getElementById("blockchild-outer").getBoundingClientRect();
+  var bcIb = document.getElementById("blockchild-ib").getBoundingClientRect();
+  check("ib-block-child-center",
+        bcOuter.width > 0 && bcOuter.width < 80 &&
+        bcIb.width > 0 && bcIb.width < 80,
+        "outer=" + bcOuter.width.toFixed(1) + " ib=" + bcIb.width.toFixed(1));
+});
+</script>
+</body>
+</html>

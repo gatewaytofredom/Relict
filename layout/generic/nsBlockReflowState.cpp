@@ -120,6 +120,26 @@ nsBlockReflowState::nsBlockReflowState(const nsHTMLReflowState& aReflowState,
     else {
       nscoord lr = borderPadding.left + borderPadding.right;
       mContentArea.width = PR_MAX(0, aReflowState.availableWidth - lr);
+      // Inline-blocks (and block children inside them) use NS_SHRINKWRAPWIDTH
+      // with an unconstrained mComputedMaxWidth so unbreakable content can
+      // still exceed the remaining line width and wrap. Defer horizontal
+      // alignment until the final shrink-wrap width is known.
+      PRUint32 shrinkWrapMask = NS_BLOCK_SHRINK_WRAP | NS_BLOCK_SPACE_MGR;
+      PRBool isShrinkWrap =
+        (shrinkWrapMask == (shrinkWrapMask & aFrame->GetStateBits()));
+      if (!isShrinkWrap) {
+        for (const nsHTMLReflowState* prs = aReflowState.parentReflowState;
+             prs && prs->mComputedWidth == NS_SHRINKWRAPWIDTH;
+             prs = prs->parentReflowState) {
+          if (shrinkWrapMask == (shrinkWrapMask & prs->frame->GetStateBits())) {
+            isShrinkWrap = PR_TRUE;
+            break;
+          }
+        }
+      }
+      if (isShrinkWrap) {
+        SetFlag(BRS_SHRINKWRAPWIDTH, PR_TRUE);
+      }
     }
   }
 
