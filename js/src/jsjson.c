@@ -608,6 +608,25 @@ json_check_circular(jsval *stack, jsuint depth, jsval v)
     return JS_FALSE;
 }
 
+extern JSClass js_SymbolClass;
+
+static JSBool
+json_is_unserializable(JSContext *cx, jsval v)
+{
+    JSObject *obj;
+
+    if (JSVAL_IS_VOID(v))
+        return JS_TRUE;
+    if (!JSVAL_IS_PRIMITIVE(v)) {
+        obj = JSVAL_TO_OBJECT(v);
+        if (JS_ObjectIsFunction(cx, obj) ||
+            OBJ_GET_CLASS(cx, obj) == &js_SymbolClass) {
+            return JS_TRUE;
+        }
+    }
+    return JS_FALSE;
+}
+
 static JSBool
 json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
 {
@@ -665,12 +684,9 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
             }
             if (!JS_GetProperty(cx, obj, namebuf, &val))
                 continue;
-            if (JSVAL_IS_VOID(val))
-                continue;
-            /* null is an object jsval with no object; JS_ObjectIsFunction
-               would dereference it. */
-            if (!JSVAL_IS_PRIMITIVE(val) &&
-                JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(val)))
+            /* Skip undefined, function, and Symbol values;
+               json_is_unserializable guards null before dereferencing. */
+            if (json_is_unserializable(cx, val))
                 continue;
             if (!first)
                 json_writer_putc(w, ',');
@@ -709,16 +725,20 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
     first = JS_TRUE;
     for (i = 0; i < length; i++) {
         jsval val;
+        jsuint before;
         if (!JS_GetElement(cx, obj, i, &val))
             return JS_FALSE;
         if (!first)
             json_writer_putc(w, ',');
         first = JS_FALSE;
-        if (JSVAL_IS_VOID(val)) {
+        if (json_is_unserializable(cx, val)) {
             json_writer_puts(w, "null");
         } else {
+            before = w->bufpos;
             if (!json_stringify_value(w, val, stack, depth + 1))
                 return JS_FALSE;
+            if (w->bufpos == before)
+                json_writer_puts(w, "null");
         }
     }
     json_writer_putc(w, ']');
@@ -773,6 +793,11 @@ json_stringify_value(JSONWriter *w, jsval v, jsval *stack, jsuint depth)
     if (JSVAL_IS_OBJECT(v)) {
         JSObject *obj;
         obj = JSVAL_TO_OBJECT(v);
+        if (JS_ObjectIsFunction(cx, obj) ||
+            OBJ_GET_CLASS(cx, obj) == &js_SymbolClass) {
+            /* function or Symbol: caller handles contextually; at root, return undefined */
+            return JS_TRUE;
+        }
         if (JS_IsArrayObject(cx, obj))
             return json_stringify_array(w, obj, stack, depth);
         return json_stringify_object(w, obj, stack, depth);
