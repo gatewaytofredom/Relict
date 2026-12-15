@@ -739,16 +739,16 @@ FrameArena::FreeFrame(size_t aSize, void* aPtr)
   // problems if someone tries to access memory that they've freed.
   memset(aPtr, 0xdd, aSize);
 #endif
-#ifdef MOZ_POISON_ARENA
-  if (aPtr && aSize > 0) {
-    memset(aPtr, 0xE5, aSize);
-  }
-#endif
 #if defined(DEBUG_TRACEMALLOC_FRAMEARENA)
   PR_Free(aPtr);
 #else
   // Ensure we have correct alignment for pointers.  Important for Tru64
   aSize = PR_ROUNDUP(aSize, sizeof(void*));
+#ifdef MOZ_POISON_ARENA
+  if (aPtr && aSize > 0) {
+    memset(aPtr, 0xE5, aSize);
+  }
+#endif
 
   // See if it's a size that we recycle
   if (aSize < gMaxRecycledSize) {

@@ -421,7 +421,11 @@ GetThreadStackLimit()
     int stackDummy;
     jsuword stackLimit, currentStackAddr = (jsuword)&stackDummy;
 
+#ifdef __SANITIZE_ADDRESS__
+    const jsuword kStackSize = 0x400000;  // 4MB under ASan (larger frames)
+#else
     const jsuword kStackSize = 0x80000;   // 512k
+#endif
 
 #if JS_STACK_GROWTH_DIRECTION < 0
     stackLimit = (currentStackAddr > kStackSize)

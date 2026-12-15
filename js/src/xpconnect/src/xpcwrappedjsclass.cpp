@@ -1541,12 +1541,12 @@ pre_call_clean_up:
         jsval val;
         uint8 type_tag = type.TagPart();
         JSBool useAllocator = JS_FALSE;
-        nsXPTCMiniVariant* pv;
+        void* pv;
 
         if(param.IsDipper())
-            pv = (nsXPTCMiniVariant*) &nativeParams[i].val.p;
+            pv = &nativeParams[i].val.p;
         else
-            pv = (nsXPTCMiniVariant*) nativeParams[i].val.p;
+            pv = nativeParams[i].val.p;
 
         if(param.IsRetval())
             val = result;
@@ -1568,7 +1568,7 @@ pre_call_clean_up:
         else if(type.IsPointer() && !param.IsShared() && !param.IsDipper())
             useAllocator = JS_TRUE;
 
-        if(!XPCConvert::JSData2Native(ccx, &pv->val, val, type,
+        if(!XPCConvert::JSData2Native(ccx, pv, val, type,
                                       useAllocator, &param_iid, nsnull))
             HANDLE_OUT_CONVERSION_FAILURE
     }
@@ -1587,7 +1587,7 @@ pre_call_clean_up:
                 continue;
 
             jsval val;
-            nsXPTCMiniVariant* pv;
+            void* pv;
             nsXPTType datum_type;
             JSBool useAllocator = JS_FALSE;
             JSUint32 array_count;
@@ -1597,7 +1597,7 @@ pre_call_clean_up:
                     type.TagPart() == nsXPTType::T_PSTRING_SIZE_IS ||
                     type.TagPart() == nsXPTType::T_PWSTRING_SIZE_IS;
 
-            pv = (nsXPTCMiniVariant*) nativeParams[i].val.p;
+            pv = nativeParams[i].val.p;
 
             if(param.IsRetval())
                 val = result;
@@ -1638,7 +1638,7 @@ pre_call_clean_up:
             if(isArray)
             {
                 if(array_count &&
-                   !XPCConvert::JSArray2Native(ccx, (void**)&pv->val, val,
+                   !XPCConvert::JSArray2Native(ccx, (void**)pv, val,
                                                array_count, array_count,
                                                datum_type,
                                                useAllocator, &param_iid,
@@ -1648,7 +1648,7 @@ pre_call_clean_up:
             else if(isSizedString)
             {
                 if(!XPCConvert::JSStringWithSize2Native(ccx,
-                                                   (void*)&pv->val, val,
+                                                   pv, val,
                                                    array_count, array_count,
                                                    datum_type, useAllocator,
                                                    nsnull))
@@ -1656,7 +1656,7 @@ pre_call_clean_up:
             }
             else
             {
-                if(!XPCConvert::JSData2Native(ccx, &pv->val, val, type,
+                if(!XPCConvert::JSData2Native(ccx, pv, val, type,
                                               useAllocator, &param_iid,
                                               nsnull))
                     HANDLE_OUT_CONVERSION_FAILURE
