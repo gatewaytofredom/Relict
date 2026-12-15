@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Nesting Specificity (:is() semantics)</title>
+<style>
+  /* 1. Basic descendant nesting: :is(#nonexistent, .a) .b => (1,1,0) > (0,2,2) */
+  #nonexistent, .a {
+    & .b {
+      color: rgb(15, 25, 35);
+    }
+  }
+  div.a div.b {
+    color: rgb(200, 0, 0);
+  }
+
+  /* 2. Compound nesting: :is(#nonexistent-c, .c).d => (1,1,0) > (0,2,1) */
+  #nonexistent-c, .c {
+    &.d {
+      color: rgb(20, 30, 40);
+    }
+  }
+  div.c.d {
+    color: rgb(200, 0, 0);
+  }
+
+  /* 3. Implicit descendant nesting: :is(#nonexistent-e, .e) .f => (1,1,0) > (0,2,2) */
+  #nonexistent-e, .e {
+    .f {
+      color: rgb(30, 40, 50);
+    }
+  }
+  div.e div.f {
+    color: rgb(200, 0, 0);
+  }
+
+  /* 4. Trailing & nesting: .h :is(#nonexistent-g, .g) => (1,1,0) > (0,2,2) */
+  #nonexistent-g, .g {
+    .h & {
+      color: rgb(40, 50, 60);
+    }
+  }
+  div.h div.g {
+    color: rgb(200, 0, 0);
+  }
+
+  /* 5. Multiple & in selector: :is(#nonexistent-m, .m) + :is(#nonexistent-m, .m) => (2,0,0) */
+  #nonexistent-m, .m {
+    margin-top: 0px;
+    & + & {
+      margin-top: 17px;
+    }
+  }
+  div.m + div.m {
+    margin-top: 2px;
+  }
+
+  /* 6. Nested @media inside selector list */
+  #nonexistent-q, .q {
+    @media all {
+      & .r {
+        color: rgb(50, 60, 70);
+      }
+    }
+  }
+  div.q div.r {
+    color: rgb(200, 0, 0);
+  }
+
+  /* 7. Higher specificity (1,1,1) still beats :is(#nonexistent-l, .l) .k (1,1,0) */
+  #nonexistent-l, .l {
+    & .k {
+      color: rgb(200, 0, 0);
+    }
+  }
+  div#exact-k.k {
+    color: rgb(60, 70, 80);
+  }
+</style>
+</head>
+<body>
+  <pre id="out"></pre>
+
+  <div class="a"><div class="b" id="t-desc">desc</div></div>
+  <div class="c d" id="t-comp">comp</div>
+  <div class="e"><div class="f" id="t-impl">impl</div></div>
+  <div class="h"><div class="g" id="t-trail">trail</div></div>
+  <div>
+    <div class="m" id="t-m1">m1</div>
+    <div class="m" id="t-m2">m2</div>
+  </div>
+  <div class="q"><div class="r" id="t-media">media</div></div>
+  <div class="l"><div class="k" id="exact-k">exact</div></div>
+
+<script>
+(function() {
+  var out = [];
+  function cs(id, prop) {
+    return window.getComputedStyle(document.getElementById(id), null).getPropertyValue(prop);
+  }
+  function assert(id, cond, msg) {
+    out.push((cond ? "PASS [" : "FAIL [") + id + "]: " + msg);
+  }
+
+  assert("nest-specificity-is",
+         cs("t-desc", "color") === "rgb(15, 25, 35)",
+         "& inherits max specificity of parent selector list like :is()");
+  assert("nest-specificity-compound",
+         cs("t-comp", "color") === "rgb(20, 30, 40)",
+         "compound &.d inherits max specificity of parent selector list");
+  assert("nest-specificity-implicit",
+         cs("t-impl", "color") === "rgb(30, 40, 50)",
+         "implicit nested rule inherits max specificity of parent selector list");
+  assert("nest-specificity-trailing-amp",
+         cs("t-trail", "color") === "rgb(40, 50, 60)",
+         "trailing .h & inherits max specificity of parent selector list");
+  assert("nest-specificity-multi-amp",
+         cs("t-m2", "margin-top") === "17px",
+         "& + & doubles max specificity of parent selector list");
+  assert("nest-specificity-media",
+         cs("t-media", "color") === "rgb(50, 60, 70)",
+         "nested @media rule inherits max specificity of parent selector list");
+  assert("nest-specificity-upper-bound",
+         cs("exact-k", "color") === "rgb(60, 70, 80)",
+         "(1,1,1) selector still beats (1,1,0) :is(parent) .k");
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

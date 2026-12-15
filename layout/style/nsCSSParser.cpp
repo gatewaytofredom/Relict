@@ -1058,18 +1058,61 @@ PRBool CSSParserImpl::ParseRuleSet(nsresult& aErrorCode, RuleAppendFunc aAppendF
   nsCOMArray<nsICSSRule> nestedRules;
   if (aAppendFunc && mNestingDepth < 16) {
     nsCSSSelectorList* p = slist;
+    PRBool allCompound = PR_TRUE;
+    PRInt32 selCount = 0;
     while (p) {
       if (p->mSelectors) {
-        nsAutoString selStr;
-        p->mSelectors->ToString(selStr, mSheet, PR_FALSE);
-        if (!selStr.IsEmpty()) {
-          nsString* copy = new nsString(selStr);
-          if (copy) {
-            parentSels.AppendElement(copy);
-          }
+        ++selCount;
+        if (p->mSelectors->mNext ||
+            (p->mSelectors->mTag &&
+             nsCSSPseudoElements::IsPseudoElement(p->mSelectors->mTag))) {
+          allCompound = PR_FALSE;
         }
       }
       p = p->mNext;
+    }
+    if (selCount > 1 && allCompound) {
+      // Per CSS Nesting 2.1, & takes the specificity of :is(parent list).
+      nsAutoString isSel;
+      isSel.AssignLiteral(":is(");
+      PRBool first = PR_TRUE;
+      p = slist;
+      while (p) {
+        if (p->mSelectors) {
+          nsAutoString selStr;
+          p->mSelectors->ToString(selStr, mSheet, PR_FALSE);
+          if (!selStr.IsEmpty()) {
+            if (!first) {
+              isSel.AppendLiteral(", ");
+            }
+            isSel.Append(selStr);
+            first = PR_FALSE;
+          }
+        }
+        p = p->mNext;
+      }
+      if (!first) {
+        isSel.Append(PRUnichar(')'));
+        nsString* copy = new nsString(isSel);
+        if (copy) {
+          parentSels.AppendElement(copy);
+        }
+      }
+    } else {
+      p = slist;
+      while (p) {
+        if (p->mSelectors) {
+          nsAutoString selStr;
+          p->mSelectors->ToString(selStr, mSheet, PR_FALSE);
+          if (!selStr.IsEmpty()) {
+            nsString* copy = new nsString(selStr);
+            if (copy) {
+              parentSels.AppendElement(copy);
+            }
+          }
+        }
+        p = p->mNext;
+      }
     }
   }
   nsCSSDeclaration* declaration =
