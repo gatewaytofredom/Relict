@@ -1405,11 +1405,17 @@ IsPercentageAwareChild(const nsIFrame* aFrame)
   const nsStylePosition* pos = aFrame->GetStylePosition();
 
   if (eStyleUnit_Percent == pos->mWidth.GetUnit()
+    || eStyleUnit_Calc == pos->mWidth.GetUnit()
     || eStyleUnit_Percent == pos->mMaxWidth.GetUnit()
+    || eStyleUnit_Calc == pos->mMaxWidth.GetUnit()
     || eStyleUnit_Percent == pos->mMinWidth.GetUnit()
+    || eStyleUnit_Calc == pos->mMinWidth.GetUnit()
     || eStyleUnit_Percent == pos->mHeight.GetUnit()
+    || eStyleUnit_Calc == pos->mHeight.GetUnit()
     || eStyleUnit_Percent == pos->mMinHeight.GetUnit()
+    || eStyleUnit_Calc == pos->mMinHeight.GetUnit()
     || eStyleUnit_Percent == pos->mMaxHeight.GetUnit()
+    || eStyleUnit_Calc == pos->mMaxHeight.GetUnit()
     || nsLineLayout::IsPercentageUnitSides(&pos->mOffset)) { // XXX need more here!!!
     return PR_TRUE;
   }
@@ -1468,7 +1474,8 @@ nsBlockFrame::ComputeFinalSize(const nsHTMLReflowState& aReflowState,
       borderPadding.right;
 
     if (aState.GetFlag(BRS_COMPUTEMAXELEMENTWIDTH)) {
-      if (GetStylePosition()->mWidth.GetUnit() == eStyleUnit_Percent) {
+      nsStyleUnit wUnit = GetStylePosition()->mWidth.GetUnit();
+      if (wUnit == eStyleUnit_Percent || wUnit == eStyleUnit_Calc) {
         // for percentage widths, |HaveAutoWidth| is sometimes true and
         // sometimes false (XXXldb check that this is really true), and
         // we want the max-element-width to be the same either way

@@ -56,6 +56,7 @@
 #include "nsSpaceManager.h"
 #include "nsReflowPath.h"
 #include "nsContentUtils.h"
+#include "nsLayoutUtils.h"
 
 /* Per-child placement record used between the measuring pass and the
    positioning pass of Reflow(). */
@@ -347,6 +348,28 @@ RZResolveFitContent(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   return RZResolveLength(aPresContext, aStyleContext, val, aOut);
 }
 
+/* Resolve a CSS math function (calc/min/max/clamp) in a grid track, gap,
+   or minmax bound into non-negative app units. */
+static PRBool
+RZResolveMathTrack(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
+                   const nsCSSValue& aValue, nscoord aAvailable,
+                   PRBool aAvailableDefinite, nscoord& aOut)
+{
+  if (!nsLayoutUtils::RZIsCSSMathValue(aValue)) {
+    return PR_FALSE;
+  }
+  double twips = 0.0;
+  if (!nsLayoutUtils::RZEvalMathValue(aValue, aStyleContext, aPresContext,
+                                      (double)aAvailable, aAvailableDefinite,
+                                      twips)) {
+    return PR_FALSE;
+  }
+  nscoord res = NSToCoordRound((float)twips);
+  if (res < 0) res = 0;
+  aOut = res;
+  return PR_TRUE;
+}
+
 /* Resolve a gap value (length or percent) to app units; anything else
    (normal/auto keywords) is zero. */
 static nscoord
@@ -358,6 +381,10 @@ RZResolveGap(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
     return (nscoord)((float)aAvailable * aValue.GetPercentValue());
   }
   nscoord len = 0;
+  if (RZResolveMathTrack(aPresContext, aStyleContext, aValue, aAvailable,
+                         aAvailableDefinite, len)) {
+    return len;
+  }
   if (RZResolveLength(aPresContext, aStyleContext, aValue, len)) {
     return len;
   }
@@ -384,6 +411,10 @@ RZResolveMinmaxBound(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
     return -1;
   }
   nscoord len = 0;
+  if (RZResolveMathTrack(aPresContext, aStyleContext, aValue, aAvailable,
+                         aAvailableDefinite, len)) {
+    return len;
+  }
   if (RZResolveLength(aPresContext, aStyleContext, aValue, len)) {
     return len;
   }
@@ -480,11 +511,16 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
         PRInt32 p;
         for (p = 0; p < patternCount; p++) {
           const nsCSSValue& pv = arr->Item((PRUint16)(i + 1 + p));
+          nscoord patLen = 0;
           if (eCSSUnit_Pixel == pv.GetUnit()) {
             patternSize += NSFloatPixelsToTwips(pv.GetFloatValue(), scale);
           }
           else if (eCSSUnit_Percent == pv.GetUnit() && aAvailableDefinite) {
             patternSize += (nscoord)((float)aAvailable * pv.GetPercentValue());
+          }
+          else if (RZResolveMathTrack(aPresContext, aStyleContext, pv,
+                                      aAvailable, aAvailableDefinite, patLen)) {
+            patternSize += patLen;
           }
         }
         PRInt32 reps = 1;
@@ -531,6 +567,21 @@ RZResolveTracks(nsPresContext* aPresContext, nsStyleContext* aStyleContext,
   }
   for (i = 0; i < (PRUint32)count; i++) {
     const nsCSSValue& v = *NS_STATIC_CAST(nsCSSValue*, work.ElementAt(i));
+    if (nsLayoutUtils::RZIsCSSMathValue(v)) {
+      nscoord mathLen = 0;
+      if (RZResolveMathTrack(aPresContext, aStyleContext, v, aAvailable,
+                             aAvailableDefinite, mathLen)) {
+        sizes[i] = mathLen;
+        autos[i] = PR_FALSE;
+      } else {
+        sizes[i] = 0;
+        autos[i] = PR_TRUE;
+      }
+      frs[i] = 0.0f;
+      mins[i] = -1;
+      maxs[i] = -1;
+      continue;
+    }
     if (eCSSUnit_Array == v.GetUnit() && v.GetArrayValue() &&
         2 == v.GetArrayValue()->Count()) {
       /* RetroZilla (card 145): minmax(min, max) packed as a 2-item array.

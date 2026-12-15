@@ -1922,7 +1922,10 @@ CSSParserImpl::ParseGradientValue(nsresult& aErrorCode, nsCSSValue& aValue)
     if (! mToken.IsSymbol(',') && ! mToken.IsSymbol(')')) {
       UngetToken();
       nsCSSValue* pos = new nsCSSValue();
-      if (! pos || ! ParseVariant(aErrorCode, *pos, posMask, nsnull)) {
+      if (! pos || ! ParseVariant(aErrorCode, *pos, posMask, nsnull) ||
+          (eCSSUnit_Array == pos->GetUnit() &&
+           !nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled",
+                                        PR_TRUE))) {
         delete pos;
         RZFreeCSSValueArray(stopItems);
         ok = PR_FALSE;
@@ -1938,7 +1941,10 @@ CSSParserImpl::ParseGradientValue(nsresult& aErrorCode, nsCSSValue& aValue)
       if (! mToken.IsSymbol(',') && ! mToken.IsSymbol(')')) {
         UngetToken();
         nsCSSValue* pos2 = new nsCSSValue();
-        if (! pos2 || ! ParseVariant(aErrorCode, *pos2, posMask, nsnull)) {
+        if (! pos2 || ! ParseVariant(aErrorCode, *pos2, posMask, nsnull) ||
+            (eCSSUnit_Array == pos2->GetUnit() &&
+             !nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled",
+                                          PR_TRUE))) {
           delete pos2;
           RZFreeCSSValueArray(stopItems);
           ok = PR_FALSE;

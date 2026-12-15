@@ -212,7 +212,8 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
     const nsStyleCoord& crossSizeProp = isRow ? cpos->mHeight : cpos->mWidth;
     it->crossAuto = (crossSizeProp.GetUnit() == eStyleUnit_Auto ||
                      crossSizeProp.GetUnit() == eStyleUnit_Null ||
-                     (crossSizeProp.GetUnit() == eStyleUnit_Percent && !crossDefinite));
+                     ((crossSizeProp.GetUnit() == eStyleUnit_Percent ||
+                       crossSizeProp.GetUnit() == eStyleUnit_Calc) && !crossDefinite));
 
     const nsStyleCoord& basis = cposFG->mFlexBasis;
     const nsStyleCoord& mainSizeProp = isRow ? cpos->mWidth : cpos->mHeight;
@@ -341,6 +342,9 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
     } else if (basis.GetUnit() == eStyleUnit_Percent && mainDefinite) {
       it->baseMain = (nscoord)((float)mainAvail * basis.GetPercentValue()) +
         ((cpos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER) ? 0 : it->mainBP);
+    } else if (basis.GetUnit() == eStyleUnit_Calc && mainDefinite) {
+      it->baseMain = basis.ResolveCalc(mainAvail) +
+        ((cpos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER) ? 0 : it->mainBP);
     } else if (RZ_IsIntrinsicSizeCoord(mainSizeProp)) {
       it->baseMain = isRow
         ? RZ_ResolveIntrinsicSize(aPresContext, child, aReflowState, mainSizeProp,
@@ -351,6 +355,9 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
         ((cpos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER) ? 0 : it->mainBP);
     } else if (mainSizeProp.GetUnit() == eStyleUnit_Percent && mainDefinite) {
       it->baseMain = (nscoord)((float)mainAvail * mainSizeProp.GetPercentValue()) +
+        ((cpos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER) ? 0 : it->mainBP);
+    } else if (mainSizeProp.GetUnit() == eStyleUnit_Calc && mainDefinite) {
+      it->baseMain = mainSizeProp.ResolveCalc(mainAvail) +
         ((cpos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER) ? 0 : it->mainBP);
     } else {
       it->baseMain = measuredMain;

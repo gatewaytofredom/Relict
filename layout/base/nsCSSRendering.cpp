@@ -2953,6 +2953,23 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
     }
   }
 
+  aOut.L = (float)fabs(w * aOut.dx) + (float)fabs(h * aOut.dy);
+  if (aOut.L <= 0.0f) aOut.L = 1.0f;
+  aOut.sx = aOut.cx - aOut.dx * aOut.L / 2.0f;
+  aOut.sy = aOut.cy - aOut.dy * aOut.L / 2.0f;
+
+  aOut.R = 0.0f;
+  float cxs[4] = { (float)aArea.x, (float)aArea.x + w, (float)aArea.x, (float)aArea.x + w };
+  float cys[4] = { (float)aArea.y, (float)aArea.y, (float)aArea.y + h, (float)aArea.y + h };
+  PRInt32 ci;
+  for (ci = 0; ci < 4; ci++) {
+    float ddx = cxs[ci] - aOut.cx, ddy = cys[ci] - aOut.cy;
+    float dd = (float)sqrt(ddx * ddx + ddy * ddy);
+    if (dd > aOut.R) aOut.R = dd;
+  }
+  if (aOut.R <= 0.0f) aOut.R = 1.0f;
+  float gradLen = aOut.radial ? aOut.R : aOut.L;
+
   nsVoidArray stopList;
   for (; i < arr->Count(); i++) {
     const nsCSSValue& sv = arr->Item((PRUint16)i);
@@ -2973,14 +2990,18 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
       else if (eCSSUnit_Percent == pv.GetUnit()) {
         gs->pos = pv.GetPercentValue();
       }
-      else {
-        if (eCSSUnit_Pixel == pv.GetUnit()) {
-          gs->pos = pv.GetFloatValue() * p2t;
+      else if (nsLayoutUtils::RZIsCSSMathValue(pv)) {
+        double twips = 0.0;
+        if (nsLayoutUtils::RZEvalMathValue(pv, nsnull, aPresContext,
+                                           (double)gradLen, PR_TRUE, twips)) {
+          gs->pos = (float)(twips / (double)gradLen);
         }
-        else if (pv.IsLengthUnit()) {
-          gs->pos = (float)pv.GetLengthTwips();
-        }
-        gs->hasPos = PR_TRUE;
+      }
+      else if (eCSSUnit_Pixel == pv.GetUnit()) {
+        gs->pos = (pv.GetFloatValue() * p2t) / gradLen;
+      }
+      else if (pv.IsLengthUnit()) {
+        gs->pos = (float)pv.GetLengthTwips() / gradLen;
       }
     }
     stopList.AppendElement(gs);
@@ -2994,19 +3015,8 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
     aOut.stops[i] = NS_STATIC_CAST(RZGradientStop*, stopList.ElementAt(i));
   }
 
-  aOut.L = (float)fabs(w * aOut.dx) + (float)fabs(h * aOut.dy);
-  if (aOut.L <= 0.0f) aOut.L = 1.0f;
-
-  PRInt32 si;
-  if (!aOut.conic) {
-    for (si = 0; si < (PRInt32)aOut.nStops; si++) {
-      if (aOut.stops[si]->hasPos && aOut.stops[si]->pos > 1.0f) {
-        aOut.stops[si]->pos = aOut.stops[si]->pos / aOut.L;
-      }
-    }
-  }
-
   /* Distribute auto-positioned stops evenly between nearest positioned neighbors */
+  PRInt32 si;
   if (!aOut.stops[0]->hasPos) {
     aOut.stops[0]->pos = 0.0f;
     aOut.stops[0]->hasPos = PR_TRUE;
@@ -3036,20 +3046,6 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
       if (aOut.stops[si]->pos > 1.0f) aOut.stops[si]->pos = 1.0f;
     }
   }
-
-  aOut.sx = aOut.cx - aOut.dx * aOut.L / 2.0f;
-  aOut.sy = aOut.cy - aOut.dy * aOut.L / 2.0f;
-
-  aOut.R = 0.0f;
-  float cxs[4] = { (float)aArea.x, (float)aArea.x + w, (float)aArea.x, (float)aArea.x + w };
-  float cys[4] = { (float)aArea.y, (float)aArea.y, (float)aArea.y + h, (float)aArea.y + h };
-  PRInt32 ci;
-  for (ci = 0; ci < 4; ci++) {
-    float ddx = cxs[ci] - aOut.cx, ddy = cys[ci] - aOut.cy;
-    float dd = (float)sqrt(ddx * ddx + ddy * ddy);
-    if (dd > aOut.R) aOut.R = dd;
-  }
-  if (aOut.R <= 0.0f) aOut.R = 1.0f;
   return PR_TRUE;
 }
 

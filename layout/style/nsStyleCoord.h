@@ -52,6 +52,7 @@ enum nsStyleUnit {
   eStyleUnit_FitContentPercent = 12,     // (float) fit-content(<percentage>)
   eStyleUnit_Coord             = 20,     // (nscoord) value is twips
   eStyleUnit_FitContentCoord   = 21,     // (nscoord) fit-content(<length>)
+  eStyleUnit_Calc              = 22,     // (int) interned (percent, coord) pair
   eStyleUnit_Integer      = 30,     // (int) value is simple integer
   eStyleUnit_Proportional = 31,     // (int) value has proportional meaning
   eStyleUnit_Enumerated   = 32,     // (int) value has enumerated meaning
@@ -90,6 +91,10 @@ public:
   float       GetFactorValue(void) const;
   nscoord     GetFitContentCoordValue(void) const;
   float       GetFitContentPercentValue(void) const;
+  float       GetCalcPercentValue(void) const;
+  nscoord     GetCalcCoordValue(void) const;
+  PRBool      GetCalcClampNonNeg(void) const;
+  nscoord     ResolveCalc(nscoord aBasis) const;
   void        GetUnionValue(nsStyleUnion& aValue) const;
 
   void  Reset(void);  // sets to null
@@ -99,6 +104,7 @@ public:
   void  SetFactorValue(float aValue);
   void  SetFitContentCoordValue(nscoord aValue);
   void  SetFitContentPercentValue(float aValue);
+  void  SetCalcValue(float aPercent, nscoord aCoord, PRBool aClampNonNeg = PR_FALSE);
   void  SetNormalValue(void);
   void  SetAutoValue(void);
   void  SetUnionValue(const nsStyleUnion& aValue, nsStyleUnit aUnit);

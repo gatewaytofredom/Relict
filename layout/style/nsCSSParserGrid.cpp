@@ -399,8 +399,17 @@ CSSParserImpl::ParseGridList(nsresult& aErrorCode, nsCSSValue& aValue,
           continue;
         }
         if (! mToken.mIdent.LowerCaseEqualsLiteral("fit-content")) {
-          ok = PR_FALSE;
-          break;
+          PRBool isMathFn =
+            (mToken.mIdent.LowerCaseEqualsLiteral("calc") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("min") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("max") ||
+             mToken.mIdent.LowerCaseEqualsLiteral("clamp")) &&
+            nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled",
+                                        PR_TRUE);
+          if (! isMathFn) {
+            ok = PR_FALSE;
+            break;
+          }
         }
       }
       UngetToken();

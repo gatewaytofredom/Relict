@@ -171,6 +171,9 @@ RZSideCoordForBasis(const nsStyleSides& aSides, PRUint8 aSide, nscoord aBasis)
   if (c.GetUnit() == eStyleUnit_Percent) {
     return NSToCoordRound((float)aBasis * c.GetPercentValue());
   }
+  if (c.GetUnit() == eStyleUnit_Calc) {
+    return c.ResolveCalc(aBasis);
+  }
   return 0;
 }
 
@@ -196,9 +199,12 @@ RZResolveAncestorWidth(nsStyleContext* aAnc, nsPresContext* aPresContext,
       w -= bdr->GetBorderWidth(NS_SIDE_LEFT);
       w -= bdr->GetBorderWidth(NS_SIDE_RIGHT);
     }
-  } else if (pos->mWidth.GetUnit() == eStyleUnit_Percent) {
+  } else if (pos->mWidth.GetUnit() == eStyleUnit_Percent ||
+             pos->mWidth.GetUnit() == eStyleUnit_Calc) {
     nscoord pw = RZResolveAncestorWidth(aAnc->GetParent(), aPresContext, aDepth + 1);
-    w = NSToCoordRound((float)pw * pos->mWidth.GetPercentValue());
+    w = (pos->mWidth.GetUnit() == eStyleUnit_Calc)
+      ? pos->mWidth.ResolveCalc(pw)
+      : NSToCoordRound((float)pw * pos->mWidth.GetPercentValue());
     if (pos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER ||
         pos->mBoxSizing == NS_STYLE_BOX_SIZING_PADDING) {
       const nsStylePadding* pad = aAnc->GetStylePadding();
@@ -268,9 +274,12 @@ RZResolveAncestorHeight(nsStyleContext* aAnc, nsPresContext* aPresContext,
     if (h < 0) h = 0;
     return h;
   }
-  if (pos->mHeight.GetUnit() == eStyleUnit_Percent) {
+  if (pos->mHeight.GetUnit() == eStyleUnit_Percent ||
+      pos->mHeight.GetUnit() == eStyleUnit_Calc) {
     nscoord ph = RZResolveAncestorHeight(aAnc->GetParent(), aPresContext, aDepth + 1);
-    nscoord h = NSToCoordRound((float)ph * pos->mHeight.GetPercentValue());
+    nscoord h = (pos->mHeight.GetUnit() == eStyleUnit_Calc)
+      ? pos->mHeight.ResolveCalc(ph)
+      : NSToCoordRound((float)ph * pos->mHeight.GetPercentValue());
     if (pos->mBoxSizing == NS_STYLE_BOX_SIZING_BORDER ||
         pos->mBoxSizing == NS_STYLE_BOX_SIZING_PADDING) {
       const nsStylePadding* pad = aAnc->GetStylePadding();
@@ -550,6 +559,166 @@ RZEvalMathFunction(const nsCSSValue& aValue,
   return PR_TRUE;
 }
 
+struct RZLinearCalcVal {
+  double mLength;
+  double mPercent;
+  double mScalar;
+  PRBool mIsLength;
+  PRBool mHasPercent;
+};
+
+static PRBool
+RZEvalLinearCalcNode(const nsCSSValue& aNode,
+                     nsStyleContext* aStyleContext,
+                     nsPresContext* aPresContext,
+                     PRBool& aInherited,
+                     PRInt32 aDepth,
+                     RZLinearCalcVal& aOut)
+{
+  if (aDepth > 32) {
+    return PR_FALSE;
+  }
+  if (aNode.IsLengthUnit()) {
+    nscoord len = CalcLength(aNode, nsnull, aStyleContext, aPresContext, aInherited);
+    aOut.mLength = (double)len;
+    aOut.mPercent = 0.0;
+    aOut.mScalar = 0.0;
+    aOut.mIsLength = PR_TRUE;
+    aOut.mHasPercent = PR_FALSE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() == eCSSUnit_Percent) {
+    aOut.mLength = 0.0;
+    aOut.mPercent = (double)aNode.GetPercentValue();
+    aOut.mScalar = 0.0;
+    aOut.mIsLength = PR_TRUE;
+    aOut.mHasPercent = PR_TRUE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() == eCSSUnit_Number) {
+    aOut.mLength = 0.0;
+    aOut.mPercent = 0.0;
+    aOut.mScalar = (double)aNode.GetFloatValue();
+    aOut.mIsLength = PR_FALSE;
+    aOut.mHasPercent = PR_FALSE;
+    return PR_TRUE;
+  }
+  if (aNode.GetUnit() != eCSSUnit_Array) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* arr = aNode.GetArrayValue();
+  if (!arr || arr->Count() < 2 ||
+      arr->Item(0).GetUnit() != eCSSUnit_Enumerated) {
+    return PR_FALSE;
+  }
+  PRInt32 fn = arr->Item(0).GetIntValue();
+  PRUint16 count = arr->Count();
+  if (fn == NS_CSS_MATH_CALC) {
+    if (count != 2) return PR_FALSE;
+    return RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                                aInherited, aDepth + 1, aOut);
+  }
+  if (fn == NS_CSS_MATH_ADD || fn == NS_CSS_MATH_SUB) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength != rhs.mIsLength) {
+      if (lhs.mIsLength && rhs.mScalar == 0.0) {
+        rhs.mIsLength = PR_TRUE;
+        rhs.mLength = 0.0;
+        rhs.mPercent = 0.0;
+      } else if (rhs.mIsLength && lhs.mScalar == 0.0) {
+        lhs.mIsLength = PR_TRUE;
+        lhs.mLength = 0.0;
+        lhs.mPercent = 0.0;
+      } else {
+        return PR_FALSE;
+      }
+    }
+    aOut.mIsLength = lhs.mIsLength;
+    aOut.mHasPercent = lhs.mHasPercent || rhs.mHasPercent;
+    if (lhs.mIsLength) {
+      aOut.mLength = (fn == NS_CSS_MATH_ADD) ? (lhs.mLength + rhs.mLength)
+                                             : (lhs.mLength - rhs.mLength);
+      aOut.mPercent = (fn == NS_CSS_MATH_ADD) ? (lhs.mPercent + rhs.mPercent)
+                                              : (lhs.mPercent - rhs.mPercent);
+      aOut.mScalar = 0.0;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = (fn == NS_CSS_MATH_ADD) ? (lhs.mScalar + rhs.mScalar)
+                                             : (lhs.mScalar - rhs.mScalar);
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_MUL) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength && rhs.mIsLength) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength) {
+      aOut.mLength = lhs.mLength * rhs.mScalar;
+      aOut.mPercent = lhs.mPercent * rhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = lhs.mHasPercent;
+    } else if (rhs.mIsLength) {
+      aOut.mLength = rhs.mLength * lhs.mScalar;
+      aOut.mPercent = rhs.mPercent * lhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = rhs.mHasPercent;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = lhs.mScalar * rhs.mScalar;
+      aOut.mIsLength = PR_FALSE;
+      aOut.mHasPercent = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  if (fn == NS_CSS_MATH_DIV) {
+    if (count != 3) return PR_FALSE;
+    RZLinearCalcVal lhs, rhs;
+    if (!RZEvalLinearCalcNode(arr->Item(1), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, lhs) ||
+        !RZEvalLinearCalcNode(arr->Item(2), aStyleContext, aPresContext,
+                              aInherited, aDepth + 1, rhs)) {
+      return PR_FALSE;
+    }
+    if (rhs.mIsLength || rhs.mScalar == 0.0) {
+      return PR_FALSE;
+    }
+    if (lhs.mIsLength) {
+      aOut.mLength = lhs.mLength / rhs.mScalar;
+      aOut.mPercent = lhs.mPercent / rhs.mScalar;
+      aOut.mScalar = 0.0;
+      aOut.mIsLength = PR_TRUE;
+      aOut.mHasPercent = lhs.mHasPercent;
+    } else {
+      aOut.mLength = 0.0;
+      aOut.mPercent = 0.0;
+      aOut.mScalar = lhs.mScalar / rhs.mScalar;
+      aOut.mIsLength = PR_FALSE;
+      aOut.mHasPercent = PR_FALSE;
+    }
+    return PR_TRUE;
+  }
+  return PR_FALSE;
+}
+
 PRBool SetCoord(const nsCSSValue& aValue, nsStyleCoord& aCoord,
                        const nsStyleCoord& aParentCoord,
                        PRInt32 aMask, nsStyleContext* aStyleContext,
@@ -589,16 +758,42 @@ PRBool SetCoord(const nsCSSValue& aValue, nsStyleCoord& aCoord,
   }
   else if (aValue.GetUnit() == eCSSUnit_Array &&
            ((aMask & SETCOORD_LENGTH) != 0 || (aMask & SETCOORD_PERCENT) != 0)) {
-    /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc() evaluate to a length */
-    nscoord mathResult;
-    if (RZEvalMathFunction(aValue, nsnull, aStyleContext, aPresContext,
-                           aPercentBasis, aInherited, mathResult)) {
-      if (aClampNonNeg && mathResult < 0) {
-        mathResult = 0;
+    /* Preserve linear calc(% + length) pairs through style structs so layout
+       can resolve percentages against the true containing-block size. */
+    PRBool storedCalc = PR_FALSE;
+    if ((aMask & SETCOORD_LENGTH) != 0 &&
+        (aMask & SETCOORD_PERCENT) != 0 &&
+        (aPercentBasis == eRZPercent_Width || aPercentBasis == eRZPercent_Height) &&
+        nsContentUtils::GetBoolPref("layout.css.calc-layout-time.enabled", PR_TRUE)) {
+      RZLinearCalcVal linear;
+      PRBool linearInherited = aInherited;
+      if (RZEvalLinearCalcNode(aValue, aStyleContext, aPresContext,
+                               linearInherited, 0, linear) &&
+          linear.mIsLength && linear.mHasPercent &&
+          linear.mPercent == linear.mPercent &&
+          linear.mLength == linear.mLength) {
+        aInherited = linearInherited;
+        double clampedLen = linear.mLength;
+        if (clampedLen > 100000000.0) clampedLen = 100000000.0;
+        if (clampedLen < -100000000.0) clampedLen = -100000000.0;
+        aCoord.SetCalcValue((float)linear.mPercent,
+                            NSToCoordRound((float)clampedLen),
+                            aClampNonNeg);
+        storedCalc = PR_TRUE;
       }
-      aCoord.SetCoordValue(mathResult);
-    } else {
-      result = PR_FALSE;
+    }
+    if (!storedCalc) {
+      /* RetroZilla (card 034 / 144): min()/max()/clamp()/calc() evaluate to a length */
+      nscoord mathResult;
+      if (RZEvalMathFunction(aValue, nsnull, aStyleContext, aPresContext,
+                             aPercentBasis, aInherited, mathResult)) {
+        if (aClampNonNeg && mathResult < 0) {
+          mathResult = 0;
+        }
+        aCoord.SetCoordValue(mathResult);
+      } else {
+        result = PR_FALSE;
+      }
     }
   }
   else if (((aMask & SETCOORD_LENGTH) != 0) && 

@@ -36,8 +36,60 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsStyleCoord.h"
+#include <math.h>
 #include "nsString.h"
 #include "nsCRT.h"
+
+struct RZStyleCalcEntry {
+  float   mPercent;
+  nscoord mCoord;
+  PRBool  mClampNonNeg;
+};
+
+static const PRInt32 kRZCalcChunkSize = 256;
+static const PRInt32 kRZCalcMaxChunks = 256;
+static RZStyleCalcEntry* gRZCalcChunks[kRZCalcMaxChunks] = { nsnull };
+static PRInt32 gRZCalcCount = 0;
+
+static const RZStyleCalcEntry*
+RZGetCalcEntry(PRInt32 aIndex)
+{
+  if (aIndex < 0 || aIndex >= gRZCalcCount) {
+    return nsnull;
+  }
+  PRInt32 chunk = aIndex / kRZCalcChunkSize;
+  PRInt32 offset = aIndex % kRZCalcChunkSize;
+  return gRZCalcChunks[chunk] ? &gRZCalcChunks[chunk][offset] : nsnull;
+}
+
+static PRInt32
+RZInternCalcEntry(float aPercent, nscoord aCoord, PRBool aClampNonNeg)
+{
+  PRInt32 i;
+  for (i = 0; i < gRZCalcCount; i++) {
+    const RZStyleCalcEntry* e = RZGetCalcEntry(i);
+    if (e && e->mPercent == aPercent && e->mCoord == aCoord &&
+        e->mClampNonNeg == aClampNonNeg) {
+      return i;
+    }
+  }
+  PRInt32 chunk = gRZCalcCount / kRZCalcChunkSize;
+  PRInt32 offset = gRZCalcCount % kRZCalcChunkSize;
+  if (chunk >= kRZCalcMaxChunks) {
+    return -1;
+  }
+  if (!gRZCalcChunks[chunk]) {
+    gRZCalcChunks[chunk] = new RZStyleCalcEntry[kRZCalcChunkSize];
+    if (!gRZCalcChunks[chunk]) {
+      return -1;
+    }
+  }
+  RZStyleCalcEntry& slot = gRZCalcChunks[chunk][offset];
+  slot.mPercent = aPercent;
+  slot.mCoord = aCoord;
+  slot.mClampNonNeg = aClampNonNeg;
+  return gRZCalcCount++;
+}
 
 nsStyleCoord::nsStyleCoord(nsStyleUnit aUnit)
   : mUnit(aUnit)
@@ -179,6 +231,73 @@ void nsStyleCoord::SetFitContentPercentValue(float aValue)
   mValue.mFloat = aValue;
 }
 
+void nsStyleCoord::SetCalcValue(float aPercent, nscoord aCoord,
+                                PRBool aClampNonNeg)
+{
+  PRInt32 idx = RZInternCalcEntry(aPercent, aCoord, aClampNonNeg);
+  if (idx >= 0) {
+    mUnit = eStyleUnit_Calc;
+    mValue.mInt = idx;
+  } else {
+    mUnit = eStyleUnit_Coord;
+    mValue.mInt = (aClampNonNeg && aCoord < 0) ? 0 : aCoord;
+  }
+}
+
+float nsStyleCoord::GetCalcPercentValue(void) const
+{
+  NS_ASSERTION(mUnit == eStyleUnit_Calc, "not a calc value");
+  if (mUnit == eStyleUnit_Calc) {
+    const RZStyleCalcEntry* e = RZGetCalcEntry(mValue.mInt);
+    if (e) {
+      return e->mPercent;
+    }
+  }
+  return 0.0f;
+}
+
+nscoord nsStyleCoord::GetCalcCoordValue(void) const
+{
+  NS_ASSERTION(mUnit == eStyleUnit_Calc, "not a calc value");
+  if (mUnit == eStyleUnit_Calc) {
+    const RZStyleCalcEntry* e = RZGetCalcEntry(mValue.mInt);
+    if (e) {
+      return e->mCoord;
+    }
+  }
+  return 0;
+}
+
+PRBool nsStyleCoord::GetCalcClampNonNeg(void) const
+{
+  NS_ASSERTION(mUnit == eStyleUnit_Calc, "not a calc value");
+  if (mUnit == eStyleUnit_Calc) {
+    const RZStyleCalcEntry* e = RZGetCalcEntry(mValue.mInt);
+    if (e) {
+      return e->mClampNonNeg;
+    }
+  }
+  return PR_FALSE;
+}
+
+nscoord nsStyleCoord::ResolveCalc(nscoord aBasis) const
+{
+  if (mUnit == eStyleUnit_Calc) {
+    const RZStyleCalcEntry* e = RZGetCalcEntry(mValue.mInt);
+    if (e) {
+      double raw = (double)aBasis * (double)e->mPercent + (double)e->mCoord;
+      if (raw > 100000000.0) raw = 100000000.0;
+      if (raw < -100000000.0) raw = -100000000.0;
+      nscoord res = (nscoord)floor(raw + 0.5);
+      if (e->mClampNonNeg && res < 0) {
+        res = 0;
+      }
+      return res;
+    }
+  }
+  return 0;
+}
+
 void nsStyleCoord::SetNormalValue(void)
 {
   mUnit = eStyleUnit_Normal;
@@ -221,6 +340,7 @@ void nsStyleCoord::AppendToString(nsString& aBuffer) const
     case eStyleUnit_Null:         aBuffer.AppendLiteral("Null");     break;
     case eStyleUnit_Coord:             aBuffer.AppendLiteral("tw");       break;
     case eStyleUnit_FitContentCoord:   aBuffer.AppendLiteral("fit-tw");   break;
+    case eStyleUnit_Calc:              aBuffer.AppendLiteral("calc");     break;
     case eStyleUnit_Percent:           aBuffer.AppendLiteral("%");        break;
     case eStyleUnit_FitContentPercent: aBuffer.AppendLiteral("fit-%");    break;
     case eStyleUnit_Factor:       aBuffer.AppendLiteral("f");        break;
