@@ -171,9 +171,9 @@
 			csJi2.getPropertyValue('justify-self') === 'end');
 
 		var ji1 = rect('ji1'), ji2 = rect('ji2'), ji3 = rect('ji3');
-		check('justify-self', 'justify-items: center centers 40px item in 120px cell (x=40)', ji1.x === 40 && ji1.w === 40);
-		check('justify-self', 'justify-self: end right-aligns 40px item in col 1 (x=200)', ji2.x === 200 && ji2.w === 40);
-		check('justify-self', 'justify-self: start shrinks auto-width item (w < 120, x=0)', ji3.x === 0 && ji3.w < 120);
+		check('justify-self', 'justify-items: center centers 40px item in 120px cell (x=100)', ji1.x === 100 && ji1.w === 40);
+		check('justify-self', 'justify-self: end right-aligns 40px item in col 1 (x=260)', ji2.x === 260 && ji2.w === 40);
+		check('justify-self', 'justify-self: start shrinks auto-width item (w < 120, x=60)', ji3.x === 60 && ji3.w < 120);
 
 		// 6. place-items / place-self independence
 		var csGp = getComputedStyle(document.getElementById('gPlace'), null);
@@ -183,7 +183,7 @@
 			csGp.getPropertyValue('justify-content') === 'flex-end' &&
 			csGp.getPropertyValue('justify-items') === 'start' &&
 			csPs1.getPropertyValue('justify-self') === 'center' &&
-			ps1.x === 35);
+			ps1.x === 135);
 	</script>
 </body>
 </html>

@@ -44,10 +44,11 @@
 			check('Request headers', r.headers.get('x-a') == '1');
 
 			var resp = new Response('{"a":1}', { status: 201, statusText: 'Created' });
+			var resp2 = resp.clone();
 			check('Response ok false for 201? (2xx ok)', resp.ok === true && resp.status == 201);
 			resp.json().then(function(j) {
 				check('Response.json()', j.a == 1);
-				return resp.text();
+				return resp2.text();
 			}).then(function(t) {
 				check('Response.text()', t == '{"a":1}');
 				/* fetch the test page itself (same-origin) */
