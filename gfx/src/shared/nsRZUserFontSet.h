@@ -188,8 +188,8 @@ static PRLibrary* RZLoadMozZ(PRFuncPtr* aInflateInit, PRFuncPtr* aInflate,
 /* rzbr.dll (modules/brotli).  Signatures mirror rz_brotli.h.          */
 /* ------------------------------------------------------------------ */
 
-typedef int (*RZBrotliDecodeFn)(const unsigned char*, PRUint32,
-                                unsigned char*, PRUint32, PRUint32*);
+typedef int (*RZBrotliDecodeFn)(const unsigned char*, size_t,
+                                unsigned char*, size_t, size_t*);
 
 static PRLibrary* RZLoadBrotli(RZBrotliDecodeFn* aDecode)
 {
@@ -590,7 +590,7 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
   const char** datas = nsnull;
   char* decomp = nsnull;
   RZBrotliDecodeFn pfnDecode = nsnull;
-  PRUint32 outLen = 0;
+  size_t outLen = 0;
   PRBool ok = PR_FALSE;
 
   if (aLen < 48) {

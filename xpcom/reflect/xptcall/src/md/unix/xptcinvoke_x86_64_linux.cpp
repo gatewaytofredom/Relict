@@ -132,6 +132,9 @@ invoke_copy_to_stack(PRUint64 * d, PRUint32 paramCount, nsXPTCVariant * s,
 }
 
 extern "C"
+#if defined(__SANITIZE_ADDRESS__)
+__attribute__((no_sanitize_address))
+#endif
 XPTC_PUBLIC_API(nsresult)
 XPTC_InvokeByIndex(nsISupports * that, PRUint32 methodIndex,
                    PRUint32 paramCount, nsXPTCVariant * params)

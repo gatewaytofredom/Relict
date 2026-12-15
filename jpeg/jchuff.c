@@ -325,7 +325,7 @@ emit_bits (working_state * state, unsigned int code, int size)
     if (c == 0xFF) {		/* need to stuff a zero byte? */
       emit_byte(state, 0, return FALSE);
     }
-    put_buffer <<= 8;
+    put_buffer = (INT32)((unsigned long)put_buffer << 8);
     put_bits -= 8;
   }
 

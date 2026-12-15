@@ -1783,11 +1783,15 @@ PR_IMPLEMENT(PRUint64) PR_ntohll(PRUint64 n)
     LL_L2UI(hi, tmp);
     hi = PR_ntohl(hi);
     lo = PR_ntohl(lo);
+#ifdef HAVE_LONG_LONG
+    return ((PRUint64)lo << 32) | (PRUint64)hi;
+#else
     LL_UI2L(n, lo);
     LL_SHL(n, n, 32);
     LL_UI2L(tmp, hi);
     LL_ADD(n, n, tmp);
     return n;
+#endif
 #endif
 }  /* ntohll */
 
@@ -1803,11 +1807,15 @@ PR_IMPLEMENT(PRUint64) PR_htonll(PRUint64 n)
     LL_L2UI(hi, tmp);
     hi = htonl(hi);
     lo = htonl(lo);
+#ifdef HAVE_LONG_LONG
+    return ((PRUint64)lo << 32) | (PRUint64)hi;
+#else
     LL_UI2L(n, lo);
     LL_SHL(n, n, 32);
     LL_UI2L(tmp, hi);
     LL_ADD(n, n, tmp);
     return n;
+#endif
 #endif
 }  /* htonll */
 

@@ -225,6 +225,8 @@ nsBlobChannel::AsyncOpen(nsIStreamListener* aListener, nsISupports* aContext)
 {
   NS_ENSURE_ARG_POINTER(aListener);
 
+  nsCOMPtr<nsIChannel> kungFuDeathGrip(this);
+
   mListener = aListener;
   mListenerContext = aContext;
 

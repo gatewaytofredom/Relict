@@ -63,9 +63,9 @@
  * (probably just store what we care about in load_flags
  * then convert into FreeType terms.
  */
-#define PRIVATE_FLAG_HINT_METRICS (0x01 << 24)
-#define PRIVATE_FLAG_EMBOLDEN     (0x02 << 24)
-#define PRIVATE_FLAGS_MASK        (0xff << 24)
+#define PRIVATE_FLAG_HINT_METRICS (0x01U << 24)
+#define PRIVATE_FLAG_EMBOLDEN     (0x02U << 24)
+#define PRIVATE_FLAGS_MASK        (0xffU << 24)
 
  /* This is the max number of FT_face objects we keep open at once
   */
@@ -1873,7 +1873,7 @@ _cairo_ft_scaled_font_glyph_bbox (void		      *abstract_font,
     int i;
 
     bbox->p1.x = bbox->p1.y = CAIRO_MAXSHORT << 16;
-    bbox->p2.x = bbox->p2.y = CAIRO_MINSHORT << 16;
+    bbox->p2.x = bbox->p2.y = (cairo_fixed_t)((unsigned int)CAIRO_MINSHORT << 16);
 
     _cairo_lock_global_image_glyph_cache ();
     cache = _cairo_get_global_image_glyph_cache();
