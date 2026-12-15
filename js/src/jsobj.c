@@ -2436,12 +2436,12 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
                            jsval *rval, int mode)
 {
     /* mode: 0 = keys, 1 = values, 2 = entries */
-    JSObject *src, *arr, *iter, *pair;
-    jsid id;
+    JSObject *src, *arr, *pair;
+    JSIdArray *ida;
     jsval val, key;
-    jsint n;
-    JSBool ok;
-    JSTempValueRooter tvrSrc, tvrArr, tvrIter, tvrKey, tvrVal;
+    jsint i, len;
+    JSBool ok, hasIdaRoot;
+    JSTempValueRooter tvrSrc, tvrArr, tvrIda, tvrKey, tvrVal;
 
     /* RetroZilla (card 163): null/undefined source must throw TypeError;
        js_ValueToObject alone returns JS_TRUE with a NULL object, which
@@ -2449,39 +2449,45 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
     src = js_ValueToNonNullObject(cx, argc < 1 ? JSVAL_VOID : argv[0]);
     if (!src)
         return JS_FALSE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, src, &tvrSrc);
     arr = JS_NewArrayObject(cx, 0, NULL);
-    if (!arr)
+    if (!arr) {
+        JS_POP_TEMP_ROOT(cx, &tvrSrc);
         return JS_FALSE;
-    iter = JS_NewPropertyIterator(cx, src);
-    if (!iter)
+    }
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvrArr);
+    ida = JS_Enumerate(cx, src);
+    if (!ida) {
+        JS_POP_TEMP_ROOT(cx, &tvrArr);
+        JS_POP_TEMP_ROOT(cx, &tvrSrc);
         return JS_FALSE;
+    }
 
+    hasIdaRoot = JS_FALSE;
+    if (ida->length > 0) {
+        JS_PUSH_TEMP_ROOT(cx, ida->length, (jsval *)ida->vector, &tvrIda);
+        hasIdaRoot = JS_TRUE;
+    }
     key = JSVAL_VOID;
     val = JSVAL_VOID;
-    JS_PUSH_TEMP_ROOT_OBJECT(cx, src, &tvrSrc);
-    JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvrArr);
-    JS_PUSH_TEMP_ROOT_OBJECT(cx, iter, &tvrIter);
     JS_PUSH_TEMP_ROOT(cx, 1, &key, &tvrKey);
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvrVal);
 
-    n = 0;
+    len = ida->length;
     ok = JS_TRUE;
-    for (;;) {
-        ok = JS_NextProperty(cx, iter, &id);
-        if (!ok || JSVAL_IS_VOID(id))
-            break;
-        if (!JS_IdToValue(cx, id, &key) ||
-            !js_GetProperty(cx, src, id, &val)) {
+    for (i = 0; i < len; i++) {
+        if (!JS_IdToValue(cx, ida->vector[i], &key) ||
+            !js_GetProperty(cx, src, ida->vector[i], &val)) {
             ok = JS_FALSE;
             break;
         }
         if (mode == 0) {
-            if (!JS_SetElement(cx, arr, n, &key)) {
+            if (!JS_SetElement(cx, arr, i, &key)) {
                 ok = JS_FALSE;
                 break;
             }
         } else if (mode == 1) {
-            if (!JS_SetElement(cx, arr, n, &val)) {
+            if (!JS_SetElement(cx, arr, i, &val)) {
                 ok = JS_FALSE;
                 break;
             }
@@ -2501,18 +2507,19 @@ rz_obj_keys_values_entries(JSContext *cx, JSObject *obj, uintN argc, jsval *argv
             }
             val = OBJECT_TO_JSVAL(pair);
             JS_POP_TEMP_ROOT(cx, &tvrPair);
-            if (!JS_SetElement(cx, arr, n, &val)) {
+            if (!JS_SetElement(cx, arr, i, &val)) {
                 ok = JS_FALSE;
                 break;
             }
         }
-        n++;
     }
     /* Pop every root on all exit paths so the temp root stack stays
        balanced when a getter or coercion throws. */
     JS_POP_TEMP_ROOT(cx, &tvrVal);
     JS_POP_TEMP_ROOT(cx, &tvrKey);
-    JS_POP_TEMP_ROOT(cx, &tvrIter);
+    if (hasIdaRoot)
+        JS_POP_TEMP_ROOT(cx, &tvrIda);
+    JS_DestroyIdArray(cx, ida);
     JS_POP_TEMP_ROOT(cx, &tvrArr);
     JS_POP_TEMP_ROOT(cx, &tvrSrc);
     if (!ok)

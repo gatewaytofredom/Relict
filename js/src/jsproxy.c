@@ -572,31 +572,42 @@ proxy_enumerate(JSContext *cx, JSObject *obj, JSIterateOp enum_op,
         }
         if (!ok)
             return JS_FALSE;
-        if (!handled)
-            return OBJ_ENUMERATE(cx, target, enum_op, statep, idp);
-        if (!JSVAL_IS_OBJECT(res)) {
-            JS_ReportError(cx, "proxy ownKeys trap must return an array");
-            return JS_FALSE;
-        }
-        arr = JSVAL_TO_OBJECT(res);
-        if (!js_GetLengthProperty(cx, arr, &len))
-            return JS_FALSE;
-        ida = js_NewIdArray(cx, len > 0 ? (jsint)len : 1);
-        if (!ida)
-            return JS_FALSE;
-        JS_PUSH_TEMP_ROOT(cx, 1, &res, &tvr);
-        for (i = 0; i < (jsint)len; i++) {
-            if (!JS_GetElement(cx, arr, i, &v) ||
-                !JS_ValueToId(cx, v, &ida->vector[i])) {
-                JS_POP_TEMP_ROOT(cx, &tvr);
-                JS_DestroyIdArray(cx, ida);
+        if (!handled) {
+            /* Always wrap target's ids in ProxyEnumState so NEXT/DESTROY
+               never cast target's private iterator state to ProxyEnumState. */
+            ida = JS_Enumerate(cx, target);
+            if (!ida)
+                return JS_FALSE;
+            len = (jsuint)ida->length;
+        } else {
+            if (JSVAL_IS_PRIMITIVE(res)) {
+                JS_ReportError(cx, "proxy ownKeys trap must return an array");
                 return JS_FALSE;
             }
+            arr = JSVAL_TO_OBJECT(res);
+            JS_PUSH_TEMP_ROOT(cx, 1, &res, &tvr);
+            if (!js_GetLengthProperty(cx, arr, &len)) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            ida = js_NewIdArray(cx, len > 0 ? (jsint)len : 1);
+            if (!ida) {
+                JS_POP_TEMP_ROOT(cx, &tvr);
+                return JS_FALSE;
+            }
+            for (i = 0; i < (jsint)len; i++) {
+                if (!JS_GetElement(cx, arr, i, &v) ||
+                    !JS_ValueToId(cx, v, &ida->vector[i])) {
+                    JS_POP_TEMP_ROOT(cx, &tvr);
+                    JS_DestroyIdArray(cx, ida);
+                    return JS_FALSE;
+                }
+            }
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            ida = js_SetIdArrayLength(cx, ida, (jsint)len);
+            if (!ida)
+                return JS_FALSE;
         }
-        JS_POP_TEMP_ROOT(cx, &tvr);
-        ida = js_SetIdArrayLength(cx, ida, (jsint)len);
-        if (!ida)
-            return JS_FALSE;
         st = (ProxyEnumState *)JS_malloc(cx, sizeof(ProxyEnumState));
         if (!st) {
             JS_DestroyIdArray(cx, ida);
@@ -611,17 +622,17 @@ proxy_enumerate(JSContext *cx, JSObject *obj, JSIterateOp enum_op,
     }
     if (enum_op == JSENUMERATE_NEXT) {
         if (*statep == JSVAL_NULL) {
-            *idp = JSVAL_VOID;
+            if (idp)
+                *idp = JSVAL_VOID;
             return JS_TRUE;
         }
         st = (ProxyEnumState *)JSVAL_TO_PRIVATE(*statep);
-        if (st->index >= st->ida->length) {
-            *statep = JSVAL_NULL;
+        if (st->index < st->ida->length) {
+            *idp = st->ida->vector[st->index];
+            st->index++;
             return JS_TRUE;
         }
-        *idp = st->ida->vector[st->index];
-        st->index++;
-        return JS_TRUE;
+        /* Fall through to JSENUMERATE_DESTROY when exhausted. */
     }
     /* JSENUMERATE_DESTROY */
     if (*statep != JSVAL_NULL) {
@@ -630,6 +641,8 @@ proxy_enumerate(JSContext *cx, JSObject *obj, JSIterateOp enum_op,
         JS_free(cx, st);
         *statep = JSVAL_NULL;
     }
+    if (idp)
+        *idp = JSVAL_VOID;
     return JS_TRUE;
 }
 
