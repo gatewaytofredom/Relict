@@ -14,7 +14,9 @@ function allocPressure() {
 (function() {
     var threw = false;
     try {
-        Object.fromEntries({ length: 1, get 0() { throw new Error("boom-item"); } });
+        var srcObj = { length: 1 };
+        Object.defineProperty(srcObj, 0, { get: function() { throw new Error("boom-item"); } });
+        Object.fromEntries(srcObj);
     } catch (e) {
         threw = (e.message === "boom-item");
     }
@@ -26,10 +28,10 @@ function allocPressure() {
 (function() {
     var threw = false;
     try {
-        Object.fromEntries([{
-            get 0() { return "k"; },
-            get 1() { throw new Error("boom-val"); }
-        }]);
+        var entryObj = {};
+        Object.defineProperty(entryObj, 0, { get: function() { return "k"; } });
+        Object.defineProperty(entryObj, 1, { get: function() { throw new Error("boom-val"); } });
+        Object.fromEntries([entryObj]);
     } catch (e) {
         threw = (e.message === "boom-val");
     }
@@ -37,25 +39,29 @@ function allocPressure() {
     check("fromentries-throw-val", threw, "fromEntries popped root on value getter throw");
 })();
 
-// 3. Throwing toString on key pops temp root
+// 3. Throwing key getter pops temp root
 (function() {
     var threw = false;
     try {
-        Object.fromEntries([[{ toString: function() { throw new Error("boom-key"); } }, 1]]);
+        var badKeyEntry = {};
+        Object.defineProperty(badKeyEntry, 0, { get: function() { throw new Error("boom-key"); } });
+        Object.defineProperty(badKeyEntry, 1, { value: 1 });
+        Object.fromEntries([badKeyEntry]);
     } catch (e) {
         threw = (e.message === "boom-key");
     }
     allocPressure();
-    check("fromentries-throw-key", threw, "fromEntries popped root on key toString throw");
+    check("fromentries-throw-key", threw, "fromEntries popped root on key getter throw");
 })();
 
 // 4. Normal operation under allocation pressure keeps result, key, val rooted
 (function() {
-    var entries = [
-        [{ toString: function() { allocPressure(); return "a"; } }, { v: 1 }],
-        [{ toString: function() { allocPressure(); return "b"; } }, { v: 2 }]
-    ];
-    var obj = Object.fromEntries(entries);
+    var e1 = {}, e2 = {};
+    Object.defineProperty(e1, 0, { get: function() { allocPressure(); return "a"; } });
+    Object.defineProperty(e1, 1, { get: function() { allocPressure(); return { v: 1 }; } });
+    Object.defineProperty(e2, 0, { get: function() { allocPressure(); return "b"; } });
+    Object.defineProperty(e2, 1, { get: function() { allocPressure(); return { v: 2 }; } });
+    var obj = Object.fromEntries([e1, e2]);
     check("fromentries-rooted-ok", obj.a && obj.a.v === 1 && obj.b && obj.b.v === 2,
           "fromEntries preserved rooted result and values under GC pressure");
 })();

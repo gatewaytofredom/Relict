@@ -14,7 +14,9 @@ function allocPressure() {
 (function() {
     var threw = false;
     try {
-        Array.prototype.includes.call({ length: 1, get 0() { throw new Error("boom-inc"); } }, 0);
+        var incObj = { length: 1 };
+        Object.defineProperty(incObj, 0, { get: function() { throw new Error("boom-inc"); } });
+        Array.prototype.includes.call(incObj, 0);
     } catch (e) {
         threw = (e.message === "boom-inc");
     }
@@ -26,7 +28,9 @@ function allocPressure() {
 (function() {
     var threw1 = false, threw2 = false;
     try {
-        Array.from({ length: 1, get 0() { throw new Error("boom-from-get"); } });
+        var fromObj = { length: 1 };
+        Object.defineProperty(fromObj, 0, { get: function() { throw new Error("boom-from-get"); } });
+        Array.from(fromObj);
     } catch (e) {
         threw1 = (e.message === "boom-from-get");
     }
@@ -55,7 +59,9 @@ function allocPressure() {
 (function() {
     var threw1 = false, threw2 = false;
     try {
-        Array.prototype.flat.call({ length: 1, get 0() { throw new Error("boom-flat-0"); } });
+        var flatObj = { length: 1 };
+        Object.defineProperty(flatObj, 0, { get: function() { throw new Error("boom-flat-0"); } });
+        Array.prototype.flat.call(flatObj);
     } catch (e) {
         threw1 = (e.message === "boom-flat-0");
     }
