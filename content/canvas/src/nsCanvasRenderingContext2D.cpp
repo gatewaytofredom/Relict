@@ -733,6 +733,11 @@ nsCanvasRenderingContext2D::DoDrawImageSecurityCheck(nsIURI* aURI, PRBool forceW
     if (!aURI)
         return;
 
+    // Inline data: URIs do not expose cross-origin network resources.
+    PRBool isData = PR_FALSE;
+    if (NS_SUCCEEDED(aURI->SchemeIs("data", &isData)) && isData)
+        return;
+
     nsIScriptSecurityManager* ssm = nsContentUtils::GetSecurityManager();
 
 #ifdef MOZILLA_1_8_BRANCH

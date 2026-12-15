@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RetroZilla Canvas data: URI Origin Taint Test</title>
+  <style type="text/css">
+    .pass { color: green; }
+    .fail { color: red; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Canvas data: URI Origin Taint Test</h1>
+  <div id="results"></div>
+  <script type="text/javascript">
+    var failures = 0;
+    function check(id, desc, cond) {
+      var div = document.getElementById('results');
+      var line = document.createElement('div');
+      line.className = cond ? 'pass' : 'fail';
+      line.appendChild(document.createTextNode((cond ? 'PASS' : 'FAIL') + ' [' + id + ']: ' + desc));
+      div.appendChild(line);
+      if (!cond) failures++;
+    }
+
+    var svgUrl = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>";
+    var webpUrl = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    var altOrigin = (location.hostname === "localhost" ? "http://127.0.0.1:" : "http://localhost:") + location.port + "/";
+    var xoriginUrl = altOrigin + "test-image.gif";
+
+    var svgImg = new Image();
+    var webpImg = new Image();
+    var xoriginImg = new Image();
+
+    var state = {
+      svgLoaded: false,
+      webpLoaded: false,
+      xoriginLoaded: false,
+      pending: 3
+    };
+
+    function runAssertions() {
+      var svgOk = false;
+      var webpOk = false;
+      var patOk = false;
+
+      if (state.svgLoaded) {
+        try {
+          var cs = document.createElement('canvas');
+          cs.width = 20;
+          cs.height = 20;
+          var ctxS = cs.getContext('2d');
+          ctxS.drawImage(svgImg, 0, 0);
+          var urlS = cs.toDataURL();
+          var dataS = ctxS.getImageData(0, 0, 10, 10);
+          svgOk = (typeof urlS === 'string' && urlS.indexOf('data:image/png') === 0 && dataS && dataS.data.length === 400);
+        } catch (e) {
+          svgOk = false;
+        }
+
+        try {
+          var cp = document.createElement('canvas');
+          cp.width = 20;
+          cp.height = 20;
+          var ctxP = cp.getContext('2d');
+          var pat = ctxP.createPattern(svgImg, 'repeat');
+          if (pat) {
+            ctxP.fillStyle = pat;
+            ctxP.fillRect(0, 0, 20, 20);
+          }
+          var urlP = cp.toDataURL();
+          patOk = (typeof urlP === 'string' && urlP.indexOf('data:image/png') === 0);
+        } catch (e) {
+          patOk = false;
+        }
+      }
+
+      if (state.webpLoaded) {
+        try {
+          var cw = document.createElement('canvas');
+          cw.width = 20;
+          cw.height = 20;
+          var ctxW = cw.getContext('2d');
+          ctxW.drawImage(webpImg, 0, 0);
+          var urlW = cw.toDataURL();
+          var dataW = ctxW.getImageData(0, 0, 10, 10);
+          webpOk = (typeof urlW === 'string' && urlW.indexOf('data:image/png') === 0 && dataW && dataW.data.length === 400);
+        } catch (e) {
+          webpOk = false;
+        }
+      }
+
+      check('canvas-data-uri-untainted',
+            'data:image/svg+xml and data:image/webp drawImage/createPattern allow toDataURL and getImageData (svg=' + svgOk + ', webp=' + webpOk + ', pat=' + patOk + ')',
+            svgOk && webpOk && patOk);
+
+      var toDataUrlThrew = false;
+      var getImageDataThrew = false;
+      if (state.xoriginLoaded) {
+        var cx = document.createElement('canvas');
+        cx.width = 20;
+        cx.height = 20;
+        var ctxX = cx.getContext('2d');
+        ctxX.drawImage(xoriginImg, 0, 0);
+        try {
+          cx.toDataURL();
+        } catch (e1) {
+          toDataUrlThrew = true;
+        }
+        try {
+          ctxX.getImageData(0, 0, 1, 1);
+        } catch (e2) {
+          getImageDataThrew = true;
+        }
+      }
+
+      check('canvas-xorigin-tainted',
+            'cross-origin HTTP image still taints canvas for toDataURL and getImageData (loaded=' + state.xoriginLoaded + ', toDataUrlThrew=' + toDataUrlThrew + ', getImageDataThrew=' + getImageDataThrew + ')',
+            state.xoriginLoaded && toDataUrlThrew && getImageDataThrew);
+
+      var summary = document.createElement('div');
+      summary.appendChild(document.createTextNode(
+        failures === 0 ? 'ALL CHECKS PASSED' : failures + ' CHECKS FAILED'
+      ));
+      document.getElementById('results').appendChild(summary);
+    }
+
+    function doneOne() {
+      state.pending--;
+      if (state.pending === 0) {
+        runAssertions();
+      }
+    }
+
+    svgImg.onload = function() { state.svgLoaded = true; doneOne(); };
+    svgImg.onerror = function() { doneOne(); };
+    webpImg.onload = function() { state.webpLoaded = true; doneOne(); };
+    webpImg.onerror = function() { doneOne(); };
+    xoriginImg.onload = function() { state.xoriginLoaded = true; doneOne(); };
+    xoriginImg.onerror = function() { doneOne(); };
+
+    svgImg.src = svgUrl;
+    webpImg.src = webpUrl;
+    xoriginImg.src = xoriginUrl;
+  </script>
+</body>
+</html>
