@@ -1127,6 +1127,17 @@ fun_resolve(JSContext *cx, JSObject *obj, jsval id, uintN flags,
         return JS_TRUE;
 
     /*
+     * Do not materialize a .prototype property on Function.prototype itself
+     * (whose proto is Object.prototype rather than a Function), otherwise
+     * arrow functions inherit Function.prototype.prototype via 'in' / lookup.
+     */
+    {
+        JSObject *funProto = OBJ_GET_PROTO(cx, fun->object);
+        if (!funProto || OBJ_GET_CLASS(cx, funProto) != &js_FunctionClass)
+            return JS_TRUE;
+    }
+
+    /*
      * Ok, check whether id is 'prototype' and bootstrap the function object's
      * prototype property.
      */
