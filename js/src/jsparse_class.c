@@ -1336,10 +1336,10 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     JSAtom *extendsAtom, *staticAtom, *ctorAtom, *superAtom, *prototypeAtom;
     JSAtom *protoAtom, *callAtom, *applyAtom, *argumentsAtom, *nameAtom;
     JSAtom *getAtom, *setAtom, *defGetterAtom, *defSetterAtom, *asyncAtom;
-    JSParseNode *superExpr, *members, *block, *ctorFn, *pn, *k;
+    JSParseNode *superExpr, *members, *block, *ctorFn, *ctorImplFn, *pn, *k;
     JSParseNode *instFields, *staticFields;
     JSTokenType tt;
-    JSBool isStatic, isCtor;
+    JSBool isStatic, isCtor, ctorArrowUsed;
     PRInt32 accKind;
     jsint ctorThisSlot, ctorSupSlot;
     static jsint classCounter = 0;
@@ -1405,6 +1405,8 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
     members->pn_type = TOK_LC;
     PN_INIT_LIST(members);
     ctorFn = NULL;
+    ctorImplFn = NULL;
+    ctorArrowUsed = JS_FALSE;
     instFields = NULL;
     staticFields = NULL;
 
@@ -1596,6 +1598,7 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
                 if (ctorFun)
                     ctorFun->flags |= JSFUN_HEAVYWEIGHT;
                 methodFn->pn_flags |= TCF_FUN_HEAVYWEIGHT;
+                ctorArrowUsed = JS_TRUE;
             }
         } else {
             if (!HasInvalidSuperCall(cx, ts, innerBody, superAtom, applyAtom))
@@ -1794,6 +1797,59 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         PN_APPEND(bodyList, retStmt);
     }
 
+    /* When a derived constructor captures `$rz_this`/`$rz_sup` in an arrow
+       function, `Name.__proto__ = Super` below would sever `Name` from its
+       compiler `fun->object` and break `call_resolve` for those locals.
+       Delegate `Name` to `Name.$rz_impl`, whose `__proto__` stays intact. */
+    if (superExpr && ctorArrowUsed && ctorFn) {
+        JSAtom *implAtom;
+        JSFunction *outerFun;
+        JSParseNode *outerBody, *retN, *callN, *applyDot, *implDot, *nameN;
+        JSParseNode *thisN, *argsN;
+
+        implAtom = js_Atomize(cx, "$rz_impl", 8, 0);
+        if (!implAtom)
+            return NULL;
+        ctorImplFn = ctorFn;
+        ctorImplFn->pn_op = JSOP_ANONFUNOBJ;
+
+        outerFun = js_NewFunction(cx, NULL, NULL, 0, JSFUN_LAMBDA,
+                                  cx->fp->varobj, nameAtom);
+        if (!outerFun)
+            return NULL;
+        outerFun->flags |= JSFUN_INTERPRETED;
+        ctorFn = NewParseNode(cx, ts, PN_FUNC, tc);
+        outerBody = NewParseNode(cx, ts, PN_LIST, tc);
+        retN = NewParseNode(cx, ts, PN_UNARY, tc);
+        callN = NewParseNode(cx, ts, PN_LIST, tc);
+        nameN = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
+        implDot = ClassDotNode(cx, ts, tc, nameN, implAtom);
+        applyDot = ClassDotNode(cx, ts, tc, implDot, applyAtom);
+        thisN = ClassThisNode(cx, ts, tc);
+        argsN = ClassNameNode(cx, ts, tc, argumentsAtom, JSOP_NAME);
+        if (!ctorFn || !outerBody || !retN || !callN || !nameN ||
+            !implDot || !applyDot || !thisN || !argsN)
+            return NULL;
+        ctorFn->pn_type = TOK_FUNCTION;
+        ctorFn->pn_funAtom = js_AtomizeObject(cx, outerFun->object, 0);
+        if (!ctorFn->pn_funAtom)
+            return NULL;
+        ctorFn->pn_op = JSOP_NAMEDFUNOBJ;
+        ctorFn->pn_flags = 0;
+        ctorFn->pn_tryCount = 0;
+        callN->pn_type = TOK_LP;
+        callN->pn_op = JSOP_CALL;
+        PN_INIT_LIST_1(callN, applyDot);
+        PN_APPEND(callN, thisN);
+        PN_APPEND(callN, argsN);
+        retN->pn_type = TOK_RETURN;
+        retN->pn_op = JSOP_RETURN;
+        retN->pn_kid = callN;
+        outerBody->pn_type = TOK_LC;
+        PN_INIT_LIST_1(outerBody, retN);
+        ctorFn->pn_body = outerBody;
+    }
+
     /* var Name = <constructor>; (proper var binding via BindVarOrConst) */
     {
         BindData data;
@@ -1887,6 +1943,44 @@ ParseClass(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc,
         semi->pn_type = TOK_SEMI;
         semi->pn_kid = assign;
         PN_APPEND(block, semi);
+
+        if (ctorImplFn) {
+            JSAtom *implAtom = js_Atomize(cx, "$rz_impl", 8, 0);
+            JSParseNode *protoLhs, *protoRhs;
+
+            if (!implAtom)
+                return NULL;
+            /* Name.$rz_impl = <ctorImplFn>; */
+            nameNode = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
+            lhs = ClassDotNode(cx, ts, tc, nameNode, implAtom);
+            if (lhs)
+                lhs->pn_op = JSOP_SETPROP;
+            assign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, lhs, ctorImplFn, tc);
+            semi = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!nameNode || !lhs || !assign || !semi)
+                return NULL;
+            semi->pn_type = TOK_SEMI;
+            semi->pn_kid = assign;
+            PN_APPEND(block, semi);
+
+            /* Name.$rz_impl.prototype = Name.prototype; */
+            nameNode = ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME);
+            protoLhs = ClassDotNode(cx, ts, tc,
+                                    ClassDotNode(cx, ts, tc, nameNode, implAtom),
+                                    prototypeAtom);
+            if (protoLhs)
+                protoLhs->pn_op = JSOP_SETPROP;
+            protoRhs = ClassDotNode(cx, ts, tc,
+                                    ClassNameNode(cx, ts, tc, nameAtom, JSOP_NAME),
+                                    prototypeAtom);
+            assign = NewBinary(cx, TOK_ASSIGN, JSOP_NOP, protoLhs, protoRhs, tc);
+            semi = NewParseNode(cx, ts, PN_UNARY, tc);
+            if (!nameNode || !protoLhs || !protoRhs || !assign || !semi)
+                return NULL;
+            semi->pn_type = TOK_SEMI;
+            semi->pn_kid = assign;
+            PN_APPEND(block, semi);
+        }
 
         /* Static inheritance for JS subclasses:
            typeof Super.call === "function" ? (Name.__proto__ = Super) : null;
