@@ -211,7 +211,7 @@ static int opcodeNoPush(u8 op){
     NOPUSH_MASK_8 + (((unsigned)NOPUSH_MASK_9)<<16)
   };
   assert( op<32*5 );
-  return (masks[op>>5] & (1<<(op&0x1F)));
+  return (masks[op>>5] & (1U<<(op&0x1F))) != 0;
 }
 
 #ifndef NDEBUG
