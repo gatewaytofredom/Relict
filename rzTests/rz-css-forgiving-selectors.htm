@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Selectors Level 4: Forgiving Selector Lists (:is, :where, :has)</title>
+<style>
+  div.box { color: rgb(1, 2, 3); background-color: rgb(1, 2, 3); }
+
+  /* 1. :is() forgiving selector list */
+  :is(.ok-is, :bogus-pseudo, ???) { color: rgb(10, 20, 30); }
+  :is(:unknown-fn(1, 2), .ok-is-second) { color: rgb(11, 21, 31); }
+
+  /* 2. :where() and :has() forgiving selector lists */
+  :where(.ok-where, :unknown-fn(1)) { background-color: rgb(40, 50, 60); }
+  .has-host:has(.ok-has, :bogus) { color: rgb(70, 80, 90); }
+  .has-direct:has(> .direct-ok, :unknown-fn(1, 2)) { background-color: rgb(71, 81, 91); }
+
+  /* 3. Unforgiving regular selector list and :not() MUST drop the rule */
+  .unforgiving-ok, :bogus { color: rgb(255, 0, 0); }
+  .unforgiving-not:not(.excluded, :bogus) { color: rgb(255, 0, 0); }
+
+  /* 4. All-invalid forgiving lists remain valid rules that match nothing */
+  :is(:bogus-only, ???) { color: rgb(255, 0, 0); }
+  :where(:unknown-fn(1)) { color: rgb(255, 0, 0); }
+  .has-all-invalid:has(:bogus-only, :unknown-fn(1)) { color: rgb(255, 0, 0); }
+
+  /* 5. Nested forgiving lists and commas inside functions */
+  :is(:bogus-pseudo, :where(:unknown-fn(1, 2), .nested-ok)) { color: rgb(12, 34, 56); }
+</style>
+</head>
+<body>
+<div id="d-is" class="box ok-is">is</div>
+<div id="d-is2" class="box ok-is-second">is2</div>
+<div id="d-where" class="box ok-where">where</div>
+<div id="d-has" class="box has-host"><span class="ok-has">has</span></div>
+<div id="d-has-direct" class="box has-direct"><span class="direct-ok">direct</span></div>
+<div id="d-unforgiving" class="box unforgiving-ok">unforgiving</div>
+<div id="d-unforgiving-not" class="box unforgiving-not">unforgiving-not</div>
+<div id="d-empty-is" class="box">empty-is</div>
+<div id="d-empty-has" class="box has-all-invalid"><span>x</span></div>
+<div id="d-nested" class="box nested-ok">nested</div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  var fallback = "rgb(1, 2, 3)";
+  function cs(id, prop) {
+    return getComputedStyle(document.getElementById(id), null).getPropertyValue(prop);
+  }
+  function assert(id, ok, detail) {
+    out.push((ok ? "PASS" : "FAIL") + " [" + id + "]: " + detail);
+  }
+  try {
+    var is1 = cs("d-is", "color");
+    var is2 = cs("d-is2", "color");
+    assert("forgiving-is",
+           is1 === "rgb(10, 20, 30)" && is2 === "rgb(11, 21, 31)",
+           ":is() first=" + is1 + ", second=" + is2);
+
+    var wh = cs("d-where", "background-color");
+    var hs = cs("d-has", "color");
+    var hsd = cs("d-has-direct", "background-color");
+    assert("forgiving-where-has",
+           wh === "rgb(40, 50, 60)" && hs === "rgb(70, 80, 90)" && hsd === "rgb(71, 81, 91)",
+           ":where()=" + wh + ", :has()=" + hs + ", :has(> )=" + hsd);
+
+    var uf = cs("d-unforgiving", "color");
+    var ufNot = cs("d-unforgiving-not", "color");
+    assert("unforgiving-list-rejected",
+           uf === fallback && ufNot === fallback,
+           "regular=" + uf + ", :not()=" + ufNot);
+
+    var eIs = cs("d-empty-is", "color");
+    var eHas = cs("d-empty-has", "color");
+    assert("forgiving-all-invalid-empty",
+           eIs === fallback && eHas === fallback,
+           "all-invalid :is=" + eIs + ", :has=" + eHas);
+
+    var nested = cs("d-nested", "color");
+    assert("forgiving-nested-and-commas",
+           nested === "rgb(12, 34, 56)",
+           "nested :is/:where=" + nested);
+
+    var q1 = document.querySelector(":is(.ok-is, :bogus-pseudo)");
+    var q2 = document.querySelector(":where(.ok-where, :unknown-fn(1))");
+    var q3 = document.querySelector(":has(.ok-has, :bogus)");
+    assert("forgiving-query-selector",
+           q1 && q1.id === "d-is" && q2 && q2.id === "d-where" && q3 && q3.id === "d-has",
+           "querySelector q1=" + (q1 && q1.id) + " q2=" + (q2 && q2.id) + " q3=" + (q3 && q3.id));
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

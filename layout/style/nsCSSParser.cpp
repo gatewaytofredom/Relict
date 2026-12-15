@@ -1159,6 +1159,16 @@ PRBool CSSParserImpl::ParseSelectorList(nsresult& aErrorCode,
   return PR_FALSE;
 }
 
+static void FreeSelectorItemStrings(nsVoidArray& aItems)
+{
+  PRInt32 i;
+  PRInt32 count = aItems.Count();
+  for (i = 0; i < count; ++i) {
+    delete NS_STATIC_CAST(nsString*, aItems.ElementAt(i));
+  }
+  aItems.Clear();
+}
+
 static PRBool IsSinglePseudoClass(const nsCSSSelector& aSelector)
 {
   return PRBool((aSelector.mNameSpace == kNameSpaceID_Unknown) && 
@@ -1976,8 +1986,128 @@ CSSParserImpl::ParsePseudoSelector(PRInt32&       aDataMask,
       aSelector.AddPseudoClass(pseudo, NS_ConvertASCIItoUTF16(buf).get());
     }
     else if (nsCSSPseudoClasses::is == pseudo ||
-             nsCSSPseudoClasses::where == pseudo ||
-             (nsCSSPseudoClasses::host == pseudo &&
+             nsCSSPseudoClasses::where == pseudo) {
+      // Selectors Level 4: :is() and :where() use a forgiving selector list.
+      // Invalid items are ignored rather than dropping the entire rule.
+      if (! ExpectSymbol(aErrorCode, '(', PR_FALSE)) {
+        REPORT_UNEXPECTED_TOKEN(PEPseudoSelNonFunc);
+        return eSelectorParsingStatus_Error;
+      }
+      nsVoidArray items;
+      nsString* curItem = new nsString();
+      if (!curItem) {
+        aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+        return eSelectorParsingStatus_Error;
+      }
+      PRInt32 parenDepth = 0;
+      PRInt32 bracketDepth = 0;
+      PRInt32 braceDepth = 0;
+      for (;;) {
+        if (! GetToken(aErrorCode, PR_FALSE)) {
+          REPORT_UNEXPECTED_EOF(PEPseudoSelEOF);
+          delete curItem;
+          FreeSelectorItemStrings(items);
+          return eSelectorParsingStatus_Error;
+        }
+        if (eCSSToken_Symbol == mToken.mType) {
+          PRUnichar sym = mToken.mSymbol;
+          if (PRUnichar(')') == sym &&
+              0 == parenDepth && 0 == bracketDepth && 0 == braceDepth) {
+            items.AppendElement(curItem);
+            curItem = nsnull;
+            break;
+          }
+          if (PRUnichar(',') == sym &&
+              0 == parenDepth && 0 == bracketDepth && 0 == braceDepth) {
+            items.AppendElement(curItem);
+            curItem = new nsString();
+            if (!curItem) {
+              aErrorCode = NS_ERROR_OUT_OF_MEMORY;
+              FreeSelectorItemStrings(items);
+              return eSelectorParsingStatus_Error;
+            }
+            continue;
+          }
+          if (PRUnichar('(') == sym) {
+            ++parenDepth;
+          } else if (PRUnichar(')') == sym && parenDepth > 0) {
+            --parenDepth;
+          } else if (PRUnichar('[') == sym) {
+            ++bracketDepth;
+          } else if (PRUnichar(']') == sym && bracketDepth > 0) {
+            --bracketDepth;
+          } else if (PRUnichar('{') == sym) {
+            ++braceDepth;
+          } else if (PRUnichar('}') == sym && braceDepth > 0) {
+            --braceDepth;
+          }
+        }
+        if (eCSSToken_WhiteSpace == mToken.mType) {
+          curItem->Append(PRUnichar(' '));
+        } else {
+          mToken.AppendToString(*curItem);
+        }
+      }
+
+      PRInt32 idx;
+      for (idx = 0; idx < items.Count(); ++idx) {
+        nsString* itemStr = NS_STATIC_CAST(nsString*, items.ElementAt(idx));
+        nsICSSParser* rawSub = nsnull;
+        if (NS_SUCCEEDED(NS_NewCSSParser(&rawSub)) && rawSub) {
+          CSSParserImpl* sub = NS_STATIC_CAST(CSSParserImpl*, rawSub);
+          sub->SetCaseSensitive(mCaseSensitive);
+          sub->SetQuirkMode(mNavQuirkMode);
+          sub->mUnsafeRulesEnabled = mUnsafeRulesEnabled;
+          sub->mSection = mSection;
+          sub->mNameSpaceMap = mNameSpaceMap;
+          sub->mSheet = mSheet;
+          sub->mParsingHas = mParsingHas;
+#ifdef MOZ_SVG
+          sub->mSVGMode = mSVGMode;
+#endif
+          nsAutoString buf(*itemStr);
+          buf.Append(PRUnichar('{'));
+          nsresult subErr = NS_OK;
+          if (NS_SUCCEEDED(sub->InitScanner(buf, mSheetURL, 0, mBaseURL))) {
+            nsCSSSelector* newSel = new nsCSSSelector();
+            if (newSel) {
+              nsSelectorParsingStatus st = sub->ParseSelector(subErr, *newSel);
+              PRBool valid = (eSelectorParsingStatus_Done == st) &&
+                             sub->GetToken(subErr, PR_TRUE) &&
+                             sub->mToken.IsSymbol('{');
+              if (valid) {
+                nsAtomStringList* plist = newSel->mPseudoClassList;
+                while (plist) {
+                  if (!nsCSSPseudoClasses::IsPseudoClass(plist->mAtom)) {
+                    valid = PR_FALSE;
+                    break;
+                  }
+                  plist = plist->mNext;
+                }
+              }
+              if (valid) {
+                if (!aSelector.mNegations) {
+                  aSelector.mNegations = newSel;
+                } else {
+                  nsCSSSelector* tail = aSelector.mNegations;
+                  while (nsnull != tail->mNext) {
+                    tail = tail->mNext;
+                  }
+                  tail->mNext = newSel;
+                }
+              } else {
+                delete newSel;
+              }
+            }
+            sub->ReleaseScanner();
+          }
+          rawSub->Release();
+        }
+      }
+      FreeSelectorItemStrings(items);
+      aSelector.AddPseudoClass(pseudo);
+    }
+    else if ((nsCSSPseudoClasses::host == pseudo &&
               eCSSToken_Function == mToken.mType) ||
              nsCSSPseudoClasses::hostContext == pseudo ||
              nsCSSPseudoElements::slotted == pseudo) {
