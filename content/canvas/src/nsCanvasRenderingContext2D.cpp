@@ -3050,6 +3050,32 @@ RZPremultiply(PRUint8 aChannel, PRUint8 aAlpha)
     return (PRUint8)(((PRUint32)aChannel * aAlpha + 127) / 255);
 }
 
+static PRBool
+RZExtractChannel(jsval aVal, PRUint8 *aOut)
+{
+    if (JSVAL_IS_INT(aVal)) {
+        jsint n = JSVAL_TO_INT(aVal);
+        if (n <= 0)
+            *aOut = 0;
+        else if (n >= 255)
+            *aOut = 255;
+        else
+            *aOut = (PRUint8)n;
+        return PR_TRUE;
+    }
+    if (JSVAL_IS_DOUBLE(aVal)) {
+        jsdouble d = *JSVAL_TO_DOUBLE(aVal);
+        if (d != d || d <= 0.0)
+            *aOut = 0;
+        else if (d >= 255.0)
+            *aOut = 255;
+        else
+            *aOut = (PRUint8)(d + 0.5);
+        return PR_TRUE;
+    }
+    return PR_FALSE;
+}
+
 // ImageData getImageData (in float x, in float y, in float width, in float height);
 NS_IMETHODIMP
 nsCanvasRenderingContext2D::GetImageData()
@@ -3278,22 +3304,11 @@ nsCanvasRenderingContext2D::PutImageData()
                 !JS_GetElement(ctx, dataArray, (j*w*4) + i*4 + 3, &va))
                 return NS_ERROR_DOM_SYNTAX_ERR;
 
-            if (JSVAL_IS_INT(vr))         ir = (PRUint8) JSVAL_TO_INT(vr);
-            else if (JSVAL_IS_DOUBLE(vr)) ir = (PRUint8) (*JSVAL_TO_DOUBLE(vr));
-            else return NS_ERROR_DOM_SYNTAX_ERR;
-
-
-            if (JSVAL_IS_INT(vg))         ig = (PRUint8) JSVAL_TO_INT(vg);
-            else if (JSVAL_IS_DOUBLE(vg)) ig = (PRUint8) (*JSVAL_TO_DOUBLE(vg));
-            else return NS_ERROR_DOM_SYNTAX_ERR;
-
-            if (JSVAL_IS_INT(vb))         ib = (PRUint8) JSVAL_TO_INT(vb);
-            else if (JSVAL_IS_DOUBLE(vb)) ib = (PRUint8) (*JSVAL_TO_DOUBLE(vb));
-            else return NS_ERROR_DOM_SYNTAX_ERR;
-
-            if (JSVAL_IS_INT(va))         ia = (PRUint8) JSVAL_TO_INT(va);
-            else if (JSVAL_IS_DOUBLE(va)) ia = (PRUint8) (*JSVAL_TO_DOUBLE(va));
-            else return NS_ERROR_DOM_SYNTAX_ERR;
+            if (!RZExtractChannel(vr, &ir) ||
+                !RZExtractChannel(vg, &ig) ||
+                !RZExtractChannel(vb, &ib) ||
+                !RZExtractChannel(va, &ia))
+                return NS_ERROR_DOM_SYNTAX_ERR;
 
             // ImageData is not premultiplied; cairo's ARGB32 surface is.
             if (ia != 255) {

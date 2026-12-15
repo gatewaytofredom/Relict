@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>canvas: putImageData clamps and rounds out-of-range channel values</title>
+</head>
+<body>
+<canvas id="c" width="8" height="2"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function eq(a, b) {
+    var i;
+    for (i = 0; i < 4; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  function px(ctx, x, y) {
+    var d = ctx.getImageData(x, y, 1, 1).data;
+    return [d[0], d[1], d[2], d[3]];
+  }
+  function check(id, got, want, desc) {
+    out.push((eq(got, want) ? "PASS" : "FAIL") + " [" + id + "]: " + desc +
+             " (got " + got.join(",") + " want " + want.join(",") + ")");
+  }
+  try {
+    var ctx = document.getElementById("c").getContext("2d");
+    ctx.clearRect(0, 0, 8, 2);
+
+    ctx.putImageData({width: 1, height: 1, data: [300, 512, 1000, 300]}, 0, 0);
+    check("clamp-high", px(ctx, 0, 0), [255, 255, 255, 255],
+          "integer channels above 255 clamp to 255");
+
+    ctx.putImageData({width: 1, height: 1, data: [300.7, Infinity, 255.9, 1e20]}, 1, 0);
+    check("clamp-high-double", px(ctx, 1, 0), [255, 255, 255, 255],
+          "double and Infinity channels above 255 clamp to 255");
+
+    ctx.putImageData({width: 1, height: 1, data: [-10, -255, -1000, 255]}, 2, 0);
+    check("clamp-low", px(ctx, 2, 0), [0, 0, 0, 255],
+          "negative integer channels clamp to 0");
+
+    ctx.putImageData({width: 1, height: 1, data: [-0.5, -Infinity, 128, -50]}, 3, 0);
+    check("clamp-low-double-alpha", px(ctx, 3, 0), [0, 0, 0, 0],
+          "negative double, -Infinity, and negative alpha clamp to 0");
+
+    ctx.putImageData({width: 1, height: 1, data: [10.4, 10.6, NaN, 255]}, 4, 0);
+    check("clamp-float-nan", px(ctx, 4, 0), [10, 11, 0, 255],
+          "fractional channels round to nearest integer and NaN maps to 0");
+
+    ctx.putImageData({width: 1, height: 1, data: [0.4, 0.5, 254.6, 255]}, 5, 0);
+    check("clamp-float-edge", px(ctx, 5, 0), [0, 1, 255, 255],
+          "boundary fractional channels round without overflowing 255");
+
+    ctx.putImageData({width: 1, height: 1, data: [0, 128, 255, 255]}, 6, 0);
+    check("clamp-in-range", px(ctx, 6, 0), [0, 128, 255, 255],
+          "in-range channel values pass through unchanged");
+  } catch (e) {
+    out.push("FAIL [exception]: " + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
