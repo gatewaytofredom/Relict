@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla fetch() Request/Response Body API Test</title>
+</head>
+<body>
+<h1>RetroZilla fetch() Request/Response Body API Test</h1>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById("out");
+  function emit(line) {
+    out.appendChild(document.createTextNode(line + "\n"));
+  }
+  function check(ok, id, msg) {
+    emit((ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+    return !!ok;
+  }
+
+  var token = "";
+  var m = /[?&]__rz_token=([^&]+)/.exec(location.search);
+  if (m) { token = m[1]; }
+  var origin = location.protocol + "//" + location.host;
+
+  var abOk = true;
+  var cloneOk = true;
+
+  var steps = [];
+  function run() {
+    if (!steps.length) {
+      check(abOk, "fetch-arraybuffer",
+            "Response.arrayBuffer() returns ArrayBuffer with exact response bytes");
+      check(cloneOk, "fetch-clone-bodyused",
+            "Request/Response clone(), bodyUsed, and double-read rejection work per spec");
+      emit("DONE");
+      return;
+    }
+    var s = steps.shift();
+    try { s(); } catch (e) {
+      abOk = false;
+      cloneOk = false;
+      emit("FAIL [step]: " + e);
+      run();
+    }
+  }
+
+  /* 1. Request.clone(), bodyUsed, text(), double-read guard */
+  steps.push(function() {
+    var req = new Request("/api/echo", {
+      method: "POST",
+      headers: { "X-Req": "1" },
+      body: "hello-req"
+    });
+    cloneOk = check(req.bodyUsed === false, "req-bodyUsed-init",
+                    "Request.bodyUsed initially false") && cloneOk;
+    var reqClone = req.clone();
+    cloneOk = check(reqClone && reqClone.bodyUsed === false, "req-clone-bodyUsed-init",
+                    "cloned Request.bodyUsed initially false") && cloneOk;
+
+    Promise.all([req.text(), reqClone.text()]).then(function(vals) {
+      cloneOk = check(vals[0] === "hello-req", "req-text",
+                      "Request.text()=" + vals[0]) && cloneOk;
+      cloneOk = check(vals[1] === "hello-req", "req-clone-text",
+                      "cloned Request.text()=" + vals[1]) && cloneOk;
+      cloneOk = check(req.bodyUsed === true && reqClone.bodyUsed === true,
+                      "req-bodyUsed-after",
+                      "Request.bodyUsed flips true after read") && cloneOk;
+
+      var cloneThrew = false;
+      try { req.clone(); } catch (e) { cloneThrew = (e instanceof TypeError) || (e && e.name === "TypeError"); }
+      cloneOk = check(cloneThrew, "req-clone-used-throws",
+                      "req.clone() throws TypeError when bodyUsed is true") && cloneOk;
+
+      return req.text().then(
+        function() {
+          cloneOk = check(false, "req-double-read",
+                          "second req.text() resolved instead of rejecting") && cloneOk;
+          run();
+        },
+        function(err) {
+          var isTE = (err instanceof TypeError) || (err && err.name === "TypeError");
+          cloneOk = check(isTE, "req-double-read",
+                          "second req.text() rejected with TypeError") && cloneOk;
+          run();
+        }
+      );
+    }, function(err) {
+      cloneOk = check(false, "req-promise-all", "unexpected rejection: " + err) && cloneOk;
+      run();
+    });
+  });
+
+  /* 2. Response.clone(), bodyUsed, json(), text(), double-read guard */
+  steps.push(function() {
+    var r1 = new Response('{"a":1}', {
+      status: 201,
+      statusText: "Created",
+      headers: { "X-R": "yes" }
+    });
+    cloneOk = check(r1.bodyUsed === false, "res-bodyUsed-init",
+                    "Response.bodyUsed initially false") && cloneOk;
+    var r2 = r1.clone();
+    cloneOk = check(r2 && r2.bodyUsed === false, "res-clone-bodyUsed-init",
+                    "cloned Response.bodyUsed initially false") && cloneOk;
+
+    Promise.all([r1.json(), r2.text()]).then(function(vals) {
+      cloneOk = check(vals[0] && vals[0].a === 1, "res-json",
+                      "Response.json() parsed a=1") && cloneOk;
+      cloneOk = check(vals[1] === '{"a":1}', "res-clone-text",
+                      "cloned Response.text()=" + vals[1]) && cloneOk;
+      cloneOk = check(r1.bodyUsed === true && r2.bodyUsed === true,
+                      "res-bodyUsed-after",
+                      "Response.bodyUsed flips true after read") && cloneOk;
+
+      var cloneThrew = false;
+      try { r1.clone(); } catch (e) { cloneThrew = (e instanceof TypeError) || (e && e.name === "TypeError"); }
+      cloneOk = check(cloneThrew, "res-clone-used-throws",
+                      "res.clone() throws TypeError when bodyUsed is true") && cloneOk;
+
+      return r1.text().then(
+        function() {
+          cloneOk = check(false, "res-double-read",
+                          "second res.text() resolved instead of rejecting") && cloneOk;
+          run();
+        },
+        function(err) {
+          var isTE = (err instanceof TypeError) || (err && err.name === "TypeError");
+          cloneOk = check(isTE, "res-double-read",
+                          "second res.text() rejected with TypeError") && cloneOk;
+          run();
+        }
+      );
+    }, function(err) {
+      cloneOk = check(false, "res-promise-all", "unexpected rejection: " + err) && cloneOk;
+      run();
+    });
+  });
+
+  /* 3. Response.arrayBuffer() from Uint8Array and ArrayBuffer */
+  steps.push(function() {
+    var raw = [0, 1, 2, 127, 128, 254, 255, 65, 66, 67];
+    var rb = new Response(new Uint8Array(raw));
+    rb.arrayBuffer().then(function(ab) {
+      var isAB = ab instanceof ArrayBuffer;
+      var u8 = new Uint8Array(ab);
+      var joined = Array.prototype.join.call(u8, ",");
+      abOk = check(isAB && joined === raw.join(","), "res-arrayBuffer-u8",
+                   "Response(Uint8Array).arrayBuffer() bytes=" + joined) && abOk;
+
+      var rb2 = new Response(new Uint8Array([10, 20, 30, 40]).buffer);
+      return rb2.arrayBuffer();
+    }).then(function(ab2) {
+      var u8_2 = new Uint8Array(ab2);
+      var joined2 = Array.prototype.join.call(u8_2, ",");
+      abOk = check((ab2 instanceof ArrayBuffer) && joined2 === "10,20,30,40",
+                   "res-arrayBuffer-ab",
+                   "Response(ArrayBuffer).arrayBuffer() bytes=" + joined2) && abOk;
+
+      var rbl = new Response("blob-body", { headers: { "Content-Type": "text/plain" } });
+      return rbl.blob();
+    }).then(function(b) {
+      abOk = check(b && b.size === 9 && b.type === "text/plain",
+                   "res-blob-size",
+                   "Response.blob() size=" + (b && b.size) + " type=" + (b && b.type)) && abOk;
+      run();
+    }, function(err) {
+      abOk = check(false, "res-arrayBuffer-chain", "unexpected rejection: " + err) && abOk;
+      run();
+    });
+  });
+
+  /* 4. Live fetch() with clone(), arrayBuffer(), text(), and double-read guard */
+  steps.push(function() {
+    fetch(origin + "/__rz/echo?__rz_token=" + token).then(function(r) {
+      var r2 = r.clone();
+      return Promise.all([r.arrayBuffer(), r2.text()]).then(function(vals) {
+        var ab = vals[0];
+        var txt = vals[1];
+        var u8 = new Uint8Array(ab);
+        abOk = check((ab instanceof ArrayBuffer) && u8.length === txt.length && u8.length > 0,
+                     "fetch-live-arraybuffer",
+                     "fetch().arrayBuffer() byteLength=" + u8.length) && abOk;
+        cloneOk = check(r.bodyUsed === true && r2.bodyUsed === true,
+                        "fetch-live-bodyused",
+                        "live fetch Response.bodyUsed flips true") && cloneOk;
+        return r.text().then(
+          function() {
+            cloneOk = check(false, "fetch-live-double-read",
+                            "second live fetch res.text() resolved") && cloneOk;
+            run();
+          },
+          function() {
+            cloneOk = check(true, "fetch-live-double-read",
+                            "second live fetch res.text() rejected") && cloneOk;
+            run();
+          }
+        );
+      });
+    }, function(err) {
+      abOk = check(false, "fetch-live", "fetch failed: " + err) && abOk;
+      run();
+    });
+  });
+
+  run();
+})();
+</script>
+</body>
+</html>
