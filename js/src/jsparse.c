@@ -769,7 +769,13 @@ FunctionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
     firstLine = ts->lineno;
     pn = Statements(cx, ts, tc);
 
-    js_PopStatement(tc);
+    /*
+     * On parse error, nested Statement() frames return NULL without popping
+     * their stack-allocated JSStmtInfo entries, so tc->topStmt may point into
+     * an already-returned frame. Only pop when Statements() succeeded.
+     */
+    if (pn)
+        js_PopStatement(tc);
 
     /* Check for falling off the end of a function that returns a value. */
     if (pn && JS_HAS_STRICT_OPTION(cx) && (tc->flags & TCF_RETURN_EXPR)) {
