@@ -1,0 +1,12 @@
+{
+  "file": "rz-net-woff2-glyf-transform.htm",
+  "min_pass": 3,
+  "proof": {
+    "prefs": {
+      "retrozilla.font-face.woff2": false
+    },
+    "expect_fail": [
+      "transformed-glyf-renders"
+    ]
+  }
+}

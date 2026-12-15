@@ -301,8 +301,8 @@ static PRUint32 RZSfntChecksum(const char* aData, PRUint32 aLen)
 }
 
 /* Build a raw sfnt from (tag, data, len) triples.  The directory is sorted
-   by tag as required by the sfnt spec; per-table checksums are computed and
-   head.checkSumAdjustment is zeroed (rasterizers do not verify it). */
+   by tag as required by the sfnt spec; per-table checksums and
+   head.checkSumAdjustment are computed. */
 static PRBool RZBuildSfnt(PRUint32 aFlavor,
                           const PRUint32* aTags, const char** aDatas,
                           const PRUint32* aLens, PRUint32 aCount,
@@ -315,11 +315,16 @@ static PRBool RZBuildSfnt(PRUint32 aFlavor,
   PRUint32 searchRange;
   PRUint32 rangeShift;
   PRUint32 curOffset;
+  PRUint32 headOffset = 0;
+  PRUint32 headLen = 0;
   PRUint32 i;
   PRUint32 j;
   PRBool ok = PR_FALSE;
   char* out;
 
+  if (aCount == 0 || aCount > 256u) {
+    return PR_FALSE;
+  }
   order = (PRUint32*)PR_Malloc(aCount * sizeof(PRUint32));
   if (!order) {
     return PR_FALSE;
@@ -328,9 +333,17 @@ static PRBool RZBuildSfnt(PRUint32 aFlavor,
     order[i] = i;
   }
 
-  sfntSize = 12 + aCount * 16;
+  sfntSize = 12u + aCount * 16u;
   for (i = 0; i < aCount; ++i) {
-    sfntSize += (aLens[i] + 3) & ~3u;
+    PRUint32 padded;
+    if (aLens[i] > 16u * 1024u * 1024u) {
+      goto done;
+    }
+    padded = (aLens[i] + 3u) & ~3u;
+    if (padded > (16u * 1024u * 1024u) - sfntSize) {
+      goto done;
+    }
+    sfntSize += padded;
   }
 
   /* Sort table indices by tag. */
@@ -371,11 +384,25 @@ static PRBool RZBuildSfnt(PRUint32 aFlavor,
     PRUint32 idx = order[i];
     char* rec = out + 12 + i * 16;
     RZWriteBE32(rec + 0, aTags[idx]);
-    RZWriteBE32(rec + 4, RZSfntChecksum(aDatas[idx], aLens[idx]));
     RZWriteBE32(rec + 8, curOffset);
     RZWriteBE32(rec + 12, aLens[idx]);
-    memcpy(out + curOffset, aDatas[idx], aLens[idx]);
-    curOffset += (aLens[idx] + 3) & ~3u;
+    if (aTags[idx] == 0x68656164u /* "head" */ && aLens[idx] >= 12u) {
+      headOffset = curOffset;
+      headLen = aLens[idx];
+      memcpy(out + curOffset, aDatas[idx], aLens[idx]);
+      RZWriteBE32(out + curOffset + 8, 0u);
+      RZWriteBE32(rec + 4, RZSfntChecksum(out + curOffset, aLens[idx]));
+    } else {
+      RZWriteBE32(rec + 4, RZSfntChecksum(aDatas[idx], aLens[idx]));
+      if (aLens[idx] > 0) {
+        memcpy(out + curOffset, aDatas[idx], aLens[idx]);
+      }
+    }
+    curOffset += (aLens[idx] + 3u) & ~3u;
+  }
+  if (headOffset > 0 && headLen >= 12u) {
+    PRUint32 totalSum = RZSfntChecksum(out, sfntSize);
+    RZWriteBE32(out + headOffset + 8, 0xB1B0AFBAu - totalSum);
   }
   ok = PR_TRUE;
 
@@ -557,6 +584,9 @@ static PRUint32 RZReadBase128(const char* aData, PRUint32 aLen, PRUint32* aUsed)
     if (i == 1 && b == 0x80) {
       return 0; /* overlong encoding of zero is invalid */
     }
+    if (result & 0xFE000000u) {
+      return 0; /* 32-bit overflow */
+    }
     result = (result << 7) | (PRUint32)(b & 0x7f);
     if (!(b & 0x80)) {
       break;
@@ -573,9 +603,715 @@ static PRUint32 RZTagFrom4(const char* p)
          ((PRUint32)u[2] << 8) | (PRUint32)u[3];
 }
 
-/* Convert a WOFF2 font to a raw sfnt in aOut.  Only null-transformed tables
-   are supported (transformVersion 0 for regular tables, 3 for glyf/loca);
-   transformed glyf/loca streams are rejected. */
+/* ------------------------------------------------------------------ */
+/* WOFF2 transformed glyf / loca reconstruction (W3C WOFF2 sec 5.1-5.3)*/
+/* ------------------------------------------------------------------ */
+
+#define RZ_WOFF2_MAX_SFNT_SIZE   (16u * 1024u * 1024u)
+#define RZ_WOFF2_MAX_GLYF_OUT    (16u * 1024u * 1024u)
+#define RZ_WOFF2_MAX_GLYPHS      65535u
+#define RZ_WOFF2_MAX_POINTS      65535u
+#define RZ_WOFF2_MAX_COMPONENTS  4096u
+
+#define RZ_COMP_ARG_1_AND_2_ARE_WORDS    0x0001u
+#define RZ_COMP_WE_HAVE_A_SCALE          0x0008u
+#define RZ_COMP_MORE_COMPONENTS          0x0020u
+#define RZ_COMP_WE_HAVE_AN_X_AND_Y_SCALE 0x0040u
+#define RZ_COMP_WE_HAVE_A_TWO_BY_TWO     0x0080u
+#define RZ_COMP_WE_HAVE_INSTRUCTIONS     0x0100u
+
+struct RZWOFF2Stream {
+  const unsigned char* data;
+  PRUint32 len;
+  PRUint32 pos;
+};
+
+static PRBool RZWOFF2ReadU8(RZWOFF2Stream* aStream, PRUint8* aOut)
+{
+  if (aStream->pos >= aStream->len) {
+    return PR_FALSE;
+  }
+  *aOut = aStream->data[aStream->pos++];
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2ReadBE16(RZWOFF2Stream* aStream, PRUint16* aOut)
+{
+  if (aStream->len - aStream->pos < 2u) {
+    return PR_FALSE;
+  }
+  *aOut = (PRUint16)(((PRUint16)aStream->data[aStream->pos] << 8) |
+                     (PRUint16)aStream->data[aStream->pos + 1u]);
+  aStream->pos += 2u;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2ReadS16(RZWOFF2Stream* aStream, PRInt16* aOut)
+{
+  PRUint16 v = 0;
+  if (!RZWOFF2ReadBE16(aStream, &v)) {
+    return PR_FALSE;
+  }
+  *aOut = (PRInt16)v;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2ReadBE32(RZWOFF2Stream* aStream, PRUint32* aOut)
+{
+  if (aStream->len - aStream->pos < 4u) {
+    return PR_FALSE;
+  }
+  *aOut = ((PRUint32)aStream->data[aStream->pos] << 24) |
+          ((PRUint32)aStream->data[aStream->pos + 1u] << 16) |
+          ((PRUint32)aStream->data[aStream->pos + 2u] << 8) |
+          (PRUint32)aStream->data[aStream->pos + 3u];
+  aStream->pos += 4u;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2ReadBytes(RZWOFF2Stream* aStream,
+                               const unsigned char** aOut,
+                               PRUint32 aCount)
+{
+  if (aCount > aStream->len - aStream->pos) {
+    return PR_FALSE;
+  }
+  *aOut = aStream->data + aStream->pos;
+  aStream->pos += aCount;
+  return PR_TRUE;
+}
+
+/* 255UInt16 variable-length integer (WOFF2 spec section 2.5.2). */
+static PRBool RZWOFF2Read255UInt16(RZWOFF2Stream* aStream, PRUint16* aOut)
+{
+  PRUint8 code = 0;
+  PRUint8 val = 0;
+  if (!RZWOFF2ReadU8(aStream, &code)) {
+    return PR_FALSE;
+  }
+  if (code == 253u) {
+    return RZWOFF2ReadBE16(aStream, aOut);
+  }
+  if (code == 255u) {
+    if (!RZWOFF2ReadU8(aStream, &val)) {
+      return PR_FALSE;
+    }
+    *aOut = (PRUint16)((PRUint32)val + 253u);
+    return PR_TRUE;
+  }
+  if (code == 254u) {
+    if (!RZWOFF2ReadU8(aStream, &val)) {
+      return PR_FALSE;
+    }
+    *aOut = (PRUint16)((PRUint32)val + 506u);
+    return PR_TRUE;
+  }
+  *aOut = (PRUint16)code;
+  return PR_TRUE;
+}
+
+struct RZWOFF2Buf {
+  char* data;
+  PRUint32 len;
+  PRUint32 cap;
+  PRUint32 maxCap;
+};
+
+static PRBool RZWOFF2BufReserve(RZWOFF2Buf* aBuf, PRUint32 aExtra)
+{
+  PRUint32 needed;
+  PRUint32 newCap;
+  char* next;
+  if (aExtra > aBuf->maxCap || aBuf->len > aBuf->maxCap - aExtra) {
+    return PR_FALSE;
+  }
+  needed = aBuf->len + aExtra;
+  if (needed <= aBuf->cap) {
+    return PR_TRUE;
+  }
+  newCap = aBuf->cap ? aBuf->cap : 256u;
+  while (newCap < needed) {
+    if (newCap > aBuf->maxCap / 2u) {
+      newCap = aBuf->maxCap;
+      break;
+    }
+    newCap *= 2u;
+  }
+  next = (char*)(aBuf->data ? PR_Realloc(aBuf->data, newCap)
+                            : PR_Malloc(newCap));
+  if (!next) {
+    return PR_FALSE;
+  }
+  aBuf->data = next;
+  aBuf->cap = newCap;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2BufAppend(RZWOFF2Buf* aBuf, const void* aSrc,
+                               PRUint32 aLen)
+{
+  if (aLen == 0) {
+    return PR_TRUE;
+  }
+  if (!RZWOFF2BufReserve(aBuf, aLen)) {
+    return PR_FALSE;
+  }
+  memcpy(aBuf->data + aBuf->len, aSrc, aLen);
+  aBuf->len += aLen;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2BufPushU8(RZWOFF2Buf* aBuf, PRUint8 aVal)
+{
+  if (!RZWOFF2BufReserve(aBuf, 1u)) {
+    return PR_FALSE;
+  }
+  aBuf->data[aBuf->len++] = (char)aVal;
+  return PR_TRUE;
+}
+
+static PRBool RZWOFF2BufPushBE16(RZWOFF2Buf* aBuf, PRUint16 aVal)
+{
+  char b[2];
+  RZWriteBE16(b, aVal);
+  return RZWOFF2BufAppend(aBuf, b, 2u);
+}
+
+/* Decode one WOFF2 triplet-encoded point delta (WOFF2 spec section 5.2). */
+static PRBool RZWOFF2DecodeTriplet(PRUint8 aFlag, RZWOFF2Stream* aGlyphStream,
+                                   PRBool* aOnCurve, PRInt32* aDx, PRInt32* aDy)
+{
+  PRUint32 idx = (PRUint32)(aFlag & 0x7fu);
+  const unsigned char* b = nsnull;
+  PRInt32 dx = 0;
+  PRInt32 dy = 0;
+
+  *aOnCurve = ((aFlag & 0x80u) == 0);
+
+  if (idx < 10u) {
+    PRInt32 mag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 1u)) {
+      return PR_FALSE;
+    }
+    mag = (PRInt32)((idx >> 1) * 256u + (PRUint32)b[0]);
+    dy = (idx & 1u) ? mag : -mag;
+  } else if (idx < 20u) {
+    PRUint32 k = idx - 10u;
+    PRInt32 mag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 1u)) {
+      return PR_FALSE;
+    }
+    mag = (PRInt32)((k >> 1) * 256u + (PRUint32)b[0]);
+    dx = (k & 1u) ? mag : -mag;
+  } else if (idx < 84u) {
+    PRUint32 k = idx - 20u;
+    PRInt32 xMag;
+    PRInt32 yMag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 1u)) {
+      return PR_FALSE;
+    }
+    xMag = (PRInt32)(1u + ((k >> 4) & 3u) * 16u +
+                     (((PRUint32)b[0] >> 4) & 0x0fu));
+    yMag = (PRInt32)(1u + ((k >> 2) & 3u) * 16u +
+                     ((PRUint32)b[0] & 0x0fu));
+    dx = (k & 1u) ? xMag : -xMag;
+    dy = (k & 2u) ? yMag : -yMag;
+  } else if (idx < 120u) {
+    PRUint32 k = idx - 84u;
+    PRUint32 grp = k >> 2;
+    PRInt32 xMag;
+    PRInt32 yMag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 2u)) {
+      return PR_FALSE;
+    }
+    xMag = (PRInt32)(1u + (grp / 3u) * 256u + (PRUint32)b[0]);
+    yMag = (PRInt32)(1u + (grp % 3u) * 256u + (PRUint32)b[1]);
+    dx = (k & 1u) ? xMag : -xMag;
+    dy = (k & 2u) ? yMag : -yMag;
+  } else if (idx < 124u) {
+    PRUint32 k = idx - 120u;
+    PRInt32 xMag;
+    PRInt32 yMag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 3u)) {
+      return PR_FALSE;
+    }
+    xMag = (PRInt32)(((PRUint32)b[0] << 4) | ((PRUint32)b[1] >> 4));
+    yMag = (PRInt32)((((PRUint32)b[1] & 0x0fu) << 8) | (PRUint32)b[2]);
+    dx = (k & 1u) ? xMag : -xMag;
+    dy = (k & 2u) ? yMag : -yMag;
+  } else {
+    PRUint32 k = idx - 124u;
+    PRInt32 xMag;
+    PRInt32 yMag;
+    if (!RZWOFF2ReadBytes(aGlyphStream, &b, 4u)) {
+      return PR_FALSE;
+    }
+    xMag = (PRInt32)(((PRUint32)b[0] << 8) | (PRUint32)b[1]);
+    yMag = (PRInt32)(((PRUint32)b[2] << 8) | (PRUint32)b[3]);
+    dx = (k & 1u) ? xMag : -xMag;
+    dy = (k & 2u) ? yMag : -yMag;
+  }
+
+  *aDx = dx;
+  *aDy = dy;
+  return PR_TRUE;
+}
+
+static PRInt16 RZClampS16(PRInt32 aVal)
+{
+  if (aVal < -32768) {
+    return (PRInt16)-32768;
+  }
+  if (aVal > 32767) {
+    return (PRInt16)32767;
+  }
+  return (PRInt16)aVal;
+}
+
+/* Reconstruct raw TrueType glyf and loca tables from a WOFF2 transform
+   version 0 glyf stream (W3C WOFF2 spec sections 5.1 to 5.3).
+   Caller owns *aOutGlyf and *aOutLoca (free with PR_Free). */
+static PRBool RZDecodeWOFF2GlyfTransform(const unsigned char* aData,
+                                         PRUint32 aLen,
+                                         PRBool aHaveMaxp,
+                                         PRUint16 aMaxpNumGlyphs,
+                                         char** aOutGlyf,
+                                         PRUint32* aOutGlyfLen,
+                                         char** aOutLoca,
+                                         PRUint32* aOutLocaLen,
+                                         PRUint16* aOutIndexFormat)
+{
+  RZWOFF2Stream hdr;
+  PRUint16 reserved = 0;
+  PRUint16 optionFlags = 0;
+  PRUint16 numGlyphs = 0;
+  PRUint16 indexFormat = 0;
+  PRUint32 streamSizes[7];
+  RZWOFF2Stream streams[7];
+  const unsigned char* bboxBitmap = nsnull;
+  const unsigned char* overlapBitmap = nsnull;
+  PRUint32 bboxBitmapLen = 0;
+  PRUint32 off = 36u;
+  PRUint32 s;
+  PRUint32 g;
+  PRUint32* locaOffsets = nsnull;
+  RZWOFF2Buf glyfBuf;
+  RZWOFF2Buf xBuf;
+  RZWOFF2Buf yBuf;
+  PRUint16* endPts = nsnull;
+  PRUint32 endPtsCap = 0;
+  PRUint8* rawFlags = nsnull;
+  PRUint32 rawFlagsCap = 0;
+  char* locaData = nsnull;
+  PRUint32 locaLen = 0;
+  PRUint16 outIndexFormat = 0;
+  PRBool ok = PR_FALSE;
+
+  *aOutGlyf = nsnull;
+  *aOutGlyfLen = 0;
+  *aOutLoca = nsnull;
+  *aOutLocaLen = 0;
+  *aOutIndexFormat = 0;
+
+  memset(&glyfBuf, 0, sizeof(glyfBuf));
+  memset(&xBuf, 0, sizeof(xBuf));
+  memset(&yBuf, 0, sizeof(yBuf));
+  glyfBuf.maxCap = RZ_WOFF2_MAX_GLYF_OUT;
+  xBuf.maxCap = RZ_WOFF2_MAX_POINTS * 2u;
+  yBuf.maxCap = RZ_WOFF2_MAX_POINTS * 2u;
+
+  if (!aData || aLen < 36u) {
+    return PR_FALSE;
+  }
+
+  hdr.data = aData;
+  hdr.len = aLen;
+  hdr.pos = 0;
+  if (!RZWOFF2ReadBE16(&hdr, &reserved) ||
+      !RZWOFF2ReadBE16(&hdr, &optionFlags) ||
+      !RZWOFF2ReadBE16(&hdr, &numGlyphs) ||
+      !RZWOFF2ReadBE16(&hdr, &indexFormat)) {
+    return PR_FALSE;
+  }
+  if (reserved != 0 || (optionFlags & ~1u) != 0) {
+    return PR_FALSE;
+  }
+  if (numGlyphs == 0) { /* PRUint16 naturally caps at 65535 */
+    return PR_FALSE;
+  }
+  if (aHaveMaxp && numGlyphs != aMaxpNumGlyphs) {
+    return PR_FALSE;
+  }
+  if (indexFormat != 0u && indexFormat != 1u) {
+    return PR_FALSE;
+  }
+
+  for (s = 0; s < 7u; ++s) {
+    if (!RZWOFF2ReadBE32(&hdr, &streamSizes[s])) {
+      return PR_FALSE;
+    }
+    if (streamSizes[s] > aLen - off) {
+      return PR_FALSE;
+    }
+    streams[s].data = aData + off;
+    streams[s].len = streamSizes[s];
+    streams[s].pos = 0;
+    off += streamSizes[s];
+  }
+
+  if (optionFlags & 1u) {
+    PRUint32 overlapLen = ((PRUint32)numGlyphs + 7u) >> 3;
+    if (overlapLen > aLen - off) {
+      return PR_FALSE;
+    }
+    overlapBitmap = aData + off;
+    off += overlapLen;
+  }
+
+  /* streams[0]: nContour, [1]: nPoints, [2]: flag, [3]: glyph,
+     [4]: composite, [5]: bbox, [6]: instruction. */
+  bboxBitmapLen = (((PRUint32)numGlyphs + 31u) >> 5) * 4u;
+  if (!RZWOFF2ReadBytes(&streams[5], &bboxBitmap, bboxBitmapLen)) {
+    return PR_FALSE;
+  }
+
+  locaOffsets = (PRUint32*)PR_Malloc(((PRUint32)numGlyphs + 1u) *
+                                     sizeof(PRUint32));
+  if (!locaOffsets) {
+    goto done;
+  }
+
+  for (g = 0; g < (PRUint32)numGlyphs; ++g) {
+    PRInt16 nContour = 0;
+    PRBool hasBbox = ((bboxBitmap[g >> 3] & (0x80u >> (g & 7u))) != 0);
+
+    locaOffsets[g] = glyfBuf.len;
+    if (!RZWOFF2ReadS16(&streams[0], &nContour)) {
+      goto done;
+    }
+
+    if (nContour == 0) {
+      /* Empty glyph: must not have an explicit bbox. */
+      if (hasBbox) {
+        goto done;
+      }
+      continue;
+    }
+
+    if (nContour == -1) {
+      /* Composite glyph: explicit bbox is mandatory. */
+      PRInt16 xMin = 0, yMin = 0, xMax = 0, yMax = 0;
+      PRBool haveInstr = PR_FALSE;
+      PRUint32 compCount = 0;
+      PRBool more = PR_TRUE;
+
+      if (!hasBbox ||
+          !RZWOFF2ReadS16(&streams[5], &xMin) ||
+          !RZWOFF2ReadS16(&streams[5], &yMin) ||
+          !RZWOFF2ReadS16(&streams[5], &xMax) ||
+          !RZWOFF2ReadS16(&streams[5], &yMax)) {
+        goto done;
+      }
+      if (!RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)nContour) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)xMin) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)yMin) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)xMax) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)yMax)) {
+        goto done;
+      }
+
+      while (more) {
+        PRUint16 compFlags = 0;
+        PRUint16 glyphIdx = 0;
+        PRUint32 argSize;
+        const unsigned char* argBytes = nsnull;
+
+        if (compCount >= RZ_WOFF2_MAX_COMPONENTS) {
+          goto done;
+        }
+        ++compCount;
+
+        if (!RZWOFF2ReadBE16(&streams[4], &compFlags) ||
+            !RZWOFF2ReadBE16(&streams[4], &glyphIdx)) {
+          goto done;
+        }
+        argSize = (compFlags & RZ_COMP_ARG_1_AND_2_ARE_WORDS) ? 4u : 2u;
+        if (compFlags & RZ_COMP_WE_HAVE_A_SCALE) {
+          argSize += 2u;
+        } else if (compFlags & RZ_COMP_WE_HAVE_AN_X_AND_Y_SCALE) {
+          argSize += 4u;
+        } else if (compFlags & RZ_COMP_WE_HAVE_A_TWO_BY_TWO) {
+          argSize += 8u;
+        }
+        if (!RZWOFF2ReadBytes(&streams[4], &argBytes, argSize)) {
+          goto done;
+        }
+        if (!RZWOFF2BufPushBE16(&glyfBuf, compFlags) ||
+            !RZWOFF2BufPushBE16(&glyfBuf, glyphIdx) ||
+            !RZWOFF2BufAppend(&glyfBuf, argBytes, argSize)) {
+          goto done;
+        }
+        if (compFlags & RZ_COMP_WE_HAVE_INSTRUCTIONS) {
+          haveInstr = PR_TRUE;
+        }
+        more = ((compFlags & RZ_COMP_MORE_COMPONENTS) != 0);
+      }
+
+      if (haveInstr) {
+        PRUint16 instrLen = 0;
+        const unsigned char* instrBytes = nsnull;
+        if (!RZWOFF2Read255UInt16(&streams[3], &instrLen) ||
+            !RZWOFF2ReadBytes(&streams[6], &instrBytes, instrLen)) {
+          goto done;
+        }
+        if (!RZWOFF2BufPushBE16(&glyfBuf, instrLen) ||
+            !RZWOFF2BufAppend(&glyfBuf, instrBytes, instrLen)) {
+          goto done;
+        }
+      }
+    } else if (nContour > 0) {
+      /* Simple glyph. */
+      PRUint32 numContours = (PRUint32)nContour;
+      PRUint32 totalPoints = 0;
+      PRUint32 c;
+      PRUint32 p;
+      PRInt32 curX = 0;
+      PRInt32 curY = 0;
+      PRInt32 minX = 0, minY = 0, maxX = 0, maxY = 0;
+      PRInt16 xMin = 0, yMin = 0, xMax = 0, yMax = 0;
+      PRUint16 instrLen = 0;
+      const unsigned char* instrBytes = nsnull;
+      PRBool overlapSimple = PR_FALSE;
+
+      if (overlapBitmap &&
+          ((overlapBitmap[g >> 3] & (0x80u >> (g & 7u))) != 0)) {
+        overlapSimple = PR_TRUE;
+      }
+
+      if (numContours > endPtsCap) {
+        PRUint16* nextEnd = (PRUint16*)PR_Realloc(endPts,
+                                                  numContours * sizeof(PRUint16));
+        if (!nextEnd) {
+          goto done;
+        }
+        endPts = nextEnd;
+        endPtsCap = numContours;
+      }
+
+      for (c = 0; c < numContours; ++c) {
+        PRUint16 ptsInContour = 0;
+        if (!RZWOFF2Read255UInt16(&streams[1], &ptsInContour)) {
+          goto done;
+        }
+        if (ptsInContour == 0 ||
+            (PRUint32)ptsInContour > RZ_WOFF2_MAX_POINTS - totalPoints) {
+          goto done;
+        }
+        totalPoints += (PRUint32)ptsInContour;
+        endPts[c] = (PRUint16)(totalPoints - 1u);
+      }
+
+      if (totalPoints > rawFlagsCap) {
+        PRUint8* nextFlags = (PRUint8*)PR_Realloc(rawFlags, totalPoints);
+        if (!nextFlags) {
+          goto done;
+        }
+        rawFlags = nextFlags;
+        rawFlagsCap = totalPoints;
+      }
+
+      xBuf.len = 0;
+      yBuf.len = 0;
+
+      for (p = 0; p < totalPoints; ++p) {
+        PRUint8 wFlag = 0;
+        PRBool onCurve = PR_FALSE;
+        PRInt32 dx = 0;
+        PRInt32 dy = 0;
+        PRUint8 ttFlag = 0;
+
+        if (!RZWOFF2ReadU8(&streams[2], &wFlag) ||
+            !RZWOFF2DecodeTriplet(wFlag, &streams[3], &onCurve, &dx, &dy)) {
+          goto done;
+        }
+        if (dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767) {
+          goto done;
+        }
+        curX += dx;
+        curY += dy;
+        if (p == 0) {
+          minX = maxX = curX;
+          minY = maxY = curY;
+        } else {
+          if (curX < minX) minX = curX;
+          if (curX > maxX) maxX = curX;
+          if (curY < minY) minY = curY;
+          if (curY > maxY) maxY = curY;
+        }
+
+        if (onCurve) {
+          ttFlag |= 0x01u;
+        }
+        if (p == 0 && overlapSimple) {
+          ttFlag |= 0x40u;
+        }
+
+        if (dx == 0) {
+          ttFlag |= 0x10u;
+        } else if (dx >= -255 && dx <= 255) {
+          ttFlag |= 0x02u;
+          if (dx > 0) {
+            ttFlag |= 0x10u;
+          }
+          if (!RZWOFF2BufPushU8(&xBuf, (PRUint8)(dx > 0 ? dx : -dx))) {
+            goto done;
+          }
+        } else {
+          if (!RZWOFF2BufPushBE16(&xBuf, (PRUint16)(PRInt16)dx)) {
+            goto done;
+          }
+        }
+
+        if (dy == 0) {
+          ttFlag |= 0x20u;
+        } else if (dy >= -255 && dy <= 255) {
+          ttFlag |= 0x04u;
+          if (dy > 0) {
+            ttFlag |= 0x20u;
+          }
+          if (!RZWOFF2BufPushU8(&yBuf, (PRUint8)(dy > 0 ? dy : -dy))) {
+            goto done;
+          }
+        } else {
+          if (!RZWOFF2BufPushBE16(&yBuf, (PRUint16)(PRInt16)dy)) {
+            goto done;
+          }
+        }
+
+        rawFlags[p] = ttFlag;
+      }
+
+      if (!RZWOFF2Read255UInt16(&streams[3], &instrLen) ||
+          !RZWOFF2ReadBytes(&streams[6], &instrBytes, instrLen)) {
+        goto done;
+      }
+
+      if (hasBbox) {
+        if (!RZWOFF2ReadS16(&streams[5], &xMin) ||
+            !RZWOFF2ReadS16(&streams[5], &yMin) ||
+            !RZWOFF2ReadS16(&streams[5], &xMax) ||
+            !RZWOFF2ReadS16(&streams[5], &yMax)) {
+          goto done;
+        }
+      } else {
+        xMin = RZClampS16(minX);
+        yMin = RZClampS16(minY);
+        xMax = RZClampS16(maxX);
+        yMax = RZClampS16(maxY);
+      }
+
+      /* Write TrueType simple glyph: header, endPts, instructions, flags,
+         xCoordinates, yCoordinates. */
+      if (!RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)nContour) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)xMin) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)yMin) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)xMax) ||
+          !RZWOFF2BufPushBE16(&glyfBuf, (PRUint16)yMax)) {
+        goto done;
+      }
+      for (c = 0; c < numContours; ++c) {
+        if (!RZWOFF2BufPushBE16(&glyfBuf, endPts[c])) {
+          goto done;
+        }
+      }
+      if (!RZWOFF2BufPushBE16(&glyfBuf, instrLen) ||
+          !RZWOFF2BufAppend(&glyfBuf, instrBytes, instrLen)) {
+        goto done;
+      }
+
+      /* RLE-encode TrueType point flags. */
+      p = 0;
+      while (p < totalPoints) {
+        PRUint8 f = rawFlags[p];
+        PRUint32 run = 1u;
+        while (p + run < totalPoints && rawFlags[p + run] == f && run < 256u) {
+          ++run;
+        }
+        if (run >= 3u) {
+          if (!RZWOFF2BufPushU8(&glyfBuf, (PRUint8)(f | 0x08u)) ||
+              !RZWOFF2BufPushU8(&glyfBuf, (PRUint8)(run - 1u))) {
+            goto done;
+          }
+        } else {
+          PRUint32 r;
+          for (r = 0; r < run; ++r) {
+            if (!RZWOFF2BufPushU8(&glyfBuf, f)) {
+              goto done;
+            }
+          }
+        }
+        p += run;
+      }
+
+      if (!RZWOFF2BufAppend(&glyfBuf, xBuf.data, xBuf.len) ||
+          !RZWOFF2BufAppend(&glyfBuf, yBuf.data, yBuf.len)) {
+        goto done;
+      }
+    } else {
+      /* nContour < -1 is invalid. */
+      goto done;
+    }
+
+    /* Pad each non-empty glyph to a 4-byte boundary. */
+    while ((glyfBuf.len & 3u) != 0) {
+      if (!RZWOFF2BufPushU8(&glyfBuf, 0u)) {
+        goto done;
+      }
+    }
+  }
+
+  locaOffsets[numGlyphs] = glyfBuf.len;
+
+  outIndexFormat = indexFormat;
+  if (outIndexFormat == 0u && glyfBuf.len > 0x1FFFEu) {
+    outIndexFormat = 1u;
+  }
+  locaLen = ((PRUint32)numGlyphs + 1u) * (outIndexFormat ? 4u : 2u);
+  locaData = (char*)PR_Malloc(locaLen);
+  if (!locaData) {
+    goto done;
+  }
+  for (g = 0; g <= (PRUint32)numGlyphs; ++g) {
+    if (outIndexFormat == 0u) {
+      RZWriteBE16(locaData + g * 2u, (PRUint16)(locaOffsets[g] >> 1));
+    } else {
+      RZWriteBE32(locaData + g * 4u, locaOffsets[g]);
+    }
+  }
+
+  *aOutGlyf = glyfBuf.data;
+  *aOutGlyfLen = glyfBuf.len;
+  glyfBuf.data = nsnull;
+  *aOutLoca = locaData;
+  *aOutLocaLen = locaLen;
+  locaData = nsnull;
+  *aOutIndexFormat = outIndexFormat;
+  ok = PR_TRUE;
+
+done:
+  if (glyfBuf.data) PR_Free(glyfBuf.data);
+  if (xBuf.data) PR_Free(xBuf.data);
+  if (yBuf.data) PR_Free(yBuf.data);
+  if (endPts) PR_Free(endPts);
+  if (rawFlags) PR_Free(rawFlags);
+  if (locaOffsets) PR_Free(locaOffsets);
+  if (locaData) PR_Free(locaData);
+  return ok;
+}
+
+/* Convert a WOFF2 font to a raw sfnt in aOut.  Supports null-transformed
+   tables (transformVersion 0 for regular tables, 3 for glyf/loca) as well
+   as the standard WOFF2 glyf/loca transform (transformVersion 0). */
 static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
 {
   PRUint32 flavor;
@@ -587,9 +1323,21 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
   PRUint32 i;
   PRUint32* tags = nsnull;
   PRUint32* origLens = nsnull;
+  PRUint32* streamLens = nsnull;
   PRUint32* streamOffs = nsnull;
   const char** datas = nsnull;
   char* decomp = nsnull;
+  char* rebuiltGlyf = nsnull;
+  PRUint32 rebuiltGlyfLen = 0;
+  char* rebuiltLoca = nsnull;
+  PRUint32 rebuiltLocaLen = 0;
+  PRUint16 rebuiltIndexFormat = 0;
+  PRInt32 glyfIdx = -1;
+  PRInt32 locaIdx = -1;
+  PRInt32 headIdx = -1;
+  PRInt32 maxpIdx = -1;
+  PRBool glyfTransformed = PR_FALSE;
+  PRBool locaTransformed = PR_FALSE;
   RZBrotliDecodeFn pfnDecode = nsnull;
   size_t outLen = 0;
   PRBool ok = PR_FALSE;
@@ -606,9 +1354,10 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
 
   tags = (PRUint32*)PR_Malloc(numTables * sizeof(PRUint32));
   origLens = (PRUint32*)PR_Malloc(numTables * sizeof(PRUint32));
+  streamLens = (PRUint32*)PR_Malloc(numTables * sizeof(PRUint32));
   streamOffs = (PRUint32*)PR_Malloc(numTables * sizeof(PRUint32));
   datas = (const char**)PR_Malloc(numTables * sizeof(char*));
-  if (!tags || !origLens || !streamOffs || !datas) {
+  if (!tags || !origLens || !streamLens || !streamOffs || !datas) {
     goto done;
   }
 
@@ -620,6 +1369,7 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
     PRUint32 tagIdx;
     PRUint32 transform;
     PRUint32 origLen;
+    PRUint32 streamLen;
     if (pos >= aLen) {
       goto done;
     }
@@ -640,29 +1390,69 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
       goto done;
     }
     pos += used;
-    /* Null transform: version 0 for regular tables, 3 for glyf/loca.
-       Anything else means a transformed stream, which we reject. */
-    {
-      PRBool isGlyfLoca = (tags[i] == RZTagFrom4("glyf")) ||
-                          (tags[i] == RZTagFrom4("loca"));
-      PRUint32 nullVersion = isGlyfLoca ? 3u : 0u;
-      if (transform != nullVersion) {
+
+    if (tags[i] == RZTagFrom4("glyf")) {
+      if (glyfIdx >= 0) {
         goto done;
       }
+      glyfIdx = (PRInt32)i;
+      if (transform == 0u) {
+        glyfTransformed = PR_TRUE;
+        streamLen = RZReadBase128(aData + pos, aLen - pos, &used);
+        if (used == 0) {
+          goto done;
+        }
+        pos += used;
+      } else if (transform == 3u) {
+        streamLen = origLen;
+      } else {
+        goto done;
+      }
+    } else if (tags[i] == RZTagFrom4("loca")) {
+      if (locaIdx >= 0) {
+        goto done;
+      }
+      locaIdx = (PRInt32)i;
+      if (transform == 0u) {
+        locaTransformed = PR_TRUE;
+        streamLen = RZReadBase128(aData + pos, aLen - pos, &used);
+        if (used == 0 || streamLen != 0u) {
+          goto done;
+        }
+        pos += used;
+      } else if (transform == 3u) {
+        streamLen = origLen;
+      } else {
+        goto done;
+      }
+    } else {
+      if (transform != 0u) {
+        goto done;
+      }
+      streamLen = origLen;
+      if (tags[i] == RZTagFrom4("head")) {
+        headIdx = (PRInt32)i;
+      } else if (tags[i] == RZTagFrom4("maxp")) {
+        maxpIdx = (PRInt32)i;
+      }
     }
-    /* Note: a transformLength field only exists for actually transformed
-       glyf/loca streams (versions 0-2), which are rejected above; null
-       transforms (version 3 for glyf/loca, 0 otherwise) carry no field. */
+
     origLens[i] = origLen;
+    streamLens[i] = streamLen;
     streamOffs[i] = decompLen;
-    decompLen += origLen;
-    if (decompLen > 64u * 1024u * 1024u) {
-      goto done; /* sanity cap */
+    if (streamLen > RZ_WOFF2_MAX_SFNT_SIZE ||
+        decompLen > RZ_WOFF2_MAX_SFNT_SIZE - streamLen) {
+      goto done; /* sanity cap and overflow guard */
     }
+    decompLen += streamLen;
+  }
+
+  if (glyfTransformed != locaTransformed) {
+    goto done;
   }
 
   compStart = pos;
-  if ((PRUint64)compStart + totalCompSize > aLen || totalCompSize == 0) {
+  if (totalCompSize == 0 || totalCompSize > aLen - compStart) {
     goto done;
   }
 
@@ -684,14 +1474,43 @@ static PRBool RZDecodeWOFF2(const char* aData, PRUint32 aLen, nsCString& aOut)
   for (i = 0; i < numTables; ++i) {
     datas[i] = decomp + streamOffs[i];
   }
+
+  if (glyfTransformed) {
+    PRBool haveMaxp = PR_FALSE;
+    PRUint16 maxpGlyphs = 0;
+    if (maxpIdx >= 0 && origLens[maxpIdx] >= 6u) {
+      haveMaxp = PR_TRUE;
+      maxpGlyphs = RZReadBE16(decomp + streamOffs[maxpIdx] + 4u);
+    }
+    if (!RZDecodeWOFF2GlyfTransform(
+          (const unsigned char*)(decomp + streamOffs[glyfIdx]),
+          streamLens[glyfIdx],
+          haveMaxp, maxpGlyphs,
+          &rebuiltGlyf, &rebuiltGlyfLen,
+          &rebuiltLoca, &rebuiltLocaLen,
+          &rebuiltIndexFormat)) {
+      goto done;
+    }
+    datas[glyfIdx] = rebuiltGlyf;
+    origLens[glyfIdx] = rebuiltGlyfLen;
+    datas[locaIdx] = rebuiltLoca;
+    origLens[locaIdx] = rebuiltLocaLen;
+    if (headIdx >= 0 && origLens[headIdx] >= 54u) {
+      RZWriteBE16(decomp + streamOffs[headIdx] + 50u, rebuiltIndexFormat);
+    }
+  }
+
   ok = RZBuildSfnt(flavor, tags, datas, origLens, numTables, aOut);
 
 done:
+  if (rebuiltGlyf) PR_Free(rebuiltGlyf);
+  if (rebuiltLoca) PR_Free(rebuiltLoca);
   if (decomp) {
     PR_Free(decomp);
   }
   if (tags) PR_Free(tags);
   if (origLens) PR_Free(origLens);
+  if (streamLens) PR_Free(streamLens);
   if (streamOffs) PR_Free(streamOffs);
   if (datas) PR_Free(datas);
   return ok;
