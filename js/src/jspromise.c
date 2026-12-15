@@ -866,15 +866,24 @@ CombinatorCallback(JSContext *cx, JSObject *obj, uintN argc,
     } else if (mode == 1 || mode == 3) {
         /* Promise.allSettled (1=fulfilled, 3=rejected) */
         jsval sVal;
+        JSString *statusStr;
+        JSTempValueRooter etvr;
         entry = JS_NewObject(cx, NULL, NULL, NULL);
         if (!entry) return JS_FALSE;
-        sVal = STRING_TO_JSVAL(JS_NewStringCopyZ(cx, (mode == 1) ? "fulfilled" : "rejected"));
+        JS_PUSH_TEMP_ROOT_OBJECT(cx, entry, &etvr);
+        statusStr = JS_NewStringCopyZ(cx, (mode == 1) ? "fulfilled" : "rejected");
+        if (!statusStr) {
+            JS_POP_TEMP_ROOT(cx, &etvr);
+            return JS_FALSE;
+        }
+        sVal = STRING_TO_JSVAL(statusStr);
         JS_SetProperty(cx, entry, "status", &sVal);
         JS_SetProperty(cx, entry, (mode == 1) ? "value" : "reason", &val);
         {
             jsval ev = OBJECT_TO_JSVAL(entry);
             JS_SetElement(cx, arrObj, idx, &ev);
         }
+        JS_POP_TEMP_ROOT(cx, &etvr);
     } else if (mode == 2) {
         /* Promise.any rejection */
         JS_SetElement(cx, arrObj, idx, &val);
@@ -901,27 +910,34 @@ CollectIterableItems(JSContext *cx, jsval iterable, JSObject **outArray,
     JSObject *iterObj;
     jsval v;
     jsuint len;
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     arr = JS_NewArrayObject(cx, 0, NULL);
     if (!arr)
         return JS_FALSE;
     len = 0;
+    ok = JS_TRUE;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, arr, &tvr);
 
     if (!JSVAL_IS_PRIMITIVE(iterable) &&
         JS_IsArrayObject(cx, JSVAL_TO_OBJECT(iterable))) {
         JSObject *src = JSVAL_TO_OBJECT(iterable);
         jsuint i;
-        if (!JS_GetArrayLength(cx, src, &len))
-            return JS_FALSE;
+        if (!JS_GetArrayLength(cx, src, &len)) {
+            ok = JS_FALSE;
+            goto out;
+        }
         for (i = 0; i < len; i++) {
-            if (!JS_GetElement(cx, src, (jsint)i, &v))
-                return JS_FALSE;
-            if (!JS_SetElement(cx, arr, (jsint)i, &v))
-                return JS_FALSE;
+            if (!JS_GetElement(cx, src, (jsint)i, &v) ||
+                !JS_SetElement(cx, arr, (jsint)i, &v)) {
+                ok = JS_FALSE;
+                goto out;
+            }
         }
         *outArray = arr;
         *outLen = len;
-        return JS_TRUE;
+        goto out;
     }
 
     if (!JSVAL_IS_PRIMITIVE(iterable)) {
@@ -930,20 +946,23 @@ CollectIterableItems(JSContext *cx, jsval iterable, JSObject **outArray,
             jsuint i;
             len = (jsuint)JSVAL_TO_INT(v);
             for (i = 0; i < len; i++) {
-                if (!JS_GetElement(cx, iterObj, (jsint)i, &v))
-                    return JS_FALSE;
-                if (!JS_SetElement(cx, arr, (jsint)i, &v))
-                    return JS_FALSE;
+                if (!JS_GetElement(cx, iterObj, (jsint)i, &v) ||
+                    !JS_SetElement(cx, arr, (jsint)i, &v)) {
+                    ok = JS_FALSE;
+                    goto out;
+                }
             }
             *outArray = arr;
             *outLen = len;
-            return JS_TRUE;
+            goto out;
         }
     }
 
     *outArray = arr;
     *outLen = 0;
-    return JS_TRUE;
+out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 static JSBool
@@ -1218,18 +1237,28 @@ AsyncStep(JSContext *cx, JSObject *box, JSBool isThrow, jsval arg)
         return PromiseResolve(cx, outProm, val);
     }
 
-    if (!promise_resolve_static(cx, NULL, 1, &val, &valProm))
+    if (!JS_EnterLocalRootScope(cx))
         return JS_FALSE;
+    if (!promise_resolve_static(cx, NULL, 1, &val, &valProm)) {
+        JS_LeaveLocalRootScope(cx);
+        return JS_FALSE;
+    }
 
     fNext = JS_NewFunction(cx, AsyncNextWrapper, 1, JSFUN_BOUND_METHOD, box, NULL);
     fThrow = JS_NewFunction(cx, AsyncThrowWrapper, 1, JSFUN_BOUND_METHOD, box, NULL);
-    if (!fNext || !fThrow)
+    if (!fNext || !fThrow) {
+        JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
+    }
 
     thenArgs[0] = OBJECT_TO_JSVAL(JS_GetFunctionObject(fNext));
     thenArgs[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(fThrow));
-    return JS_CallFunctionName(cx, JSVAL_TO_OBJECT(valProm), "then",
-                               2, thenArgs, &dummy);
+    {
+        JSBool callOk = JS_CallFunctionName(cx, JSVAL_TO_OBJECT(valProm), "then",
+                                            2, thenArgs, &dummy);
+        JS_LeaveLocalRootScope(cx);
+        return callOk;
+    }
 }
 
 static JSBool

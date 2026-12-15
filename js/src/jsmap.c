@@ -492,47 +492,58 @@ coll_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!js_GetLengthProperty(cx, arr, &len))
         return JS_FALSE;
 
-    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
-    if (!res)
+    if (!JS_EnterLocalRootScope(cx))
         return JS_FALSE;
+    *rval = JSVAL_VOID;
+    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res) {
+        JS_LeaveLocalRootScope(cx);
+        return JS_FALSE;
+    }
     if (i * step >= len) {
         donev = JSVAL_TRUE;
         valuev = JSVAL_VOID;
     } else {
         donev = JSVAL_FALSE;
         if (pair) {
-            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)(i * 2)), &k))
+            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)(i * 2)), &k) ||
+                !OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)(i * 2 + 1)), &v)) {
+                JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
-            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)(i * 2 + 1)), &v))
-                return JS_FALSE;
+            }
             if (kind == 1) {
                 valuev = k;
             } else if (kind == 2) {
                 valuev = v;
             } else {
                 pairArr = JS_NewArrayObject(cx, 0, NULL);
-                if (!pairArr)
+                if (!pairArr ||
+                    !OBJ_SET_PROPERTY(cx, pairArr, INT_TO_JSID(0), &k) ||
+                    !OBJ_SET_PROPERTY(cx, pairArr, INT_TO_JSID(1), &v)) {
+                    JS_LeaveLocalRootScope(cx);
                     return JS_FALSE;
-                if (!OBJ_SET_PROPERTY(cx, pairArr, INT_TO_JSID(0), &k) ||
-                    !OBJ_SET_PROPERTY(cx, pairArr, INT_TO_JSID(1), &v))
-                    return JS_FALSE;
+                }
                 valuev = OBJECT_TO_JSVAL(pairArr);
             }
         } else {
-            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &v))
+            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &v)) {
+                JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
+            }
             valuev = v;
         }
         iv = INT_TO_JSVAL((jsint)(i + 1));
-        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv))
+        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv)) {
+            JS_LeaveLocalRootScope(cx);
             return JS_FALSE;
+        }
     }
     ok = OBJ_DEFINE_PROPERTY(cx, res, doneId, donev, NULL, NULL, 0, NULL) &&
          OBJ_DEFINE_PROPERTY(cx, res, valueId, valuev, NULL, NULL, 0, NULL);
-    if (!ok)
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(res);
-    return JS_TRUE;
+    if (ok)
+        *rval = OBJECT_TO_JSVAL(res);
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 static JSBool
@@ -707,17 +718,21 @@ new_collection(JSContext *cx, JSClass *clasp, JSObject *obj)
     m = js_NewObject(cx, clasp, proto, NULL);
     if (!m)
         return NULL;
-    arr = JS_NewArrayObject(cx, 0, NULL);
-    if (!arr) {
-        /* m is not rooted beyond this frame's stack; keep it simple */
-        return NULL;
-    }
-    if (!JS_SetReservedSlot(cx, m, 0, OBJECT_TO_JSVAL(arr)))
-        return NULL;
-    /* card 194: allocate the O(1) hash index in the private slot */
-    if (!map_index_init(cx, m)) {
-        JS_SetReservedSlot(cx, m, 0, JSVAL_VOID);
-        return NULL;
+    {
+        JSTempValueRooter tvr;
+        JS_PUSH_TEMP_ROOT_OBJECT(cx, m, &tvr);
+        arr = JS_NewArrayObject(cx, 0, NULL);
+        if (!arr || !JS_SetReservedSlot(cx, m, 0, OBJECT_TO_JSVAL(arr))) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return NULL;
+        }
+        /* allocate the O(1) hash index in the private slot */
+        if (!map_index_init(cx, m)) {
+            JS_SetReservedSlot(cx, m, 0, JSVAL_VOID);
+            JS_POP_TEMP_ROOT(cx, &tvr);
+            return NULL;
+        }
+        JS_POP_TEMP_ROOT(cx, &tvr);
     }
     return m;
 }

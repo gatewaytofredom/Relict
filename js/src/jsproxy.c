@@ -202,34 +202,42 @@ proxy_make_descriptor(JSContext *cx, jsval value, JSPropertyOp getter,
 {
     JSObject *desc;
     jsval v;
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     desc = JS_NewObject(cx, &js_ObjectClass, NULL, NULL);
     if (!desc)
         return NULL;
+    JS_PUSH_TEMP_ROOT_OBJECT(cx, desc, &tvr);
+    ok = JS_TRUE;
     if (attrs & JSPROP_GETTER) {
         v = getter ? OBJECT_TO_JSVAL((JSObject *)getter) : JSVAL_VOID;
         if (!JS_SetProperty(cx, desc, "get", &v))
-            return NULL;
+            ok = JS_FALSE;
     }
-    if (attrs & JSPROP_SETTER) {
+    if (ok && (attrs & JSPROP_SETTER)) {
         v = setter ? OBJECT_TO_JSVAL((JSObject *)setter) : JSVAL_VOID;
         if (!JS_SetProperty(cx, desc, "set", &v))
-            return NULL;
+            ok = JS_FALSE;
     }
-    if (!(attrs & (JSPROP_GETTER | JSPROP_SETTER))) {
-        if (!JS_SetProperty(cx, desc, "value", &value))
-            return NULL;
+    if (ok && !(attrs & (JSPROP_GETTER | JSPROP_SETTER))) {
         v = BOOLEAN_TO_JSVAL((attrs & JSPROP_READONLY) == 0);
-        if (!JS_SetProperty(cx, desc, "writable", &v))
-            return NULL;
+        if (!JS_SetProperty(cx, desc, "value", &value) ||
+            !JS_SetProperty(cx, desc, "writable", &v))
+            ok = JS_FALSE;
     }
-    v = BOOLEAN_TO_JSVAL((attrs & JSPROP_ENUMERATE) != 0);
-    if (!JS_SetProperty(cx, desc, "enumerable", &v))
-        return NULL;
-    v = BOOLEAN_TO_JSVAL((attrs & JSPROP_PERMANENT) == 0);
-    if (!JS_SetProperty(cx, desc, "configurable", &v))
-        return NULL;
-    return desc;
+    if (ok) {
+        v = BOOLEAN_TO_JSVAL((attrs & JSPROP_ENUMERATE) != 0);
+        if (!JS_SetProperty(cx, desc, "enumerable", &v))
+            ok = JS_FALSE;
+    }
+    if (ok) {
+        v = BOOLEAN_TO_JSVAL((attrs & JSPROP_PERMANENT) == 0);
+        if (!JS_SetProperty(cx, desc, "configurable", &v))
+            ok = JS_FALSE;
+    }
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok ? desc : NULL;
 }
 
 /* Parse a descriptor object into native defineProperty arguments.

@@ -934,6 +934,8 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
         for (i = 0; i < len; i++) {
             jsval keyval, val;
             JSString *key;
+            JSTempValueRooter ktvr;
+            JSBool propOk;
 
             if (!JS_IdToValue(cx, ida->vector[i], &keyval))
                 continue;
@@ -949,13 +951,12 @@ json_stringify_object(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
             } else {
                 continue;
             }
-            if (!JS_GetUCProperty(cx, obj, JS_GetStringChars(key),
-                                  JS_GetStringLength(key), &val)) {
-                JS_DestroyIdArray(cx, ida);
-                w->indent_depth--;
-                return JS_FALSE;
-            }
-            if (!json_stringify_object_prop(w, obj, key, val, stack, depth, &first)) {
+            JS_PUSH_TEMP_ROOT_STRING(cx, key, &ktvr);
+            propOk = JS_GetUCProperty(cx, obj, JS_GetStringChars(key),
+                                      JS_GetStringLength(key), &val) &&
+                     json_stringify_object_prop(w, obj, key, val, stack, depth, &first);
+            JS_POP_TEMP_ROOT(cx, &ktvr);
+            if (!propOk) {
                 JS_DestroyIdArray(cx, ida);
                 w->indent_depth--;
                 return JS_FALSE;
@@ -995,7 +996,8 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
             char idxbuf[16];
             JSString *keystr;
             jsval val;
-            JSBool wrote;
+            JSBool wrote, elemOk;
+            JSTempValueRooter ktvr;
 
             if (i > 0)
                 json_writer_putc(w, ',');
@@ -1009,11 +1011,11 @@ json_stringify_array(JSONWriter *w, JSObject *obj, jsval *stack, jsuint depth)
                 w->indent_depth--;
                 return JS_FALSE;
             }
-            if (!JS_GetElement(cx, obj, i, &val)) {
-                w->indent_depth--;
-                return JS_FALSE;
-            }
-            if (!json_stringify_prop(w, keystr, obj, val, stack, depth + 1, &wrote)) {
+            JS_PUSH_TEMP_ROOT_STRING(cx, keystr, &ktvr);
+            elemOk = JS_GetElement(cx, obj, i, &val) &&
+                     json_stringify_prop(w, keystr, obj, val, stack, depth + 1, &wrote);
+            JS_POP_TEMP_ROOT(cx, &ktvr);
+            if (!elemOk) {
                 w->indent_depth--;
                 return JS_FALSE;
             }
