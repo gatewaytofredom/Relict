@@ -54,6 +54,19 @@
 
 #include "nsString.h"
 
+#if defined(XP_WIN) && !defined(WINCE)
+#include <stdio.h>
+#include <stdlib.h>
+#include "nsRZOsCaps.h"
+
+static PRBool
+RZ_PluginConfinementLogEnabled(void)
+{
+    const char* val = getenv("RZ_CONFINEMENT_LOG");
+    return (val && val[0] == '1' && val[1] == '\0') ? PR_TRUE : PR_FALSE;
+}
+#endif
+
 ///////////////////////////////////////////////////////////////////////////
 
 /* Local helper functions */
@@ -235,9 +248,50 @@ nsresult nsPluginFile::LoadPlugin(PRLibrary* &outLibrary)
 		restoreOrigDir = ::SetCurrentDirectory(pluginFolderPath);
 		NS_ASSERTION(restoreOrigDir, "Error in Loading plugin");
     }
-    
+
+#if defined(XP_WIN) && !defined(WINCE)
+    /* On WinXP SP1+, early confinement calls SetDllDirectoryA("") which
+     * removes CWD from the DLL search order. Temporarily add the plugin
+     * directory so sibling DLLs resolve during PR_LoadLibrary, then restore
+     * SetDllDirectoryA("") immediately afterwards. */
+    const RZOsProcTable* procs = nsnull;
+    BOOL restoreDllDir = FALSE;
+    if (RZ_IsWin32DllDirHardened())
+    {
+        procs = RZ_GetOsProcTable();
+        if (procs && procs->pSetDllDirectoryA && pluginFolderPath && pluginFolderPath[0])
+        {
+            restoreDllDir = procs->pSetDllDirectoryA(pluginFolderPath);
+            if (restoreDllDir && RZ_PluginConfinementLogEnabled())
+            {
+                fprintf(stderr,
+                        "[rz-confinement] win32: plugin load SetDllDirectoryA(\"%s\")\n",
+                        pluginFolderPath);
+            }
+        }
+    }
+#endif
+
 	outLibrary = PR_LoadLibrary(temp.get());
-    
+
+#if defined(XP_WIN) && !defined(WINCE)
+    if (restoreDllDir)
+    {
+        if (procs->pSetDllDirectoryA(""))
+        {
+            if (RZ_PluginConfinementLogEnabled())
+            {
+                fprintf(stderr,
+                        "[rz-confinement] win32: plugin load restored SetDllDirectoryA(\"\")\n");
+            }
+        }
+        else
+        {
+            NS_WARNING("Error restoring DLL search directory");
+        }
+    }
+#endif
+
 	if (restoreOrigDir)
 	{
         BOOL bCheck = ::SetCurrentDirectory(aOrigDir);

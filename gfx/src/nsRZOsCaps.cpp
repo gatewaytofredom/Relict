@@ -41,6 +41,7 @@ static RZOsCaps gOsCaps;
 
 #ifdef XP_WIN
 static RZOsProcTable gOsProcTable;
+static PRBool gWin32DllDirHardened = PR_FALSE;
 
 typedef struct RZ_RTL_OSVERSIONINFOEXW {
   DWORD dwOSVersionInfoSize;
@@ -344,6 +345,18 @@ RZ_GetOsProcTable(void)
 {
   RZ_EnsureOsCapsProbed();
   return &gOsProcTable;
+}
+
+extern "C" NS_GFX_(void)
+RZ_SetWin32DllDirHardened(PRBool aHardened)
+{
+  gWin32DllDirHardened = aHardened ? PR_TRUE : PR_FALSE;
+}
+
+extern "C" NS_GFX_(PRBool)
+RZ_IsWin32DllDirHardened(void)
+{
+  return gWin32DllDirHardened;
 }
 #endif
 
