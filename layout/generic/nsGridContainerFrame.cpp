@@ -280,20 +280,47 @@ struct RZGridOccupancy {
 
   void Occupy(PRInt32 aCol, PRInt32 aColSpan,
               PRInt32 aRow, PRInt32 aRowSpan) {
+    static const PRInt32 kMaxGridTrack = 10000;
+    static const PRUint32 kMaxGridCells = 4U * 1024U * 1024U;
+    if (aCol < 0 || aRow < 0 || aColSpan <= 0 || aRowSpan <= 0) {
+      return;
+    }
+    if (aCol >= kMaxGridTrack || aRow >= kMaxGridTrack) {
+      return;
+    }
+    if (aColSpan > kMaxGridTrack - aCol) {
+      aColSpan = kMaxGridTrack - aCol;
+    }
+    if (aRowSpan > kMaxGridTrack - aRow) {
+      aRowSpan = kMaxGridTrack - aRow;
+    }
     PRInt32 needCols = aCol + aColSpan;
     PRInt32 needRows = aRow + aRowSpan;
     if (needCols > mCols || needRows > mRows) {
       PRInt32 newCols = needCols > mCols ? needCols : mCols;
       PRInt32 newRows = needRows > mRows ? needRows : mRows;
-      PRUint8* next = new PRUint8[newCols * newRows];
+      PRUint32 uNewCols = NS_STATIC_CAST(PRUint32, newCols);
+      PRUint32 uNewRows = NS_STATIC_CAST(PRUint32, newRows);
+      if (uNewCols == 0 || uNewRows == 0 ||
+          uNewCols > PR_UINT32_MAX / uNewRows) {
+        return;
+      }
+      PRUint32 totalCells = uNewCols * uNewRows;
+      if (totalCells > kMaxGridCells) {
+        return;
+      }
+      PRUint8* next = new PRUint8[totalCells];
       if (!next) {
         return;
       }
-      memset(next, 0, (size_t)(newCols * newRows));
+      memset(next, 0, NS_STATIC_CAST(size_t, totalCells));
       PRInt32 r, c;
       for (r = 0; r < mRows; r++) {
         for (c = 0; c < mCols; c++) {
-          next[r * newCols + c] = mCells[r * mCols + c];
+          next[NS_STATIC_CAST(PRUint32, r) * uNewCols +
+               NS_STATIC_CAST(PRUint32, c)] =
+            mCells[NS_STATIC_CAST(PRUint32, r) * NS_STATIC_CAST(PRUint32, mCols) +
+                   NS_STATIC_CAST(PRUint32, c)];
         }
       }
       delete[] mCells;
@@ -301,10 +328,14 @@ struct RZGridOccupancy {
       mCols = newCols;
       mRows = newRows;
     }
+    if (needCols > mCols || needRows > mRows) {
+      return;
+    }
     PRInt32 r, c;
     for (r = aRow; r < needRows; r++) {
       for (c = aCol; c < needCols; c++) {
-        mCells[r * mCols + c] = 1;
+        mCells[NS_STATIC_CAST(PRUint32, r) * NS_STATIC_CAST(PRUint32, mCols) +
+               NS_STATIC_CAST(PRUint32, c)] = 1;
       }
     }
   }
@@ -1074,6 +1105,8 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
     const nsCSSValue& v = arr->Item((PRUint16)i);
     if (eCSSUnit_Integer == v.GetUnit()) {
       PRInt32 line = v.GetIntValue();
+      if (line > 10000) line = 10000;
+      else if (line < -10000) line = -10000;
       if (needSpanNum) {
         spanN = line;
         needSpanNum = PR_FALSE;
@@ -1145,8 +1178,15 @@ RZParsePlacement(const nsCSSValue& aValue, PRInt32 aTrackCount,
       aSpan = span;
     }
   }
+  if (aStart < 0) {
+    aStart = 0;
+  } else if (aStart >= 10000) {
+    aStart = 9999;
+  }
   if (aSpan < 1) {
     aSpan = 1;
+  } else if (aSpan > 10000 - aStart) {
+    aSpan = 10000 - aStart;
   }
 }
 

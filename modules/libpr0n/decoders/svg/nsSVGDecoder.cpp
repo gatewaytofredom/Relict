@@ -248,8 +248,19 @@ nsresult nsSVGDecoder::DecodeIfComplete(PRBool aForce)
 
     mFrame->GetAlphaBytesPerRow(&abpr);
 
-    colorBits = (PRUint8 *)nsMemory::Alloc(bpr * (PRUint32)height);
-    alphaBits = (PRUint8 *)nsMemory::Alloc(abpr * (PRUint32)height);
+    if (height <= 0 ||
+        (bpr > 0 && bpr > PR_UINT32_MAX / (PRUint32)height) ||
+        (abpr > 0 && abpr > PR_UINT32_MAX / (PRUint32)height)) {
+      nsMemory::Free(pixels);
+      mError = PR_TRUE;
+      if (mObserver) mObserver->OnStopDecode(nsnull, NS_ERROR_OUT_OF_MEMORY, nsnull);
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+
+    PRUint32 colorBytes = bpr * (PRUint32)height;
+    PRUint32 alphaBytes = abpr * (PRUint32)height;
+    colorBits = (PRUint8 *)nsMemory::Alloc(colorBytes);
+    alphaBits = (PRUint8 *)nsMemory::Alloc(alphaBytes);
     if (!colorBits || !alphaBits) {
       if (colorBits) nsMemory::Free(colorBits);
       if (alphaBits) nsMemory::Free(alphaBits);

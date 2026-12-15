@@ -293,6 +293,7 @@ iterator_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
     if (!res)
         return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(res);
     if (i >= len) {
         donev = JSVAL_TRUE;
         valuev = JSVAL_VOID;

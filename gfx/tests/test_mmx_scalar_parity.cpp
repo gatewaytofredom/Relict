@@ -693,10 +693,11 @@ TestPngFilter(int aFilter, const char *aName)
             prevRaw[kPad + pOff + k] = (k & 1u) ? 0xFFu : 0x00u;
             refRaw[kPad + rOff + k] = (k & 2u) ? 0xFFu : 0x01u;
           }
-        } else {
+        } else if (rowBytes > 0) {
           /* Constant ties: a == b == c == 128 */
-          memset(prevRaw + kPad + pOff, 0x80, (size_t)rowBytes);
-          memset(refRaw + kPad + rOff, 0x7F, (size_t)rowBytes);
+          size_t n = (size_t)rowBytes;
+          memset(prevRaw + kPad + pOff, 0x80, n);
+          memset(refRaw + kPad + rOff, 0x7F, n);
         }
         memcpy(mmxRaw, refRaw, sizeof(refRaw));
 

@@ -1892,6 +1892,7 @@ fun_bind(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
         JS_POP_TEMP_ROOT(cx, &tvr0);
         return JS_FALSE;
     }
+    *rval = OBJECT_TO_JSVAL(bound);
     fun = js_NewFunction(cx, bound, bound_function_call, 0, 0,
                          OBJ_GET_PARENT(cx, target), NULL);
     if (!fun) {

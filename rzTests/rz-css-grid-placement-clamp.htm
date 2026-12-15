@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS Grid Placement Clamp Safety Test</title>
+<style>
+  .g { display: grid; grid-template-columns: 40px 40px; width: 200px; }
+  .huge-span { grid-column: 1 / span 65537; grid-row: 1 / span 65537; height: 10px; }
+  .huge-line { grid-column: 2147483647; grid-row: 2147483647; height: 10px; }
+  .neg-line  { grid-column: -2147483647 / -1; grid-row: -2147483647 / -1; height: 10px; }
+  .huge-area { grid-area: 1 / 1 / 100000 / 100000; height: 10px; }
+</style>
+</head>
+<body>
+<div id="g1" class="g"><div id="i1" class="huge-span">A</div></div>
+<div id="g2" class="g"><div id="i2" class="huge-line">B</div></div>
+<div id="g3" class="g"><div id="i3" class="neg-line">C</div></div>
+<div id="g4" class="g"><div id="i4" class="huge-area">D</div></div>
+<pre id="out"></pre>
+<script>
+var out = document.getElementById("out");
+function log(s) { out.textContent += s + "\n"; }
+function check(id, cond, msg) {
+  log((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+}
+try {
+  var r1 = document.getElementById("i1").getBoundingClientRect();
+  var r2 = document.getElementById("i2").getBoundingClientRect();
+  var r3 = document.getElementById("i3").getBoundingClientRect();
+  var r4 = document.getElementById("i4").getBoundingClientRect();
+  check("grid-huge-span-safe", r1.height >= 10, "huge span laid out safely: h=" + r1.height);
+  check("grid-huge-line-safe", r2.height >= 10, "huge line laid out safely: h=" + r2.height);
+  check("grid-neg-line-safe", r3.height >= 10, "negative huge line laid out safely: h=" + r3.height);
+  check("grid-huge-area-safe", r4.height >= 10, "huge grid-area laid out safely: h=" + r4.height);
+} catch (e) {
+  log("FAIL [grid-clamp-exc]: " + e);
+}
+</script>
+</body>
+</html>

@@ -130,6 +130,7 @@ void BrotliBuildCodeLengthsHuffmanTable(HuffmanCode* table,
     bits++;
   });
   /* Symbols with code length 0 are placed after all other symbols. */
+  memset(sorted, 0, sizeof(sorted));
   offset[0] = BROTLI_CODE_LENGTH_CODES - 1;
 
   /* Sort symbols by length, by symbol order within each length. */

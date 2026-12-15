@@ -44,8 +44,8 @@ mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-linux-asan
 
 # ASan + UBSan + FrameArena Poisoning flags
 _RZ_SANITIZE_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g -fno-sanitize-recover=undefined -DMOZ_POISON_ARENA"
-export CFLAGS="${_RZ_SANITIZE_FLAGS}"
-export CXXFLAGS="-std=gnu++98 -fno-delete-null-pointer-checks -fno-strict-aliasing -fno-lifetime-dse ${_RZ_SANITIZE_FLAGS}"
+export CFLAGS="-fno-strict-overflow ${_RZ_SANITIZE_FLAGS}"
+export CXXFLAGS="-std=gnu++98 -fno-delete-null-pointer-checks -fno-strict-aliasing -fno-strict-overflow -fno-lifetime-dse ${_RZ_SANITIZE_FLAGS}"
 export LDFLAGS="-fsanitize=address,undefined"
 
 # Configure Options

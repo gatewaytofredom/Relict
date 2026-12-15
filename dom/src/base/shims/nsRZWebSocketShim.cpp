@@ -154,31 +154,34 @@ static void RZWsFire(JSContext* cx, RZWebSocket* ws, const char* type,
 {
   if (!ws->self)
     return;
+  if (!JS_EnterLocalRootScope(cx))
+    return;
   jsval argv[1];
   JSObject* ev = JS_NewObject(cx, nsnull, nsnull, ws->self);
-  if (!ev)
+  if (!ev) {
+    JS_LeaveLocalRootScope(cx);
     return;
+  }
   JSString* ts = JS_NewStringCopyZ(cx, type);
   JSString* ds = data ? JS_NewStringCopyN(cx, data, dataLen) : JS_NewStringCopyZ(cx, "");
-  jsval tv, dv;
-  if (ts) tv = STRING_TO_JSVAL(ts); else tv = JSVAL_NULL;
-  if (ds) dv = STRING_TO_JSVAL(ds); else dv = JSVAL_NULL;
-  JS_SetProperty(cx, ev, "type", &tv);
-  JS_SetProperty(cx, ev, "data", &dv);
+  jsval tv = ts ? STRING_TO_JSVAL(ts) : JSVAL_NULL;
+  jsval dv = ds ? STRING_TO_JSVAL(ds) : JSVAL_NULL;
+  JS_DefineProperty(cx, ev, "type", tv, nsnull, nsnull, JSPROP_ENUMERATE);
+  JS_DefineProperty(cx, ev, "data", dv, nsnull, nsnull, JSPROP_ENUMERATE);
   jsval sv = OBJECT_TO_JSVAL(ws->self);
-  JS_SetProperty(cx, ev, "target", &sv);
+  JS_DefineProperty(cx, ev, "target", sv, nsnull, nsnull, JSPROP_ENUMERATE);
   argv[0] = OBJECT_TO_JSVAL(ev);
   const char* prop;
   if (!strcmp(type, "open")) prop = "onopen";
   else if (!strcmp(type, "message")) prop = "onmessage";
   else if (!strcmp(type, "error")) prop = "onerror";
   else prop = "onclose";
-  jsval handler;
+  jsval handler = JSVAL_VOID;
   if (JS_GetProperty(cx, ws->self, prop, &handler) && !JSVAL_IS_NULL(handler) && !JSVAL_IS_VOID(handler)) {
-    jsval rval;
+    jsval rval = JSVAL_VOID;
     JS_CallFunctionValue(cx, ws->self, handler, 1, argv, &rval);
-  } else {
   }
+  JS_LeaveLocalRootScope(cx);
 }
 
 static void RZWsSetState(JSContext* cx, RZWebSocket* ws, int state)
@@ -499,6 +502,7 @@ static JSBool RZWsCtor(JSContext* cx, JSObject* obj, PRUint32 argc, jsval* argv,
   JSObject* self = JS_NewObject(cx, &gRZWsClass, nsnull, parent);
   if (!self)
     return JS_FALSE;
+  *rval = OBJECT_TO_JSVAL(self);
   RZWebSocket* ws = new RZWebSocket();
   ws->sock = nsnull;
   ws->state = RZWS_CONNECTING;

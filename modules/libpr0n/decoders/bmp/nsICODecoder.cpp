@@ -373,9 +373,15 @@ nsresult nsICODecoder::ProcessData(const char* aBuffer, PRUint32 aCount) {
   if (mPNGPhase == 2) {
     // Accumulate the PNG payload until the directory entry size is reached.
     PRUint32 expected = mDirEntry.mBytesInRes;
+    if (mPNGBufferLen >= expected) {
+      return NS_OK;
+    }
     PRUint32 remaining = expected - mPNGBufferLen;
     PRUint32 toCopy = (aCount < remaining) ? aCount : remaining;
     if (toCopy) {
+      if (toCopy > PR_UINT32_MAX - mPNGBufferLen) {
+        return NS_ERROR_FAILURE;
+      }
       if (mPNGBufferLen + toCopy > mPNGBufferSize) {
         PRUint32 newSize = mPNGBufferSize ? mPNGBufferSize : 4096;
         while (newSize < mPNGBufferLen + toCopy) {
@@ -388,6 +394,9 @@ nsresult nsICODecoder::ProcessData(const char* aBuffer, PRUint32 aCount) {
           return NS_ERROR_OUT_OF_MEMORY;
         mPNGBuffer = newBuf;
         mPNGBufferSize = newSize;
+      }
+      if (!mPNGBuffer || toCopy > mPNGBufferSize - mPNGBufferLen) {
+        return NS_ERROR_FAILURE;
       }
       memcpy(mPNGBuffer + mPNGBufferLen, aBuffer, toCopy);
       mPNGBufferLen += toCopy;

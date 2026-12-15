@@ -1782,6 +1782,11 @@ NS_METHOD nsWindow::Destroy()
     return NS_ERROR_FAILURE;
   }
 
+  // hold a strong reference across re-entrant OnDestroy() / WM_DESTROY
+  nsCOMPtr<nsIWidget> kungFuDeathGrip(this);
+  PRBool shouldTrim = (mWindowType == eWindowType_toplevel ||
+                       mWindowType == eWindowType_dialog);
+
   // disconnect from the parent
   if (!mIsDestroying) {
     nsBaseWidget::Destroy();
@@ -1835,8 +1840,7 @@ NS_METHOD nsWindow::Destroy()
       OnDestroy();
   }
 
-  if (mWindowType == eWindowType_toplevel ||
-      mWindowType == eWindowType_dialog) {
+  if (shouldTrim) {
     MaybeTrimWorkingSet(PR_TRUE);
   }
 

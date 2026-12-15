@@ -769,7 +769,13 @@ FunctionBody(JSContext *cx, JSTokenStream *ts, JSFunction *fun,
     firstLine = ts->lineno;
     pn = Statements(cx, ts, tc);
 
-    js_PopStatement(tc);
+    /*
+     * On parse error, nested Statement() frames return NULL without popping
+     * their stack-allocated JSStmtInfo entries, so tc->topStmt may point into
+     * an already-returned frame. Only pop when Statements() succeeded.
+     */
+    if (pn)
+        js_PopStatement(tc);
 
     /* Check for falling off the end of a function that returns a value. */
     if (pn && JS_HAS_STRICT_OPTION(cx) && (tc->flags & TCF_RETURN_EXPR)) {
@@ -3362,6 +3368,8 @@ ParseES6Import(JSContext *cx, JSTokenStream *ts, JSTreeContext *tc)
     JSAtom *tmpAtom;
     PRInt32 i;
 
+    memset(impNames, 0, sizeof(impNames));
+    memset(locNames, 0, sizeof(locNames));
     fromAtom = js_Atomize(cx, "from", 4, 0);
     asAtom = js_Atomize(cx, "as", 2, 0);
     if (!fromAtom || !asAtom) return NULL;

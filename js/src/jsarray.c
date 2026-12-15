@@ -1966,10 +1966,13 @@ array_includes(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
             start = 0;
     }
     *rval = JSVAL_FALSE;
+    val = JSVAL_VOID;
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
     for (i = start; i < length; i++) {
-        if (!JS_GetElement(cx, obj, i, &val))
+        if (!JS_GetElement(cx, obj, i, &val)) {
+            JS_POP_TEMP_ROOT(cx, &tvr);
             return JS_FALSE;
+        }
         if (rz_same_value_zero(val, search)) {
             *rval = JSVAL_TRUE;
             JS_POP_TEMP_ROOT(cx, &tvr);
@@ -2211,13 +2214,13 @@ array_of(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     arr = JS_NewArrayObject(cx, (jsint)argc, vector);
     if (!arr)
         return JS_FALSE;
+    *rval = OBJECT_TO_JSVAL(arr);
     if (argc > 0) {
         for (i = 0; i < argc; i++) {
             if (!JS_SetElement(cx, arr, (jsint)i, &argv[i]))
                 return JS_FALSE;
         }
     }
-    *rval = OBJECT_TO_JSVAL(arr);
     return JS_TRUE;
 }
 
@@ -2225,10 +2228,12 @@ static JSBool
 array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
 {
     JSObject *src, *arr;
-    jsval mapfn, thisArg, val, mapped, lengthv;
+    jsval mapfn, thisArg, lengthv;
+    jsval roots[3];
+    jsdouble dlen;
     jsuint length;
     jsint i;
-    JSBool hasMap;
+    JSBool hasMap, ok;
     JSTempValueRooter tvr;
 
     if (argc < 1 || !js_ValueToObject(cx, argv[0], &src))
@@ -2237,7 +2242,6 @@ array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
              JS_ObjectIsFunction(cx, JSVAL_TO_OBJECT(argv[1]));
     mapfn = hasMap ? argv[1] : JSVAL_VOID;
     thisArg = argc > 2 ? argv[2] : JSVAL_VOID;
-    jsdouble dlen;
     if (!JS_GetProperty(cx, src, "length", &lengthv))
         return JS_FALSE;
     if (!js_ValueToNumber(cx, lengthv, &dlen))
@@ -2250,24 +2254,35 @@ array_from(JSContext *cx, JSObject *obj, uintN argc, jsval *argv, jsval *rval)
     arr = JS_NewArrayObject(cx, 0, NULL);
     if (!arr)
         return JS_FALSE;
-    JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
+    roots[0] = OBJECT_TO_JSVAL(arr);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    ok = JS_TRUE;
+    JS_PUSH_TEMP_ROOT(cx, 3, roots, &tvr);
     for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, src, i, &val))
-            return JS_FALSE;
+        if (!JS_GetElement(cx, src, i, &roots[1])) {
+            ok = JS_FALSE;
+            goto out;
+        }
         if (hasMap) {
             jsval callargs[2];
-            callargs[0] = val;
+            callargs[0] = roots[1];
             callargs[1] = INT_TO_JSVAL(i);
-            if (!JS_CallFunctionValue(cx, src, mapfn, 2, callargs, &mapped))
-                return JS_FALSE;
-            val = mapped;
+            if (!JS_CallFunctionValue(cx, src, mapfn, 2, callargs, &roots[2])) {
+                ok = JS_FALSE;
+                goto out;
+            }
+            roots[1] = roots[2];
         }
-        if (!JS_SetElement(cx, arr, i, &val))
-            return JS_FALSE;
+        if (!JS_SetElement(cx, arr, i, &roots[1])) {
+            ok = JS_FALSE;
+            goto out;
+        }
     }
+    *rval = roots[0];
+out:
     JS_POP_TEMP_ROOT(cx, &tvr);
-    *rval = OBJECT_TO_JSVAL(arr);
-    return JS_TRUE;
+    return ok;
 }
 
 static JSBool
@@ -2282,23 +2297,30 @@ rz_flat_into(JSContext *cx, JSObject *src, JSObject *dst, jsint depth,
 
     if (!js_GetLengthProperty(cx, src, &length))
         return JS_FALSE;
+    val = JSVAL_VOID;
+    ok = JS_TRUE;
     JS_PUSH_TEMP_ROOT(cx, 1, &val, &tvr);
     for (i = 0; i < (jsint)length; i++) {
-        if (!JS_GetElement(cx, src, i, &val))
-            return JS_FALSE;
+        if (!JS_GetElement(cx, src, i, &val)) {
+            ok = JS_FALSE;
+            goto out;
+        }
         if (depth > 0 && JSVAL_IS_OBJECT(val) &&
             JS_IsArrayObject(cx, JSVAL_TO_OBJECT(val))) {
             ok = rz_flat_into(cx, JSVAL_TO_OBJECT(val), dst, depth - 1, dstLen);
             if (!ok)
-                return JS_FALSE;
+                goto out;
         } else {
-            if (!JS_SetElement(cx, dst, *dstLen, &val))
-                return JS_FALSE;
+            if (!JS_SetElement(cx, dst, *dstLen, &val)) {
+                ok = JS_FALSE;
+                goto out;
+            }
             (*dstLen)++;
         }
     }
+out:
     JS_POP_TEMP_ROOT(cx, &tvr);
-    return JS_TRUE;
+    return ok;
 }
 
 static JSBool
@@ -2502,12 +2524,24 @@ array_flatMap(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     (void)thisArg;
     if (!js_GetLengthProperty(cx, obj, &length))
         return JS_FALSE;
+    if (!JS_EnterLocalRootScope(cx))
+        return JS_FALSE;
+    *rval = JSVAL_VOID;
     mapped = JS_NewArrayObject(cx, 0, NULL);
-    if (!mapped)
+    if (!mapped) {
+        JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
+    }
     result = JS_NewArrayObject(cx, 0, NULL);
-    if (!result)
+    if (!result) {
+        JS_LeaveLocalRootScope(cx);
         return JS_FALSE;
+    }
+    val = JSVAL_VOID;
+    mappedVal = JSVAL_VOID;
+    callargs[0] = JSVAL_VOID;
+    callargs[1] = JSVAL_VOID;
+    callargs[2] = OBJECT_TO_JSVAL(obj);
     JS_PUSH_TEMP_ROOT(cx, 2, callargs, &tvr);
     ok = JS_TRUE;
     for (i = 0; i < (jsint)length && ok; i++) {
@@ -2530,10 +2564,10 @@ array_flatMap(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         ok = rz_flat_into(cx, mapped, result, 1, &dstLen);
     }
     JS_POP_TEMP_ROOT(cx, &tvr);
-    if (!ok)
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(result);
-    return JS_TRUE;
+    if (ok)
+        *rval = OBJECT_TO_JSVAL(result);
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 /* RetroZilla (ES2015): Array.prototype.keys/values/entries iterators.
@@ -2566,9 +2600,14 @@ array_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
     if (!js_GetLengthProperty(cx, arr, &len))
         return JS_FALSE;
 
-    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
-    if (!res)
+    if (!JS_EnterLocalRootScope(cx))
         return JS_FALSE;
+    *rval = JSVAL_VOID;
+    res = js_NewObject(cx, &js_ObjectClass, NULL, NULL);
+    if (!res) {
+        JS_LeaveLocalRootScope(cx);
+        return JS_FALSE;
+    }
     if (i >= len) {
         donev = JSVAL_TRUE;
         valuev = JSVAL_VOID;
@@ -2577,33 +2616,41 @@ array_iter_next(JSContext *cx, JSObject *obj, uintN argc, jsval *argv,
         if (mode == 0) {
             valuev = INT_TO_JSVAL((jsint)i);
         } else {
-            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &val))
+            if (!OBJ_GET_PROPERTY(cx, arr, INT_TO_JSID((jsint)i), &val)) {
+                JS_LeaveLocalRootScope(cx);
                 return JS_FALSE;
+            }
             if (mode == 2) {
                 JSObject *pair = JS_NewArrayObject(cx, 0, NULL);
                 jsval iv2, vv;
-                if (!pair)
+                if (!pair) {
+                    JS_LeaveLocalRootScope(cx);
                     return JS_FALSE;
+                }
                 iv2 = INT_TO_JSVAL((jsint)i);
                 vv = val;
                 if (!JS_SetElement(cx, pair, 0, &iv2) ||
-                    !JS_SetElement(cx, pair, 1, &vv))
+                    !JS_SetElement(cx, pair, 1, &vv)) {
+                    JS_LeaveLocalRootScope(cx);
                     return JS_FALSE;
+                }
                 valuev = OBJECT_TO_JSVAL(pair);
             } else {
                 valuev = val;
             }
         }
         iv = INT_TO_JSVAL((jsint)(i + 1));
-        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv))
+        if (!OBJ_SET_PROPERTY(cx, obj, iId, &iv)) {
+            JS_LeaveLocalRootScope(cx);
             return JS_FALSE;
+        }
     }
     ok = OBJ_DEFINE_PROPERTY(cx, res, doneId, donev, NULL, NULL, 0, NULL) &&
          OBJ_DEFINE_PROPERTY(cx, res, valueId, valuev, NULL, NULL, 0, NULL);
-    if (!ok)
-        return JS_FALSE;
-    *rval = OBJECT_TO_JSVAL(res);
-    return JS_TRUE;
+    if (ok)
+        *rval = OBJECT_TO_JSVAL(res);
+    JS_LeaveLocalRootScopeWithResult(cx, *rval);
+    return ok;
 }
 
 /* @@iterator on an iterator object returns the iterator itself, so the

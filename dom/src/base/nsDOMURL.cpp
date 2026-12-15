@@ -445,22 +445,32 @@ USP_GetAll(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* aRv
   if (!JSValToUTF8(aCx, aArgc > 0 ? aArgv[0] : JSVAL_VOID, name)) {
     return JS_FALSE;
   }
+  if (!JS_EnterLocalRootScope(aCx))
+    return JS_FALSE;
   JSObject* arr = JS_NewArrayObject(aCx, 0, nsnull);
-  if (!arr) return JS_FALSE;
+  if (!arr) {
+    JS_LeaveLocalRootScope(aCx);
+    return JS_FALSE;
+  }
   jsuint outIdx = 0;
   PRInt32 i;
   for (i = 0; i < data->pairs.Count(); i++) {
     RZSearchParamPair* p = (RZSearchParamPair*)data->pairs.ElementAt(i);
     if (p->name.Equals(name)) {
       JSString* s = UTF8ToJSString(aCx, p->value);
-      if (!s) return JS_FALSE;
+      if (!s) {
+        JS_LeaveLocalRootScope(aCx);
+        return JS_FALSE;
+      }
       jsval sv = STRING_TO_JSVAL(s);
       if (!JS_SetElement(aCx, arr, (jsint)outIdx++, &sv)) {
+        JS_LeaveLocalRootScope(aCx);
         return JS_FALSE;
       }
     }
   }
   *aRval = OBJECT_TO_JSVAL(arr);
+  JS_LeaveLocalRootScopeWithResult(aCx, *aRval);
   return JS_TRUE;
 }
 
@@ -669,8 +679,13 @@ USPIter_Next(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* a
     data = (RZURLSearchParamsData*)JS_GetInstancePrivate(
       aCx, JSVAL_TO_OBJECT(uspVal), &sUSPClass, nsnull);
   }
+  if (!JS_EnterLocalRootScope(aCx))
+    return JS_FALSE;
   JSObject* res = JS_NewObject(aCx, nsnull, nsnull, nsnull);
-  if (!res) return JS_FALSE;
+  if (!res) {
+    JS_LeaveLocalRootScope(aCx);
+    return JS_FALSE;
+  }
 
   jsval val = JSVAL_VOID;
   JSBool done = JS_TRUE;
@@ -679,30 +694,32 @@ USPIter_Next(JSContext* aCx, JSObject* aObj, uintN aArgc, jsval* aArgv, jsval* a
     done = JS_FALSE;
     if (it->kind == 1) {
       JSString* ks = UTF8ToJSString(aCx, p->name);
-      if (!ks) return JS_FALSE;
+      if (!ks) { JS_LeaveLocalRootScope(aCx); return JS_FALSE; }
       val = STRING_TO_JSVAL(ks);
     } else if (it->kind == 2) {
       JSString* vs = UTF8ToJSString(aCx, p->value);
-      if (!vs) return JS_FALSE;
+      if (!vs) { JS_LeaveLocalRootScope(aCx); return JS_FALSE; }
       val = STRING_TO_JSVAL(vs);
     } else {
       JSString* ks = UTF8ToJSString(aCx, p->name);
       JSString* vs = UTF8ToJSString(aCx, p->value);
-      if (!ks || !vs) return JS_FALSE;
+      if (!ks || !vs) { JS_LeaveLocalRootScope(aCx); return JS_FALSE; }
       jsval pairVals[2];
       pairVals[0] = STRING_TO_JSVAL(ks);
       pairVals[1] = STRING_TO_JSVAL(vs);
       JSObject* pairArr = JS_NewArrayObject(aCx, 2, pairVals);
-      if (!pairArr) return JS_FALSE;
+      if (!pairArr) { JS_LeaveLocalRootScope(aCx); return JS_FALSE; }
       val = OBJECT_TO_JSVAL(pairArr);
     }
   }
   jsval doneVal = done ? JSVAL_TRUE : JSVAL_FALSE;
   if (!JS_SetProperty(aCx, res, "value", &val) ||
       !JS_SetProperty(aCx, res, "done", &doneVal)) {
+    JS_LeaveLocalRootScope(aCx);
     return JS_FALSE;
   }
   *aRval = OBJECT_TO_JSVAL(res);
+  JS_LeaveLocalRootScopeWithResult(aCx, *aRval);
   return JS_TRUE;
 }
 

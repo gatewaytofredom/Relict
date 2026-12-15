@@ -486,7 +486,7 @@ static int RzReadHuffmanCodes(RzVP8LDecoder* dec, int xsize, int ysize,
 static int RzExpandColorMap(int num_colors, RzTransform* transform) {
   int i;
   int final_num_colors = 1 << (8 >> transform->bits);
-  rz_u32* new_map = (rz_u32*)malloc((size_t)final_num_colors * sizeof(rz_u32));
+  rz_u32* new_map = (rz_u32*)calloc((size_t)final_num_colors, sizeof(rz_u32));
   rz_u8* data;
   rz_u8* new_data;
   if (new_map == NULL) return 0;
@@ -793,8 +793,30 @@ static void RzColorIndexInverse(const RzTransform* t, int y_start, int y_end,
 }
 
 
+static int RzVP8LCheckDims(int w, int h, size_t* out_bytes) {
+  rz_u32 uw, uh, pixels;
+  if (w <= 0 || h <= 0 ||
+      w > RZ_WEBP_MAX_DIMENSION || h > RZ_WEBP_MAX_DIMENSION) {
+    return 0;
+  }
+  uw = (rz_u32)w;
+  uh = (rz_u32)h;
+  if (uw > (rz_u32)RZ_WEBP_MAX_PIXELS / uh) {
+    return 0;
+  }
+  pixels = uw * uh;
+  if (pixels > ((rz_u32)0xffffffffu) / (rz_u32)sizeof(rz_u32)) {
+    return 0;
+  }
+  if (out_bytes != NULL) {
+    *out_bytes = (size_t)pixels * sizeof(rz_u32);
+  }
+  return 1;
+}
+
 static void RzCacheFlush(RzVP8LMeta* meta, rz_u32** last_cached, rz_u32* src) {
-  if (meta->color_cache != NULL) {
+  if (meta->color_cache != NULL && meta->color_cache_bits > 0 &&
+      meta->color_cache_bits <= RZ_MAX_CACHE_BITS) {
     while (*last_cached < src) {
       rz_u32 v = **last_cached;
       (*last_cached)++;
@@ -910,7 +932,10 @@ static int RzDecodeImageStream(int xsize, int ysize, int is_level0,
   RzLBitReader* br = &dec->br;
   RzVP8LMeta* meta = &dec->meta;
   rz_u32* data = NULL;
+  size_t data_bytes = 0;
   int color_cache_bits = 0;
+
+  RzClearMeta(meta);
 
   if (is_level0) {
     while (ok && RzLReadBits(br, 1)) {
@@ -928,6 +953,8 @@ static int RzDecodeImageStream(int xsize, int ysize, int is_level0,
                                 color_cache_bits, is_level0);
   if (!ok) goto End;
 
+  free(meta->color_cache);
+  meta->color_cache = NULL;
   meta->color_cache_bits = color_cache_bits;
   if (color_cache_bits > 0) {
     meta->color_cache =
@@ -938,13 +965,18 @@ static int RzDecodeImageStream(int xsize, int ysize, int is_level0,
   meta->huffman_mask = (meta->huffman_subsample_bits == 0)
                        ? ~0 : (1 << meta->huffman_subsample_bits) - 1;
 
+  if (!RzVP8LCheckDims(transform_xsize, transform_ysize, &data_bytes)) {
+    ok = 0;
+    goto End;
+  }
+
   if (is_level0) {
     dec->width = transform_xsize;
     dec->height = transform_ysize;
     goto End;
   }
 
-  data = (rz_u32*)malloc((size_t)transform_xsize * transform_ysize * sizeof(rz_u32));
+  data = (rz_u32*)calloc(1, data_bytes);
   if (data == NULL) { ok = 0; goto End; }
   ok = RzDecodeImageData(dec, data, transform_xsize, transform_ysize);
 
@@ -1002,6 +1034,7 @@ static rz_u32* RzVP8LDecodeInner(const rz_u8* data, rz_u32 size,
   RzVP8LDecoder dec;
   rz_u32* pixels = NULL;
   rz_u32* scratch = NULL;
+  size_t buf_bytes = 0;
   int w, h, alpha, i;
   int ok = 0;
 
@@ -1018,17 +1051,18 @@ static rz_u32* RzVP8LDecodeInner(const rz_u8* data, rz_u32 size,
   alpha = (int)RzLReadBits(&dec.br, 1);
   if (RzLReadBits(&dec.br, 3) != 0) goto Done;  /* version */
   if (dec.br.eos) goto Done;
-  if (w <= 0 || h <= 0 || w > RZ_WEBP_MAX_DIMENSION ||
-      h > RZ_WEBP_MAX_DIMENSION ||
-      (rz_u32)w * (rz_u32)h > RZ_WEBP_MAX_PIXELS) {
+  if (!RzVP8LCheckDims(w, h, &buf_bytes)) {
     goto Done;
   }
 
   if (!RzDecodeImageStream(w, h, 1, &dec, NULL)) {  goto Done; }
   if (dec.br.eos) {  goto Done; }
+  if (dec.width <= 0 || dec.height <= 0 || dec.width > w || dec.height > h) {
+    goto Done;
+  }
 
-  pixels = (rz_u32*)malloc((size_t)w * h * sizeof(rz_u32));
-  scratch = (rz_u32*)malloc((size_t)w * h * sizeof(rz_u32));
+  pixels = (rz_u32*)calloc(1, buf_bytes);
+  scratch = (rz_u32*)calloc(1, buf_bytes);
   if (pixels == NULL || scratch == NULL) goto Done;
   if (!RzDecodeImageData(&dec, pixels, dec.width, dec.height)) {  goto Done; }
   if (dec.br.eos) {  goto Done; }
@@ -1068,11 +1102,13 @@ rz_u32* RzVP8LDecodeAlpha(const rz_u8* data, rz_u32 size, int w, int h) {
   RzVP8LDecoder dec;
   rz_u32* pixels = NULL;
   rz_u32* scratch = NULL;
+  size_t buf_bytes = 0;
   int alpha, i;
   int ok = 0;
   int dw = 0, dh = 0;
 
   if (data == NULL || size < 5) return NULL;
+  if (!RzVP8LCheckDims(w, h, &buf_bytes)) return NULL;
   RzLBitReaderInit(&dec.br, data, size);
   memset(&dec.meta, 0, sizeof(dec.meta));
   memset(dec.transforms, 0, sizeof(dec.transforms));
@@ -1085,9 +1121,12 @@ rz_u32* RzVP8LDecodeAlpha(const rz_u8* data, rz_u32 size, int w, int h) {
 
   if (!RzDecodeImageStream(w, h, 1, &dec, NULL)) {  goto Done; }
   if (dec.br.eos) {  goto Done; }
+  if (dec.width <= 0 || dec.height <= 0 || dec.width > w || dec.height > h) {
+    goto Done;
+  }
 
-  pixels = (rz_u32*)malloc((size_t)w * h * sizeof(rz_u32));
-  scratch = (rz_u32*)malloc((size_t)w * h * sizeof(rz_u32));
+  pixels = (rz_u32*)calloc(1, buf_bytes);
+  scratch = (rz_u32*)calloc(1, buf_bytes);
   if (pixels == NULL || scratch == NULL) goto Done;
   if (!RzDecodeImageData(&dec, pixels, dec.width, dec.height)) {  goto Done; }
   if (dec.br.eos) {  goto Done; }

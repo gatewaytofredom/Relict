@@ -340,9 +340,19 @@ nsImageWin::DrawComposited(HDC TheHDC, int aDX, int aDY,
   PRUint32 strideRGB, strideAlpha;
 
   if (scaling) {
-    /* Scale our image to match */
-    imageRGB = (PRUint8 *)nsMemory::Alloc(3 * aDWidth * aDHeight);
-    imageAlpha = (PRUint8 *)nsMemory::Alloc(aDWidth * aDHeight);
+    /* Scale our image to match; guard multiplication against 32-bit overflow */
+    if (aDWidth <= 0 || aDHeight <= 0 ||
+        (PRUint32)aDWidth > (PR_UINT32_MAX / 3U) / (PRUint32)aDHeight) {
+      if (!usingScratch) {
+        ::SelectObject(memDC, oldBitmap);
+        ::DeleteObject(tmpBitmap);
+        ::DeleteDC(memDC);
+      }
+      return NS_ERROR_OUT_OF_MEMORY;
+    }
+    PRUint32 pixels = (PRUint32)aDWidth * (PRUint32)aDHeight;
+    imageRGB = (PRUint8 *)nsMemory::Alloc(3U * pixels);
+    imageAlpha = (PRUint8 *)nsMemory::Alloc(pixels);
 
     if (!imageRGB || !imageAlpha) {
       if (imageRGB)

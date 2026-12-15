@@ -14,6 +14,8 @@ Usage:
   python3 scripts/gate.py --stage build   # run one stage only
   python3 scripts/gate.py --fast          # incremental subdir build + targeted tests
                                           # (developer iteration only; NOT a merge gate)
+  python3 scripts/gate.py --static        # also run the opt-in static security audit
+  python3 scripts/gate.py --stage static  # run only the static security audit
 
 Stages:
   vc6       scripts/check_vc6_compat.py --diff-range nightly..HEAD
@@ -22,6 +24,11 @@ Stages:
   reftests  fast reftest subset via scripts/run_reftests.py --fast
   win95     scripts/check_win95_imports.py on a fresh Win32 tree
   no_sse    scripts/check_no_sse.py on a fresh Win32 tree
+  static    (opt-in normally; mandatory under --release) scripts/static_audit.py
+            --base nightly: diff-scoped compiler, clang-tidy/CSA, cppcheck and
+            RCE pattern checks; needs a configured objdir and optional analyzers,
+            so normal runs skip it unless --static is passed, while --release
+            runs it automatically and hard-fails on NOT RUN or findings
 
 Exit code: 0 only if no stage is FAIL and (with --card) the card is clean.
 Python 3 standard library only.
@@ -103,7 +110,12 @@ def save_and_print_failure(stage_name, output):
 
 
 def find_win32_bin_dir():
-    for cand in ("obj-win32-pentium2", "obj-win32-release"):
+    env_dir = os.environ.get("RELICT_OBJDIR_WIN32")
+    if env_dir:
+        p = os.path.join(env_dir, "dist", "bin")
+        if os.path.isdir(p):
+            return p
+    for cand in ("obj-win32-pentium2", "obj-win32-i586-mmx", "obj-win32-i586", "obj-win32-release"):
         p = os.path.join(REPO, cand, "dist", "bin")
         if os.path.isdir(p):
             return p
@@ -313,6 +325,28 @@ def stage_no_sse():
     return rc == 0, "exit=%s (%s)" % (rc, os.path.basename(os.path.dirname(os.path.dirname(win32)))), out
 
 
+def stage_static():
+    """Static security audit of changes since nightly (docs/static-audit.md)."""
+    out_dir = tempfile.mkdtemp(prefix="relict-gate-static-")
+    rc, out = run([sys.executable, "scripts/static_audit.py", "--base", "nightly", "--quiet",
+                   "--out", out_dir], timeout=7200)
+    not_run = []
+    try:
+        with open(os.path.join(out_dir, "findings.json"), encoding="utf-8") as fp:
+            layers = json.load(fp).get("layers", {})
+        not_run = sorted(k for k, v in layers.items() if v.get("status") == "NOT RUN")
+    except (OSError, ValueError):
+        if rc == 0 and "no C/C++ sources in scope" in out:
+            return True, "no C/C++ changes since nightly", out
+        return False, "exit=%s (no findings.json in %s)" % (rc, out_dir), out
+    if rc == 0 and not_run:
+        return None, "analyzers not installed (layers NOT RUN: %s)" % ", ".join(not_run), out
+    detail = "exit=%s (report: %s)" % (rc, out_dir)
+    if not_run:
+        detail += " [layers NOT RUN: %s]" % ", ".join(not_run)
+    return rc == 0, detail, out
+
+
 STAGES = [
     ("vc6", stage_vc6),
     ("build", stage_build),
@@ -410,6 +444,8 @@ def main():
                     help="incremental subdir build + targeted tests (NOT a merge gate)")
     ap.add_argument("--release", action="store_true",
                     help="strict release gate: require clean tree, .githooks, and zero NOT RUN stages")
+    ap.add_argument("--static", action="store_true",
+                    help="also run the opt-in static security audit stage (scripts/static_audit.py)")
     args = ap.parse_args()
 
     if args.fast and args.card:
@@ -451,12 +487,16 @@ def main():
                 ("build", lambda: stage_build_fast(changed)),
                 ("tests", lambda: stage_tests_fast(changed)),
             ]
+            if args.static or args.stage == "static":
+                fast_stages.append(("static", stage_static))
             stages = fast_stages if not args.stage else [s for s in fast_stages if s[0] == args.stage]
         else:
             full_stages = [
                 (name, (lambda: stage_tests(results_json_path=results_json_path)) if name == "tests" else fn)
                 for name, fn in STAGES
             ]
+            if args.static or args.release or args.stage == "static":
+                full_stages.append(("static", stage_static))
             stages = full_stages if not args.stage else [s for s in full_stages if s[0] == args.stage]
 
         if args.stage and not stages:

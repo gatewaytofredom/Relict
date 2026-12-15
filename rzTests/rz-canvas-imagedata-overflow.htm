@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Canvas ImageData Overflow Guard Test</title>
+</head>
+<body>
+<canvas id="c" width="16" height="16"></canvas>
+<pre id="out"></pre>
+<script>
+var out = document.getElementById("out");
+function log(s) { out.textContent += s + "\n"; }
+function check(id, cond, msg) {
+  log((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+}
+var ctx = document.getElementById("c").getContext("2d");
+
+(function() {
+  var threw1 = false, threw2 = false, threw3 = false;
+  try {
+    ctx.createImageData(0x7FFF, 0x7FFF);
+  } catch (e) {
+    threw1 = true;
+  }
+  try {
+    ctx.createImageData(65536, 16384);
+  } catch (e) {
+    threw2 = true;
+  }
+  try {
+    ctx.putImageData({ width: 0x7FFF, height: 0x7FFF, data: [] }, 0, 0);
+  } catch (e) {
+    threw3 = true;
+  }
+  check("createimagedata-7fff-reject", threw1, "createImageData(0x7FFF, 0x7FFF) rejected cleanly");
+  check("createimagedata-wrap-reject", threw2, "createImageData(65536, 16384) rejected cleanly");
+  check("putimagedata-7fff-reject", threw3, "putImageData(0x7FFF x 0x7FFF) rejected cleanly");
+
+  var ok = ctx.createImageData(4, 4);
+  check("createimagedata-small-ok", ok && ok.width === 4 && ok.height === 4 && ok.data.length === 64,
+        "valid small createImageData still succeeds");
+})();
+</script>
+</body>
+</html>

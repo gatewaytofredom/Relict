@@ -218,6 +218,13 @@ endif
 # (these might have been above when processing MOZ_DBGRINFO_MODULES)
 OS_CFLAGS += $(_DEBUG_CFLAGS)
 OS_CXXFLAGS += $(_DEBUG_CFLAGS)
+
+ifdef GNU_CC
+OS_CFLAGS += -fno-strict-overflow
+endif
+ifdef GNU_CXX
+OS_CXXFLAGS += -fno-strict-overflow
+endif
 OS_LDFLAGS += $(_DEBUG_LDFLAGS)
 
 # MOZ_PROFILE & MOZ_COVERAGE equivs for win32

@@ -1540,6 +1540,7 @@ static int CopyFromCompoundDictionary(BrotliDecoderState* s, int pos) {
     int length = addon->br_length - addon->br_copied;
     if (length > rem_chunk_length) length = rem_chunk_length;
     if (length > space) length = space;
+    if (length <= 0) break;
     memcpy(copy_dst, copy_src, (size_t)length);
     pos += length;
     addon->br_offset += length;
