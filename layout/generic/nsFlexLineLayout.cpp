@@ -386,8 +386,31 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
                          nscoord& aTotalLineCross)
 {
   const nsStylePosition* pos = aContainer->GetStylePosition();
+  PRBool isRTL = (aContainer->GetStyleVisibility()->mDirection == NS_STYLE_DIRECTION_RTL);
+  PRBool mainReverse = (aIsRow && isRTL) ? !aIsReverse : aIsReverse;
   PRInt32 nLines = aLines.Count();
   PRInt32 lIdx, i;
+  if (isRTL) {
+    PRInt32 nItems = aItems.Count();
+    for (i = 0; i < nItems; ++i) {
+      RZFlexItem* it = NS_STATIC_CAST(RZFlexItem*, aItems.ElementAt(i));
+      if (aIsRow) {
+        nscoord tmpM = it->marginMainStart;
+        it->marginMainStart = it->marginMainEnd;
+        it->marginMainEnd = tmpM;
+        PRBool tmpA = it->marginMainStartAuto;
+        it->marginMainStartAuto = it->marginMainEndAuto;
+        it->marginMainEndAuto = tmpA;
+      } else {
+        nscoord tmpM = it->marginCrossStart;
+        it->marginCrossStart = it->marginCrossEnd;
+        it->marginCrossEnd = tmpM;
+        PRBool tmpA = it->marginCrossStartAuto;
+        it->marginCrossStartAuto = it->marginCrossEndAuto;
+        it->marginCrossEndAuto = tmpA;
+      }
+    }
+  }
   nscoord containerMinCross = aIsRow ? aReflowState.mComputedMinHeight
                                      : aReflowState.mComputedMinWidth;
   nscoord containerMaxCross = aIsRow ? aReflowState.mComputedMaxHeight
@@ -463,7 +486,9 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
   for (lIdx = 0; lIdx < nLines; ++lIdx) {
     PRInt32 orderIdx = aIsWrapReverse ? (nLines - 1 - lIdx) : lIdx;
     RZFlexLine* ln = NS_STATIC_CAST(RZFlexLine*, aLines.ElementAt(orderIdx));
-    ln->crossPos = crossCursor;
+    ln->crossPos = (!aIsRow && isRTL)
+      ? (crossTarget - crossCursor - ln->crossSize)
+      : crossCursor;
     crossCursor += ln->crossSize + aCrossGap + crossExtraGap;
   }
 
@@ -581,13 +606,16 @@ RZAlignFlexLinesAndItems(nsFlexContainerFrame* aContainer, nsPresContext* aPresC
       }
 
       nscoord itemMainPos;
-      if (aIsReverse) {
+      if (mainReverse) {
         itemMainPos = containerMain - mainCursor - it->marginMainStart - it->targetMain;
       } else {
         itemMainPos = mainCursor + it->marginMainStart;
       }
-      nscoord x = aBpLeft + (aIsRow ? itemMainPos : (ln->crossPos + crossOffset));
-      nscoord y = aBpTop  + (aIsRow ? (ln->crossPos + crossOffset) : itemMainPos);
+      nscoord itemCrossPos = (!aIsRow && isRTL)
+        ? (ln->crossPos + ln->crossSize - crossOffset - itemCross)
+        : (ln->crossPos + crossOffset);
+      nscoord x = aBpLeft + (aIsRow ? itemMainPos : itemCrossPos);
+      nscoord y = aBpTop  + (aIsRow ? itemCrossPos : itemMainPos);
       nscoord curMain = aIsRow ? it->metrics->width : it->metrics->height;
       nscoord curCross = aIsRow ? it->metrics->height : it->metrics->width;
       PRBool needResize = it->needsReflow || (it->targetMain != curMain) ||

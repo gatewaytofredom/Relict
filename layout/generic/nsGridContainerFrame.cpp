@@ -425,7 +425,7 @@ RZComputeContentAlignment(PRBool aIsDefinite, nscoord aAvail,
 
 static nscoord
 RZComputeItemAlignOffset(nscoord aCellSize, nscoord aItemSize,
-                         PRUint8 aAlign, PRBool aIsRow)
+                         PRUint8 aAlign, PRBool aIsRow, PRBool aIsRTL)
 {
   nscoord freeSpace = aCellSize - aItemSize;
   if (aIsRow) {
@@ -441,12 +441,17 @@ RZComputeItemAlignOffset(nscoord aCellSize, nscoord aItemSize,
   if (aAlign == NS_STYLE_JUSTIFY_SELF_CENTER) {
     return freeSpace / 2;
   }
-  if (aAlign == NS_STYLE_JUSTIFY_SELF_END ||
-      aAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END ||
-      aAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
+  if (aAlign == NS_STYLE_JUSTIFY_SELF_LEFT) {
+    return 0;
+  }
+  if (aAlign == NS_STYLE_JUSTIFY_SELF_RIGHT) {
     return freeSpace;
   }
-  return 0;
+  if (aAlign == NS_STYLE_JUSTIFY_SELF_END ||
+      aAlign == NS_STYLE_JUSTIFY_SELF_FLEX_END) {
+    return aIsRTL ? 0 : freeSpace;
+  }
+  return aIsRTL ? freeSpace : 0;
 }
 
 /* Resolve a CSS length value (px, rem, em, fixed length, viewport, or 0)
@@ -2161,6 +2166,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
                               rowStartOffset, rowExtraGap);
   }
 
+  PRBool isRTL = (GetStyleVisibility()->mDirection == NS_STYLE_DIRECTION_RTL);
+  nscoord contentW = colGap * (colCount > 0 ? colCount - 1 : 0);
+  for (k = 0; k < colCount; k++) contentW += colW[k];
+  nscoord containerW = widthDefinite ? availW : contentW;
+
   /* Pass 2: position every child at its final grid cell. */
   PRInt32 i, nItems = items.Count();
   for (i = 0; i < nItems; i++) {
@@ -2184,9 +2194,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
     if (it->rowSpan > 1 && !hAuto) {
       h += (it->rowSpan - 1) * (rowGap + rowExtraGap);
     }
-    nscoord x = bpLeft + colStartOffset + it->colStart * (colGap + colExtraGap);
+    nscoord colOffset = colStartOffset + it->colStart * (colGap + colExtraGap);
+    for (k = 0; k < it->colStart; k++) colOffset += colW[k];
+    nscoord x = isRTL ? (bpLeft + containerW - colOffset - w)
+                      : (bpLeft + colOffset);
     nscoord y = bpTop + rowStartOffset + it->rowStart * (rowGap + rowExtraGap);
-    for (k = 0; k < it->colStart; k++) x += colW[k];
     for (k = 0; k < it->rowStart; k++) y += rowH[k];
 
     const nsStylePosition* cpos = it->frame->GetStyleContext()->GetStylePosition();
@@ -2259,11 +2271,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
           curSize.height == it->metrics->height) {
         nscoord alignedX = x;
         if (!wAuto && !willStretch) {
-          alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE);
+          alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE, isRTL);
         }
         nscoord alignedY = y;
         if (!hAuto && !willStretchH) {
-          alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE);
+          alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE, isRTL);
         }
         nsPoint curPos = it->frame->GetPosition();
         if (curPos.x != alignedX || curPos.y != alignedY) {
@@ -2281,11 +2293,11 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
                       0, childStatus);
           nscoord alignedX = x;
           if (!wAuto && !willStretch) {
-            alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE);
+            alignedX += RZComputeItemAlignOffset(w, it->metrics->width, jAlign, PR_FALSE, isRTL);
           }
           nscoord alignedY = y;
           if (!hAuto && !willStretchH) {
-            alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE);
+            alignedY += RZComputeItemAlignOffset(h, it->metrics->height, aAlign, PR_TRUE, isRTL);
           }
           FinishReflowChild(it->frame, aPresContext, &rsFinal, *it->metrics,
                             alignedX, alignedY, 0);
@@ -2393,8 +2405,7 @@ nsGridContainerFrame::Reflow(nsPresContext*          aPresContext,
 
   /* Container size: definite axis uses the available size, otherwise the
      sum of the track sizes. */
-  nscoord contentW = colGap * (colCount - 1), contentH = rowGap * (rowCount - 1);
-  for (k = 0; k < colCount; k++) contentW += colW[k];
+  nscoord contentH = rowGap * (rowCount - 1);
   for (k = 0; k < rowCount; k++) contentH += rowH[k];
   aDesiredSize.width =
     (widthDefinite ? availW : contentW) + aReflowState.mComputedBorderPadding.LeftRight();
