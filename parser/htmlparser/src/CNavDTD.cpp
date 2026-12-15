@@ -2429,12 +2429,12 @@ nsresult CNavDTD::HandleEndToken(CToken* aToken) {
 
     case eHTMLTag_br:
       {
-          //This is special NAV-QUIRKS code that allows users
-          //to use </BR>, even though that isn't a legitimate tag.
-        if(eDTDMode_quirks==mDTDMode) {
-          // Use recycler and pass the token thro' HandleToken() to fix bugs like 32782.
-          CHTMLToken* theToken = NS_STATIC_CAST(CHTMLToken*,mTokenAllocator->CreateTokenOfType(eToken_start,theChildTag));
-          result=HandleToken(theToken,mParser);
+        /* HTML5 section 13.2.6.4.7 ("in body"): </br> acts as <br> in all
+           modes, not only quirks mode. Use recycler and pass the token thro'
+           HandleToken() to fix bugs like 32782. */
+        CHTMLToken* theToken = NS_STATIC_CAST(CHTMLToken*,mTokenAllocator->CreateTokenOfType(eToken_start,theChildTag));
+        if (theToken) {
+          result = HandleToken(theToken, mParser);
         }
       }
       break;

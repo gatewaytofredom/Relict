@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>HTML5 &lt;/br&gt; and nested &lt;a&gt; adoption agency</title>
+</head>
+<body>
+<div id="void1"><br></br></div>
+<div id="void2"></br></div>
+<div id="aa2"><a href="#1"><b>x<a href="#2">c</a></b></a></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function check(id, cond, msg) {
+    out.push((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+  try {
+    var void1 = document.getElementById("void1");
+    var brs1 = void1 ? void1.getElementsByTagName("br") : [];
+    check("void-end-br-creates-br", brs1.length === 2,
+      "<br></br> produces 2 <br> elements (got " + brs1.length + ")");
+
+    var void2 = document.getElementById("void2");
+    var brs2 = void2 ? void2.getElementsByTagName("br") : [];
+    check("void-end-br-standalone", brs2.length === 1,
+      "</br> alone produces 1 <br> element (got " + brs2.length + ")");
+
+    var aa2 = document.getElementById("aa2");
+    var links = aa2 ? aa2.getElementsByTagName("a") : [];
+    check("aa-nested-a-count", links.length === 2,
+      "nested <a> produces 2 anchors (got " + links.length + ")");
+
+    var nested = false;
+    if (links.length === 2) {
+      var p = links[1].parentNode;
+      while (p && p !== aa2) {
+        if (p === links[0]) {
+          nested = true;
+          break;
+        }
+        p = p.parentNode;
+      }
+    }
+    check("aa-nested-a-no-nest", links.length === 2 && !nested,
+      "second <a> is not nested inside first <a>; innerHTML=" + (aa2 ? aa2.innerHTML : ""));
+
+    /* HTML5 13.2.6.4.7 ("in body", start tag "a"): active formatting elements
+       are reconstructed before inserting the second <a>, so <b> wraps it. */
+    var reopenedB = links.length === 2 &&
+      links[1].parentNode &&
+      links[1].parentNode.tagName &&
+      links[1].parentNode.tagName.toLowerCase() === "b";
+    check("aa-nested-a-reopen-b", reopenedB,
+      "second <a> has reopened <b> wrapping it; innerHTML=" + (aa2 ? aa2.innerHTML : ""));
+
+    var textOk = links.length === 2 &&
+      links[0].textContent === "x" &&
+      links[1].textContent === "c";
+    check("aa-nested-a-text", textOk,
+      "anchor text preserved (x, c)");
+  } catch (e) {
+    check("exception", false, "" + e);
+  }
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>
