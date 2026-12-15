@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla HTML5 Attribute Legacy Entity URL Test</title>
+<style type="text/css">
+  .pass { color: green; }
+  .fail { color: red; font-weight: bold; }
+</style>
+</head>
+<body>
+<a id="a-eq" href="?a=1&copy=2&reg=3&para=4&not=5">eq</a>
+<a id="a-unq" href=?a=1&copy=2&reg=3>unq</a>
+<a id="a-alnum" href="?x=1&copy2=3&regfoo=4&notit=5">alnum</a>
+<a id="a-semi" href="?a=1&copy;=2&amp;b=3">semi</a>
+<a id="a-space" title="&copy 2026 &reg;">space</a>
+<a id="a-amp" href="?copy&reg">amp</a>
+<div id="t-legacy">&copy &reg &para</div>
+<div id="t-eq">&copy=2</div>
+<textarea id="ta-eq">&copy=2&reg;=3</textarea>
+
+<pre id="results"></pre>
+<script type="text/javascript">
+(function() {
+  var out = document.getElementById('results');
+  function check(id, cond, msg) {
+    var line = document.createElement('div');
+    line.className = cond ? 'pass' : 'fail';
+    line.appendChild(document.createTextNode((cond ? 'PASS [' : 'FAIL [') + id + ']: ' + msg));
+    out.appendChild(line);
+  }
+
+  var aEq = document.getElementById('a-eq').getAttribute('href');
+  check('ent-legacy-attr-eq-preserved',
+        aEq === '?a=1&copy=2&reg=3&para=4&not=5',
+        'query params with = preserve legacy entity names, got: ' + aEq);
+
+  var aUnq = document.getElementById('a-unq').getAttribute('href');
+  check('ent-legacy-attr-unquoted',
+        aUnq === '?a=1&copy=2&reg=3',
+        'unquoted attr query params with = preserve legacy entity names, got: ' + aUnq);
+
+  var aAlnum = document.getElementById('a-alnum').getAttribute('href');
+  check('ent-legacy-attr-alnum',
+        aAlnum === '?x=1&copy2=3&regfoo=4&notit=5',
+        'attr legacy entity prefix followed by alphanumeric preserved, got: ' + aAlnum);
+
+  var aSemi = document.getElementById('a-semi').getAttribute('href');
+  var tLegacy = document.getElementById('t-legacy').textContent;
+  var tEq = document.getElementById('t-eq').textContent;
+  var taEq = document.getElementById('ta-eq').value;
+  check('ent-semicolon-and-text',
+        aSemi === '?a=1\u00A9=2&b=3' &&
+        tLegacy === '\u00A9 \u00AE \u00B6' &&
+        tEq === '\u00A9=2' &&
+        taEq === '\u00A9=2\u00AE=3',
+        'semicolon entities in attrs and legacy entities in text/RCDATA decode per HTML5');
+
+  var aSpace = document.getElementById('a-space').getAttribute('title');
+  var aAmp = document.getElementById('a-amp').getAttribute('href');
+  check('ent-attr-non-alnum-follow',
+        aSpace === '\u00A9 2026 \u00AE' && aAmp === '?\u00A9\u00AE',
+        'legacy entity in attr followed by non-alnum/non-= decodes, got title=' + aSpace + ' href=' + aAmp);
+})();
+</script>
+</body>
+</html>

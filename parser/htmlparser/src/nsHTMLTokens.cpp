@@ -73,7 +73,8 @@ static void AppendNCR(nsSubstring& aString, PRInt32 aNCRValue);
 static
 nsresult ConsumeEntity(nsScannerSharedSubstring& aString,
                        nsScanner& aScanner,
-                       PRInt32 aFlag) 
+                       PRInt32 aFlag,
+                       PRBool aInAttribute)
 {
   nsresult result=NS_OK;
 
@@ -90,13 +91,27 @@ nsresult ConsumeEntity(nsScannerSharedSubstring& aString,
       if (NS_SUCCEEDED(result)) {
         theNCRValue = nsHTMLEntities::EntityToUnicode(entity);
         PRUnichar theTermChar=entity.Last();
+        // HTML5 13.2.5.73: In an attribute, do not decode a legacy named
+        // character reference without a trailing ';' when followed by '='
+        // or an ASCII alphanumeric (e.g. ?a=1&copy=2).
+        PRBool rejectAttrEntity = PR_FALSE;
+        if (aInAttribute && theTermChar != ';') {
+          PRUnichar nextChar = 0;
+          if (NS_SUCCEEDED(aScanner.Peek(nextChar)) &&
+              (nextChar == kEqual ||
+               nsCRT::IsAsciiAlpha(nextChar) ||
+               nsCRT::IsAsciiDigit(nextChar))) {
+            rejectAttrEntity = PR_TRUE;
+          }
+        }
         // If an entity value is greater than 255 then:
         // Nav 4.x does not treat it as an entity,
         // IE treats it as an entity if terminated with a semicolon.
         // Resembling IE!!
 
         nsSubstring &writable = aString.writable();
-        if(theNCRValue < 0 || (theNCRValue > 255 && theTermChar != ';')) {
+        if(rejectAttrEntity || theNCRValue < 0 ||
+           (theNCRValue > 255 && theTermChar != ';')) {
           // Looks like we're not dealing with an entity
           writable.Append(kAmpersand);
           writable.Append(entity);
@@ -154,7 +169,8 @@ nsresult ConsumeUntil(nsScannerSharedSubstring& aString,
                       nsScanner& aScanner,
                       const nsReadEndCondition& aEndCondition,
                       PRBool aAllowNewlines,
-                      PRInt32 aFlag)
+                      PRInt32 aFlag,
+                      PRBool aInAttribute)
 {
   nsresult result = NS_OK;
   PRBool   done = PR_FALSE;
@@ -165,7 +181,7 @@ nsresult ConsumeUntil(nsScannerSharedSubstring& aString,
       PRUnichar ch;
       aScanner.Peek(ch);
       if(ch == kAmpersand) {
-        result = ConsumeEntity(aString,aScanner,aFlag);
+        result = ConsumeEntity(aString,aScanner,aFlag,aInAttribute);
       }
       else if(ch == kCR && aAllowNewlines) {
         aScanner.GetChar(ch);
@@ -859,7 +875,7 @@ nsresult CTextToken::ConsumeParsedCharacterData(PRBool aDiscardFirstNewline,
   // will fail, and we'll do the right thing.
   do {
     result = ConsumeUntil(theContent, mNewlineCount, aScanner, 
-                          theEndCondition, PR_TRUE, aFlag);
+                          theEndCondition, PR_TRUE, aFlag, PR_FALSE);
 
     if (aDiscardFirstNewline && 
         (NS_SUCCEEDED(result) || !aScanner.IsIncremental()) &&
@@ -1813,7 +1829,7 @@ nsresult ConsumeQuotedString(PRUnichar aChar,
   aScanner.CurrentPosition(theOffset);
 
   result=ConsumeUntil(aString,aNewlineCount,aScanner,
-                      *terminateCondition,PR_TRUE,aFlag);
+                      *terminateCondition,PR_TRUE,aFlag,PR_TRUE);
 
   if(NS_SUCCEEDED(result)) {
     result = aScanner.GetChar(aChar); // aChar should be " or '
@@ -1829,7 +1845,7 @@ nsresult ConsumeQuotedString(PRUnichar aChar,
     aString.writable().Truncate(origLen);
     aScanner.SetPosition(theOffset, PR_FALSE, PR_TRUE);
     result=ConsumeUntil(aString,aNewlineCount,aScanner,
-                        theAttributeTerminator,PR_FALSE,aFlag);
+                        theAttributeTerminator,PR_FALSE,aFlag,PR_TRUE);
     if (NS_SUCCEEDED(result) && (aFlag & NS_IPARSER_FLAG_VIEW_SOURCE)) {
       // Remember that this string literal was unterminated.
       result = NS_ERROR_HTMLPARSER_UNTERMINATEDSTRINGLITERAL;
@@ -1977,7 +1993,8 @@ nsresult CAttributeToken::Consume(PRUnichar aChar, nsScanner& aScanner, PRInt32 
                                         aScanner,
                                         theAttributeTerminator,
                                         PR_FALSE,
-                                        aFlag);
+                                        aFlag,
+                                        PR_TRUE);
                   } 
                 }//if
                 if (NS_OK==result) {
