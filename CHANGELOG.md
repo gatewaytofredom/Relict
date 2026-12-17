@@ -4,6 +4,30 @@ All notable changes to RetroZilla are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.1] - 2026-12-16
+
+| Platform | Archive | Requirements | Verified On |
+| :--- | :--- | :--- | :--- |
+| **Windows 95 - XP (32-bit)** | `relict-0.1.0-alpha.1-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Pentium II XP SP3, Win98 SE VM |
+| **Linux (64-bit)** | `relict-0.1.0-alpha.1-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |
+
+Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).
+
+### Changes
+- First numbered Relict pre-release (`v0.1.0-alpha.1`) establishing the `stable` release branch and `relict-<version>-*` binary archives.
+- Modernized CSS, HTML5, DOM, SpiderMonkey JS (ES6-ES2023 subset), WebP/SVG/WOFF2, HTTP/2, Brotli, and TLS 1.3 support on Gecko 1.8.1 while preserving Windows 95 OSR2 API imports and Pentium II zero-SSE compatibility.
+- Fixed Win32 bottom-up SVG/WebP image upload corruption and flex-item table initial reflow bugs (verified live on Windows 98 SE and Windows XP SP3 Pentium II hardware rendering VOGONS, English Wikipedia, Hacker News, and OldVersion).
+- Hardened SpiderMonkey GC rooting, WebP VP8L decoder bounds, CSS Grid bounds, and signed-overflow compiler flags (`-fno-strict-overflow`) backed by a 5-layer static audit and ASan/UBSan harnesses.
+- Report bugs on `gatewaytofredom/Relict/issues` (not upstream `rn10950/RetroZilla`).
+
+<details>
+<summary>Technical Details</summary>
+
+- Win32 build passes `check_win95_imports.py` (Win95 OSR2 floor) and `check_no_sse.py` (zero SSE/SSE2).
+- Checksums: `SHA256SUMS.txt`.
+
+</details>
+
 ### Target Milestone: RetroZilla 2.4.0
 Goal: Verified test and stable binaries running on Windows XP Pentium II hardware (zero SSE/SSE2), Windows 98SE VM, Windows 95 OSR2 VM, and Linux x86_64.
 
