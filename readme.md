@@ -4,12 +4,12 @@ A fork of [rn10950/RetroZilla](https://github.com/rn10950/RetroZilla) (Gecko 1.8
 
 ## Downloads
 
-Pre-built alpha/nightly (`2.4.0pre`) binaries are on **[GitHub Releases](https://github.com/gatewaytofredom/Relict/releases)**. Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux). Please report any bugs on **[Relict Issues](https://github.com/gatewaytofredom/Relict/issues)** rather than upstream RetroZilla.
+Pre-built alpha (`v0.1.0-alpha.1`) binaries are on **[GitHub Releases](https://github.com/gatewaytofredom/Relict/releases)**. Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux). Please report any bugs on **[Relict Issues](https://github.com/gatewaytofredom/Relict/issues)** rather than upstream RetroZilla.
 
 | Build | Platform | Requirements |
 | :--- | :--- | :--- |
-| `retrozilla-*-win32-pentium2.zip` | Windows 95 OSR2 - XP (32-bit) | Pentium II+ (no SSE), 64-128 MB RAM |
-| `retrozilla-*-linux-x86_64.tar.xz` | Linux (64-bit) | x86_64, GTK2 |
+| `relict-*-win32-pentium2.zip` | Windows 95 OSR2 - XP (32-bit) | Pentium II+ (no SSE), 64-128 MB RAM |
+| `relict-*-linux-x86_64.tar.xz` | Linux (64-bit) | x86_64, GTK2 |
 
 ## Feature Support
 
@@ -49,6 +49,6 @@ python3 scripts/gate.py
 
 ## Branches & Contributing
 
-- **Branches:** `nightly` (default dev branch; target PRs here), `master` (upstream mirror).
+- **Branches:** `stable` (current release branch, `v0.1.0-alpha.1`), `nightly` (default dev branch; target PRs here), `master` (upstream mirror).
 - **Guides:** [docs/building.md](docs/building.md), [docs/RELEASING.md](docs/RELEASING.md), [AGENTS.md](AGENTS.md), and [contributing.md](contributing.md).
 - **Credits:** Built on Mozilla / SeaMonkey / Gecko 1.8.1 and upstream RetroZilla by [rn10950](https://github.com/rn10950/RetroZilla).

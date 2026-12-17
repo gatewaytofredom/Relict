@@ -10,8 +10,9 @@ Relict is an independent fork of [rn10950/RetroZilla](https://github.com/rn10950
 
 ## Git Branches
 
+- `stable` - Current Relict release branch (tracks the latest published release, e.g. `v0.1.0-alpha.1`).
 - `nightly` - Default development and integration branch. Target all pull requests here.
-- `release/X.Y` - Stabilization branches cut from `nightly` for release series.
+- `release/X.Y` - Optional stabilization branches cut from `nightly` for release series.
 - `master` - Read-only mirror of upstream `rn10950/RetroZilla`. Do not open pull requests against `master`.
 
 ## Submitting Pull Requests

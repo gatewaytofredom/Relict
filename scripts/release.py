@@ -138,7 +138,7 @@ def package_linux(bin_dir, version, out_dir):
         if not os.path.exists(os.path.join(bin_dir, req)):
             raise RuntimeError("Missing required Linux binary: %s" % os.path.join(bin_dir, req))
     os.makedirs(out_dir, exist_ok=True)
-    root_name = "retrozilla-%s-linux-x86_64" % version
+    root_name = "relict-%s-linux-x86_64" % version
     out_tar = os.path.join(out_dir, "%s.tar.xz" % root_name)
     file_count = 0
     seen_autoreg = False
@@ -179,7 +179,7 @@ def package_win32(bin_dir, version, out_dir, skip_audits=False):
     if not os.path.isdir(bin_dir):
         raise RuntimeError("Win32 dist/bin not found: %s" % bin_dir)
     os.makedirs(out_dir, exist_ok=True)
-    out_zip = os.path.join(out_dir, "retrozilla-%s-win32-pentium2.zip" % version)
+    out_zip = os.path.join(out_dir, "relict-%s-win32-pentium2.zip" % version)
     cmd = [
         sys.executable,
         os.path.join(REPO, "scripts", "package_win95_release.py"),
@@ -211,8 +211,8 @@ def cmd_check(args):
     branch = current_branch()
     if branch == "master":
         problems.append("refusing release check on master (upstream mirror only)")
-    elif branch != "nightly" and not branch.startswith("release/"):
-        problems.append("branch %r is neither 'nightly' nor 'release/*'" % branch)
+    elif branch not in ("nightly", "stable") and not branch.startswith("release/"):
+        problems.append("branch %r is not 'nightly', 'stable', or 'release/*'" % branch)
 
     clean, dirty = is_tree_clean()
     if not clean:
@@ -254,8 +254,8 @@ def scaffold_changelog_entry(version, changelog_path=CHANGELOG_FILE):
         "\n## [%s] - %s\n\n"
         "| Platform | Archive | Requirements | Verified On |\n"
         "| :--- | :--- | :--- | :--- |\n"
-        "| **Windows 95 - XP (32-bit)** | `retrozilla-%s-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Pentium II XP SP3 |\n"
-        "| **Linux (64-bit)** | `retrozilla-%s-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |\n\n"
+        "| **Windows 95 - XP (32-bit)** | `relict-%s-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Pentium II XP SP3, Win98 SE VM |\n"
+        "| **Linux (64-bit)** | `relict-%s-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |\n\n"
         "Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).\n\n"
         "### Changes\n"
         "- TBD\n\n"
@@ -396,8 +396,8 @@ def cmd_tag(args):
     if rc == 0:
         print("FAIL  tag %s already exists" % tag)
         return 1
-    notes = extract_changelog_section(ver) or ("RetroZilla %s" % ver)
-    msg = "RetroZilla %s\n\n%s\n" % (ver, notes)
+    notes = extract_changelog_section(ver) or ("Relict %s" % ver)
+    msg = "Relict %s\n\n%s\n" % (ver, notes)
     rc, out = run(["git", "-C", REPO, "tag", "-a", tag, "-m", msg])
     if rc != 0:
         print(out)

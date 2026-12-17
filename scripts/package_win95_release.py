@@ -293,9 +293,9 @@ def main():
     if args.write and not failures:
         dist = os.path.join(REPO, "dist")
         out_zip = args.out_zip or os.path.join(
-            dist, "retrozilla-%s-win32-pentium2.zip" % version
+            dist, "relict-%s-win32-pentium2.zip" % version
         )
-        root_name = "retrozilla-%s-win32-pentium2" % version
+        root_name = "relict-%s-win32-pentium2" % version
         count = build_win32_zip(args.bin_dir, out_zip, root_name)
         print("wrote %s (%d files)" % (out_zip, count))
         mpath = os.path.join(os.path.dirname(os.path.abspath(out_zip)),

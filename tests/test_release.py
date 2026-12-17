@@ -57,18 +57,18 @@ class TestReleaseHelpers(unittest.TestCase):
 
             with tarfile.open(tar_path, "r:xz") as tf:
                 names = set(tf.getnames())
-                self.assertIn("retrozilla-2.4.0-alpha.1-linux-x86_64/retrozilla-bin", names)
-                self.assertIn("retrozilla-2.4.0-alpha.1-linux-x86_64/.autoreg", names)
-                self.assertNotIn("retrozilla-2.4.0-alpha.1-linux-x86_64/xpcshell", names)
-                self.assertNotIn("retrozilla-2.4.0-alpha.1-linux-x86_64/bloaturls.txt", names)
-                member = tf.getmember("retrozilla-2.4.0-alpha.1-linux-x86_64/retrozilla-bin")
+                self.assertIn("relict-2.4.0-alpha.1-linux-x86_64/retrozilla-bin", names)
+                self.assertIn("relict-2.4.0-alpha.1-linux-x86_64/.autoreg", names)
+                self.assertNotIn("relict-2.4.0-alpha.1-linux-x86_64/xpcshell", names)
+                self.assertNotIn("relict-2.4.0-alpha.1-linux-x86_64/bloaturls.txt", names)
+                member = tf.getmember("relict-2.4.0-alpha.1-linux-x86_64/retrozilla-bin")
                 self.assertTrue(member.isfile())
 
     def test_build_win32_zip_dereferences_symlinks_and_excludes_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             src_real = os.path.join(tmp, "real")
             bin_dir = os.path.join(tmp, "dist_bin")
-            out_zip = os.path.join(tmp, "out", "retrozilla-2.4.0-win32-pentium2.zip")
+            out_zip = os.path.join(tmp, "out", "relict-2.4.0-win32-pentium2.zip")
             os.makedirs(src_real)
             os.makedirs(bin_dir)
 
@@ -81,18 +81,18 @@ class TestReleaseHelpers(unittest.TestCase):
                     fh.write(b"x")
 
             count = package_win95_release.build_win32_zip(
-                bin_dir, out_zip, "retrozilla-2.4.0-win32-pentium2"
+                bin_dir, out_zip, "relict-2.4.0-win32-pentium2"
             )
             self.assertGreaterEqual(count, 3)
             with zipfile.ZipFile(out_zip, "r") as zf:
                 names = set(zf.namelist())
-                self.assertIn("retrozilla-2.4.0-win32-pentium2/retrozilla.exe", names)
-                self.assertIn("retrozilla-2.4.0-win32-pentium2/js3250.dll", names)
-                self.assertIn("retrozilla-2.4.0-win32-pentium2/.autoreg", names)
-                self.assertNotIn("retrozilla-2.4.0-win32-pentium2/xpcshell.exe", names)
-                self.assertNotIn("retrozilla-2.4.0-win32-pentium2/example.exe", names)
-                self.assertNotIn("retrozilla-2.4.0-win32-pentium2/foo.lib", names)
-                self.assertEqual(zf.read("retrozilla-2.4.0-win32-pentium2/retrozilla.exe"), b"MZ-TEST")
+                self.assertIn("relict-2.4.0-win32-pentium2/retrozilla.exe", names)
+                self.assertIn("relict-2.4.0-win32-pentium2/js3250.dll", names)
+                self.assertIn("relict-2.4.0-win32-pentium2/.autoreg", names)
+                self.assertNotIn("relict-2.4.0-win32-pentium2/xpcshell.exe", names)
+                self.assertNotIn("relict-2.4.0-win32-pentium2/example.exe", names)
+                self.assertNotIn("relict-2.4.0-win32-pentium2/foo.lib", names)
+                self.assertEqual(zf.read("relict-2.4.0-win32-pentium2/retrozilla.exe"), b"MZ-TEST")
 
 
 if __name__ == "__main__":
