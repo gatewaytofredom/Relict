@@ -2,6 +2,9 @@
 
 A fork of [rn10950/RetroZilla](https://github.com/rn10950/RetroZilla) (Gecko 1.8.1 / SeaMonkey) that adds newer CSS, JS, HTML5, and HTTP/2 support while attempting to keep Windows 95 OSR2 through XP and Linux builds working. Tri-licensed MPL 1.1 / GPL 2.0 / LGPL 2.1.
 
+## AI USE DISCLAIMER
+Extensive use of claude and gemini have been employed for backporting modern web standards into the Gecko 1.8.1 engine.
+
 ## Downloads
 
 Pre-built alpha (`v0.1.0-alpha.1`) binaries are on **[GitHub Releases](https://github.com/gatewaytofredom/Relict/releases)**. Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux). Please report any bugs on **[Relict Issues](https://github.com/gatewaytofredom/Relict/issues)** rather than upstream RetroZilla.
