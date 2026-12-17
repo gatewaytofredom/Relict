@@ -11,6 +11,13 @@ Pre-built alpha (`v0.1.0-alpha.1`) binaries are on **[GitHub Releases](https://g
 | `relict-*-win32-pentium2.zip` | Windows 95 OSR2 - XP (32-bit) | Pentium II+ (no SSE), 64-128 MB RAM |
 | `relict-*-linux-x86_64.tar.xz` | Linux (64-bit) | x86_64, GTK2 |
 
+## Screenshots
+
+| Windows XP SP3 (Physical Pentium II) | Windows 98 SE (Pentium II VM, 128 MB RAM) |
+| :---: | :---: |
+| ![VOGONS on Windows XP SP3 Pentium II](docs/screenshots/vogons-winxp-pentium2.png) | ![VOGONS on Windows 98 SE](docs/screenshots/vogons-win98se.png) |
+| ![Wikipedia on Windows XP SP3 Pentium II](docs/screenshots/wikipedia-winxp-pentium2.png) | ![Wikipedia on Windows 98 SE](docs/screenshots/wikipedia-win98se.png) |
+
 ## Feature Support
 
 `Yes` Supported · `~` Partial · `No` Not supported
