@@ -4,6 +4,32 @@ All notable changes to RetroZilla are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-18
+
+| Platform | Archive | Requirements | Verified On |
+| :--- | :--- | :--- | :--- |
+| **Windows 95 - XP (32-bit)** | `relict-0.1.0-alpha.2-win32-pentium2.zip` | Pentium II+ (no SSE), 64-128 MB RAM | Win98 SE VM |
+| **Linux (64-bit)** | `relict-0.1.0-alpha.2-linux-x86_64.tar.xz` | x86_64, GTK2 | Ubuntu 24.04 |
+
+Extract and run `retrozilla.exe` (Windows) or `./retrozilla` (Linux).
+
+### Changes
+- Fixed forum logins over HTTP/2: cookies, content type and length are now sent with POST requests.
+- Fixed reply editors and menus on modern forum themes: scripts that expect to run after page load now do, and toggles under `:not()` update.
+- Fixed layout problems: text boxes shrinking on resize or scroll, `vw`/`vh` sizes after maximizing, and positioned `::before`/`::after` icons.
+- Better drop-down boxes, sized backgrounds, soft shadows and rotated icons such as "back to top" arrows.
+- New opt-in crash reporter on Windows: a dialog asks before sending, and reports do not include the page URL.
+- Fixed crashes and errors in JavaScript destructuring, `async` functions, `Object.freeze`, CSS `var()` and Brotli-compressed pages.
+- Report bugs on `gatewaytofredom/Relict/issues` (not upstream `rn10950/RetroZilla`).
+
+<details>
+<summary>Technical Details</summary>
+
+- Win32 build passes `check_win95_imports.py` (Win95 OSR2 floor) and `check_no_sse.py` (zero SSE/SSE2).
+- Checksums: `SHA256SUMS.txt`.
+
+</details>
+
 ## [0.1.0-alpha.1] - 2026-12-16
 
 | Platform | Archive | Requirements | Verified On |
