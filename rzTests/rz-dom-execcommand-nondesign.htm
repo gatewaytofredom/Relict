@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>RetroZilla execCommand outside designMode</title></head>
+<body>
+<textarea id="t">ab</textarea>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  var got;
+  try {
+    got = String(document.execCommand("insertText", false, "x"));
+  } catch (e) {
+    got = "threw " + e.name;
+  }
+  document.getElementById("out").appendChild(document.createTextNode(
+    (got === "false" ? "PASS" : "FAIL") +
+    " [execcommand-nondesign-false]: " + got + "\n"));
+})();
+</script>
+</body>
+</html>

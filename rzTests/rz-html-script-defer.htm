@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla HTMLScriptElement.defer</title>
+<script>
+  window.RZLOG = [];
+  document.addEventListener("DOMContentLoaded", function() {
+    window.RZLOG.push({ name: "dcl" });
+  }, false);
+</script>
+<!-- The first script is served slowly, so it arrives after parsing ends. -->
+<script defer src="modules/rz-defer-record.js?__rz_chunk=2" data-n="slow"></script>
+<script defer src="modules/rz-defer-record.js" data-n="fast" data-write></script>
+<script src="modules/rz-defer-record.js" data-n="sync"></script>
+<script>window.RZLOG.push({ name: "inline", body: !!document.body });</script>
+</head>
+<body>
+<pre id="out"></pre>
+<div id="late"></div>
+<script type="text/javascript">
+(function() {
+  var parsedAfter = window.RZLOG.length;
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  window.addEventListener("load", function() {
+    var names = [], by = {}, i;
+    for (i = 0; i < window.RZLOG.length; i++) {
+      names.push(window.RZLOG[i].name);
+      by[window.RZLOG[i].name] = window.RZLOG[i];
+    }
+    var order = names.join(",");
+    emit(parsedAfter === 2 && names[0] === "sync" && names[1] === "inline",
+         "defer-nonblocking", "ran during parsing: " + parsedAfter + " (" + order + ")");
+    emit(order === "sync,inline,slow,fast,dcl", "defer-order", order);
+    emit(!!by.slow && by.slow.body && by.slow.late && by.fast.body && by.fast.late,
+         "defer-after-parse", "body and late element present");
+    emit(!!by.slow && by.slow.state === "interactive",
+         "defer-readystate", by.slow ? by.slow.state : "missing");
+    emit(!!document.getElementById("late"), "defer-write-ignored",
+         "document survived document.write");
+  }, false);
+})();
+</script>
+</body>
+</html>

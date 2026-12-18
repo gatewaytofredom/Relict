@@ -4716,8 +4716,10 @@ HTMLContentSink::ProcessSCRIPTTag(const nsIParserNode& aNode)
         nsContentUtils::GetBoolPref("content.script.async_enabled", PR_TRUE)) {
       isNonBlockingAsync = sele->GetScriptAsync();
     }
+    PRBool isDeferred = sele && sele->GetScriptDeferred() &&
+      nsContentUtils::GetBoolPref("content.script.defer_enabled", PR_TRUE);
 
-    if (!isNonBlockingModule && !isNonBlockingAsync) {
+    if (!isNonBlockingModule && !isNonBlockingAsync && !isDeferred) {
       // Assume that we're going to block the parser with a script load.
       // If it's an inline script, we'll be told otherwise in the call
       // to our ScriptAvailable method.

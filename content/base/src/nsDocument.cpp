@@ -2470,6 +2470,13 @@ nsDocument::EndLoad()
   
   NS_DOCUMENT_NOTIFY_OBSERVERS(EndLoad, (this));
 
+  if (mScriptLoader &&
+      NS_STATIC_CAST(nsScriptLoader*,
+                     NS_STATIC_CAST(nsIScriptLoader*,
+                                    mScriptLoader))->RunDeferredScripts()) {
+    return;
+  }
+
   DispatchContentLoadedEvents();
 }
 

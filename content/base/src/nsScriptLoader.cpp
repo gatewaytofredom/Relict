@@ -38,6 +38,7 @@
  * ***** END LICENSE BLOCK ***** */
 
 #include "nsScriptLoader.h"
+#include "nsDocument.h"
 #include "nsIDOMCharacterData.h"
 #include "nsParserUtils.h"
 #include "nsIMIMEHeaderParam.h"
@@ -102,6 +103,7 @@ public:
   PRPackedBool mHasE4XOption;        // Has E4X=1 script type parameter
   PRPackedBool mIsModule;            // Is this an ES module?
   PRPackedBool mIsAsync;             // Is this a non-blocking async classic script?
+  PRPackedBool mIsDeferred;          // Is this a defer classic script?
   PRPackedBool mIsModuleDep;         // Is this a fetched ES module dependency?
   PRPackedBool mDepsFetched;         // Have static module deps been scanned?
   PRPackedBool mIsDynamicImport;     // Is this a dynamic import() request?
@@ -156,7 +158,7 @@ nsScriptLoadRequest::nsScriptLoadRequest(nsIScriptElement* aElement,
   mElement(aElement), mObserver(aObserver),
   mLoading(PR_TRUE), mWasPending(PR_FALSE),
   mIsInline(PR_TRUE), mHasE4XOption(aHasE4XOption),
-  mIsModule(PR_FALSE), mIsAsync(PR_FALSE), mIsModuleDep(PR_FALSE),
+  mIsModule(PR_FALSE), mIsAsync(PR_FALSE), mIsDeferred(PR_FALSE), mIsModuleDep(PR_FALSE),
   mDepsFetched(PR_FALSE), mIsDynamicImport(PR_FALSE),
   mJSVersion(aVersionString), mLineNo(1),
   mPendingDeps(0), mPromiseCx(nsnull),
@@ -245,6 +247,9 @@ nsScriptLoader::nsScriptLoader()
   : mDocument(nsnull),
     mEnabled(PR_TRUE),
     mHadPendingScripts(PR_FALSE),
+    mParsingDone(PR_FALSE),
+    mContentLoadedPending(PR_FALSE),
+    mRunningDeferred(PR_FALSE),
     mBlockerCount(0),
     mCurrentModuleNamespace(nsnull),
     mModuleJSContext(nsnull)
@@ -285,6 +290,16 @@ nsScriptLoader::~nsScriptLoader()
   }
 
   mAsyncRequests.Clear();
+
+  count = mDeferredRequests.Count();
+  for (i = 0; i < count; i++) {
+    nsScriptLoadRequest* req = mDeferredRequests[i];
+    if (req) {
+      req->FireScriptAvailable(NS_ERROR_ABORT, EmptyString());
+    }
+  }
+
+  mDeferredRequests.Clear();
 
   for (i = 0; i < mImportMapKeys.Count(); i++) {
     delete NS_STATIC_CAST(nsCString*, mImportMapKeys[i]);
@@ -693,6 +708,11 @@ nsScriptLoader::DoProcessScriptElement(nsIScriptElement *aElement,
       request->mIsInline = PR_FALSE;
       request->mWasPending = PR_TRUE;
       request->mLoading = PR_TRUE;
+      if (!isModule && !request->mIsAsync && aElement->GetScriptDeferred() &&
+          nsContentUtils::GetBoolPref("content.script.defer_enabled", PR_TRUE)) {
+        request->mIsDeferred = PR_TRUE;
+        mParsingDone = PR_FALSE;
+      }
 
       nsCOMArray<nsScriptLoadRequest>& queue = QueueForRequest(request);
 
@@ -980,7 +1000,7 @@ void
 nsScriptLoader::ProcessPendingRequestsAsync()
 {
   if (mPendingRequests.Count() || mModuleRequests.Count() ||
-      mAsyncRequests.Count()) {
+      mAsyncRequests.Count() || mDeferredRequests.Count()) {
     nsCOMPtr<nsIEventQueue> uiThreadQueue;
     NS_GetMainEventQ(getter_AddRefs(uiThreadQueue));
     if (!uiThreadQueue) {
@@ -1015,6 +1035,9 @@ nsScriptLoader::QueueForRequest(nsScriptLoadRequest* aRequest)
   if (aRequest && aRequest->mIsAsync) {
     return mAsyncRequests;
   }
+  if (aRequest && aRequest->mIsDeferred) {
+    return mDeferredRequests;
+  }
   return mPendingRequests;
 }
 
@@ -1045,6 +1068,50 @@ nsScriptLoader::ProcessPendingReqests()
     } else {
       idx++;
     }
+  }
+
+  ProcessDeferredRequests();
+}
+
+PRBool
+nsScriptLoader::RunDeferredScripts()
+{
+  if (mDeferredRequests.Count() == 0) {
+    return PR_FALSE;
+  }
+  mParsingDone = PR_TRUE;
+  mContentLoadedPending = PR_TRUE;
+  ProcessDeferredRequests();
+  return PR_TRUE;
+}
+
+void
+nsScriptLoader::ProcessDeferredRequests()
+{
+  // A running script can re-enter here (DOM updates, synchronous XHR); the
+  // flag keeps the queue in order and DOMContentLoaded after the last script.
+  if (!mParsingDone || mRunningDeferred) {
+    return;
+  }
+
+  nsCOMPtr<nsIScriptLoader> kungFuDeathGrip(this);
+  nsCOMPtr<nsIDocument> doc = mDocument;
+
+  while (mBlockerCount == 0) {
+    nsRefPtr<nsScriptLoadRequest> request = mDeferredRequests.SafeObjectAt(0);
+    if (!request || request->mLoading) {
+      break;
+    }
+    mDeferredRequests.RemoveObjectAt(0);
+    mRunningDeferred = PR_TRUE;
+    ProcessRequest(request);
+    mRunningDeferred = PR_FALSE;
+  }
+
+  if (mContentLoadedPending && mDeferredRequests.Count() == 0 && doc) {
+    mContentLoadedPending = PR_FALSE;
+    NS_STATIC_CAST(nsDocument*,
+                   NS_STATIC_CAST(nsIDocument*, doc))->FinishDeferredScripts();
   }
 }
 
@@ -1305,6 +1372,12 @@ nsScriptLoader::OnStreamComplete(nsIStreamLoader* aLoader,
     }
 
     if (!ShouldExecuteScript(mDocument, channel)) {
+      if (request->mIsDeferred) {
+        // Leaving it queued would hold back DOMContentLoaded for good.
+        nsRefPtr<nsScriptLoadRequest> kungFuDeathGrip(request);
+        mDeferredRequests.RemoveObject(request);
+        ProcessPendingReqests();
+      }
       if (request->mIsDynamicImport) {
         FinishDynamicImport(request, NS_ERROR_NOT_AVAILABLE, nsnull);
       }
@@ -1320,6 +1393,13 @@ nsScriptLoader::OnStreamComplete(nsIStreamLoader* aLoader,
     return NS_OK;
   }
 
+
+  if (request->mIsDeferred) {
+    // Runs from the deferred queue, after parsing and in document order.
+    request->mLoading = PR_FALSE;
+    ProcessPendingReqests();
+    return NS_OK;
+  }
 
   nsCOMArray<nsScriptLoadRequest>& queue = QueueForRequest(request);
   if (request->mIsAsync) {
