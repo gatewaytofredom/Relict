@@ -1893,6 +1893,39 @@ ClearRuleDataIfFromBlock(nsRuleData* aRuleData,
   }
 }
 
+struct nsRuleDataTempDeclNode {
+  nsCSSDeclaration* mDecl;
+  nsRuleDataTempDeclNode* mNext;
+};
+
+void
+nsRuleData::AdoptTempDecl(nsCSSDeclaration* aDecl)
+{
+  if (!aDecl)
+    return;
+  nsRuleDataTempDeclNode* node = new nsRuleDataTempDeclNode;
+  if (!node) {
+    aDecl->RuleAbort();
+    return;
+  }
+  node->mDecl = aDecl;
+  node->mNext = mTempDecls;
+  mTempDecls = node;
+}
+
+void
+nsRuleData::ClearTempDecls()
+{
+  nsRuleDataTempDeclNode* cur = mTempDecls;
+  mTempDecls = nsnull;
+  while (cur) {
+    nsRuleDataTempDeclNode* next = cur->mNext;
+    cur->mDecl->RuleAbort();
+    delete cur;
+    cur = next;
+  }
+}
+
 void
 nsCSSDeclaration::MapPendingVarsInto(nsRuleData* aRuleData,
                                      nsStyleContext* aContext,
@@ -1925,9 +1958,12 @@ nsCSSDeclaration::MapPendingVarsInto(nsRuleData* aRuleData,
        pv; pv = pv->mNext) {
     if (pv->mImportant != aImportant)
       continue;
-    nsCSSDeclaration tempDecl;
-    if (!tempDecl.InitializeEmpty())
+    nsCSSDeclaration* tempDecl = new nsCSSDeclaration();
+    if (!tempDecl || !tempDecl->InitializeEmpty()) {
+      if (tempDecl)
+        tempDecl->RuleAbort();
       continue;
+    }
     PRBool mapped = PR_FALSE;
     nsAutoString resolved;
     if (nsStyleContext::ResolveVarString(aContext, pv->mRawValue, resolved)) {
@@ -1936,32 +1972,40 @@ nsCSSDeclaration::MapPendingVarsInto(nsRuleData* aRuleData,
       declText.Append(resolved);
       PRBool changed = PR_FALSE;
       nsresult rv = cssParser->ParseAndAppendDeclaration(
-                      declText, nsnull, nsnull, &tempDecl,
+                      declText, nsnull, nsnull, tempDecl,
                       PR_TRUE, &changed, PR_FALSE);
       if (NS_SUCCEEDED(rv) && changed) {
         mapped = PR_TRUE;
       }
     }
     if (!mapped) {
+      tempDecl->RuleAbort();
       // Invalid at computed-value time: reset property to unset
       // (inherit for inherited properties, initial for reset properties).
-      nsCSSDeclaration unsetDecl;
-      if (!unsetDecl.InitializeEmpty())
+      nsCSSDeclaration* unsetDecl = new nsCSSDeclaration();
+      if (!unsetDecl || !unsetDecl->InitializeEmpty()) {
+        if (unsetDecl)
+          unsetDecl->RuleAbort();
         continue;
+      }
       nsAutoString unsetText(pv->mPropName);
       unsetText.AppendLiteral(": unset");
       PRBool changed = PR_FALSE;
       nsresult rv = cssParser->ParseAndAppendDeclaration(
-                      unsetText, nsnull, nsnull, &unsetDecl,
+                      unsetText, nsnull, nsnull, unsetDecl,
                       PR_TRUE, &changed, PR_FALSE);
       if (NS_SUCCEEDED(rv) && changed) {
         ClearRuleDataIfFromBlock(aRuleData, srcBlock, pv->mPropID);
-        unsetDecl.MapRuleInfoInto(aRuleData);
+        unsetDecl->MapRuleInfoInto(aRuleData);
+        aRuleData->AdoptTempDecl(unsetDecl);
+      } else {
+        unsetDecl->RuleAbort();
       }
       continue;
     }
     ClearRuleDataIfFromBlock(aRuleData, srcBlock, pv->mPropID);
-    tempDecl.MapRuleInfoInto(aRuleData);
+    tempDecl->MapRuleInfoInto(aRuleData);
+    aRuleData->AdoptTempDecl(tempDecl);
   }
 
   if (cssLoader) {
