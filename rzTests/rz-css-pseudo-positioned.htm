@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla positioned and floated ::before / ::after</title>
+<style>
+  body { margin: 0; }
+  .host { position: relative; width: 200px; height: 60px; margin-bottom: 4px; }
+  .mark { display: block; width: 10px; height: 10px; }
+  #abs::before { content: ''; display: block; position: absolute; left: 0; bottom: -8px; width: 10px; height: 8px; }
+  #float::before { content: ''; float: right; width: 30px; height: 10px; }
+  #overlay::after { content: ''; position: fixed; z-index: 10; left: 0; top: 0; right: 0; bottom: 0; display: none; }
+  #overlay.on::after { display: flex; }
+</style>
+</head>
+<body>
+<div class="host" id="abs"><span class="mark" id="absmark"></span></div>
+<div class="host" id="float"><span style="display:block;overflow:hidden;height:10px" id="floatmark"></span></div>
+<div class="host" id="overlay"></div>
+<div class="host" id="far"></div>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  function box(id) { return document.getElementById(id).getBoundingClientRect(); }
+  function hit() {
+    var r = box("far");
+    var e = document.elementFromPoint(r.left + 5, r.top + 5);
+    return e ? e.id : "none";
+  }
+  window.onload = function() {
+    var dy = Math.round(box("absmark").top - box("abs").top);
+    emit(dy === 0, "pseudo-abspos-out-of-flow", "child offset " + dy);
+    var w = Math.round(box("floatmark").width);
+    emit(w === 170, "pseudo-float", "width beside float " + w);
+    var before = hit();
+    document.getElementById("overlay").className = "host on";
+    var shown = hit();
+    document.getElementById("overlay").className = "host";
+    var after = hit();
+    emit(before === "far" && shown === "overlay" && after === "far",
+         "pseudo-fixed-overlay-hit", before + "," + shown + "," + after);
+  };
+})();
+</script>
+</body>
+</html>

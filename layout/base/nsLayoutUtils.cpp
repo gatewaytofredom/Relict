@@ -199,6 +199,12 @@ nsLayoutUtils::IsGeneratedContentFor(nsIContent* aContent,
   NS_PRECONDITION(aFrame, "Must have a frame");
   NS_PRECONDITION(aPseudoElement, "Must have a pseudo name");
 
+  // A positioned or floated pseudo-element sits in the flow as a placeholder.
+  if (aFrame->IsGeneratedContentFrame() &&
+      aFrame->GetType() == nsLayoutAtoms::placeholderFrame) {
+    aFrame = nsPlaceholderFrame::GetRealFrameForPlaceholder(aFrame);
+  }
+
   if (!aFrame->IsGeneratedContentFrame()) {
     return PR_FALSE;
   }
