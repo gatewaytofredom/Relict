@@ -96,7 +96,7 @@ public:
     if (!mBlockerCount++) {
       mHadPendingScripts =
         (mPendingRequests.Count() != 0 || mModuleRequests.Count() != 0 ||
-         mAsyncRequests.Count() != 0);
+         mAsyncRequests.Count() != 0 || mDeferredRequests.Count() != 0);
     }
   }
   void RemoveExecuteBlocker()
@@ -118,6 +118,14 @@ public:
   }
 
   void ProcessPendingReqests();
+
+  /**
+   * Called when the document finishes parsing. Returns PR_TRUE if there are
+   * defer scripts: the loader then runs them in document order and fires
+   * DOMContentLoaded itself once the last one has run.
+   */
+  PRBool RunDeferredScripts();
+  PRBool IsRunningDeferredScript() { return mRunningDeferred; }
   static PRBool UseModuleQueue(nsScriptLoadRequest* aRequest);
   nsCOMArray<nsScriptLoadRequest>& QueueForRequest(nsScriptLoadRequest* aRequest);
 
@@ -178,6 +186,7 @@ public:
 protected:
 
   virtual void ProcessPendingRequestsAsync();
+  void ProcessDeferredRequests();
 
   // The guts of ProcessScriptElement.  If aFireErrorNotification is
   // true, FireErrorNotification should be called with the return
@@ -191,6 +200,10 @@ protected:
   nsCOMArray<nsScriptLoadRequest> mPendingRequests;
   nsCOMArray<nsScriptLoadRequest> mModuleRequests;
   nsCOMArray<nsScriptLoadRequest> mAsyncRequests;
+  nsCOMArray<nsScriptLoadRequest> mDeferredRequests;
+  PRPackedBool mParsingDone;
+  PRPackedBool mContentLoadedPending;
+  PRPackedBool mRunningDeferred;
   nsCOMPtr<nsIScriptElement> mCurrentScript;
   PRBool mEnabled;
   PRBool mHadPendingScripts;

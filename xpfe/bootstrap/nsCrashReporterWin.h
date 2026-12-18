@@ -37,6 +37,9 @@
 static char gRZCrashHost[128] = { 0 };
 static unsigned short gRZCrashPort = 0;
 static char gRZExeDir[MAX_PATH] = { 0 };
+static char gRZAutoSendEndpoint[256] = { 0 };
+static int gRZAutoSend = 0;
+static char gRZStartUrl[256] = { 0 };
 static volatile LONG gRZInCrashHandler = 0;
 
 static void
@@ -71,6 +74,22 @@ RZ_ParseHostPort(const char *aSpec)
   }
 }
 
+typedef struct {
+  DWORD dwSize;
+  DWORD th32ModuleID;
+  DWORD th32ProcessID;
+  DWORD GlblcntUsage;
+  DWORD ProccntUsage;
+  BYTE *modBaseAddr;
+  DWORD modBaseSize;
+  HMODULE hModule;
+  char szModule[256];
+  char szExePath[MAX_PATH];
+} RZ_MODULEENTRY32;
+
+typedef HANDLE (WINAPI *RZ_CreateToolhelp32SnapshotFn)(DWORD, DWORD);
+typedef BOOL (WINAPI *RZ_Module32Fn)(HANDLE, RZ_MODULEENTRY32 *);
+
 static int
 RZ_ResolveModuleOffset(DWORD aAddr, char *aModOut, int aModSize, DWORD *aOffsetOut)
 {
@@ -81,22 +100,56 @@ RZ_ResolveModuleOffset(DWORD aAddr, char *aModOut, int aModSize, DWORD *aOffsetO
 
   if (!aAddr || !aModOut || !aOffsetOut)
     return 0;
-  if (::VirtualQuery((LPCVOID)aAddr, &mbi, sizeof(mbi)) == 0)
-    return 0;
-  if (!mbi.AllocationBase || mbi.Type != MEM_IMAGE)
-    return 0;
-  if (::GetModuleFileNameA((HMODULE)mbi.AllocationBase, fullPath, sizeof(fullPath)) == 0)
-    return 0;
 
-  baseName = fullPath;
-  slash = strrchr(fullPath, '\\');
-  if (slash && slash[1])
-    baseName = slash + 1;
+  /* Fast path: VirtualQuery + GetModuleFileNameA. Do not require
+     mbi.Type == MEM_IMAGE because Win95/98/ME reports MEM_PRIVATE/MEM_MAPPED. */
+  if (::VirtualQuery((LPCVOID)aAddr, &mbi, sizeof(mbi)) != 0 &&
+      mbi.AllocationBase != NULL &&
+      ::GetModuleFileNameA((HMODULE)mbi.AllocationBase, fullPath, sizeof(fullPath)) > 0) {
+    baseName = fullPath;
+    slash = strrchr(fullPath, '\\');
+    if (slash && slash[1])
+      baseName = slash + 1;
+    strncpy(aModOut, baseName, (size_t)(aModSize - 1));
+    aModOut[aModSize - 1] = '\0';
+    *aOffsetOut = aAddr - (DWORD)mbi.AllocationBase;
+    return 1;
+  }
 
-  strncpy(aModOut, baseName, (size_t)(aModSize - 1));
-  aModOut[aModSize - 1] = '\0';
-  *aOffsetOut = aAddr - (DWORD)mbi.AllocationBase;
-  return 1;
+  /* Fallback for Win95/98/ME shared-arena DLLs: Toolhelp32 module walk. */
+  {
+    HMODULE hK32 = ::GetModuleHandleA("kernel32.dll");
+    if (hK32) {
+      RZ_CreateToolhelp32SnapshotFn pSnap =
+        (RZ_CreateToolhelp32SnapshotFn)::GetProcAddress(hK32, "CreateToolhelp32Snapshot");
+      RZ_Module32Fn pFirst =
+        (RZ_Module32Fn)::GetProcAddress(hK32, "Module32First");
+      RZ_Module32Fn pNext =
+        (RZ_Module32Fn)::GetProcAddress(hK32, "Module32Next");
+      if (pSnap && pFirst && pNext) {
+        HANDLE hSnap = pSnap(0x00000008u /* TH32CS_SNAPMODULE */, 0);
+        if (hSnap != INVALID_HANDLE_VALUE) {
+          RZ_MODULEENTRY32 me;
+          me.dwSize = sizeof(me);
+          if (pFirst(hSnap, &me)) {
+            do {
+              DWORD base = (DWORD)me.modBaseAddr;
+              if (aAddr >= base && aAddr < base + me.modBaseSize) {
+                strncpy(aModOut, me.szModule, (size_t)(aModSize - 1));
+                aModOut[aModSize - 1] = '\0';
+                *aOffsetOut = aAddr - base;
+                ::CloseHandle(hSnap);
+                return 1;
+              }
+              me.dwSize = sizeof(me);
+            } while (pNext(hSnap, &me));
+          }
+          ::CloseHandle(hSnap);
+        }
+      }
+    }
+  }
+  return 0;
 }
 
 /* Dynamically load ws2_32.dll so retrozilla.exe gains zero link dependencies. */
@@ -217,20 +270,46 @@ RZ_UnhandledExceptionFilter(EXCEPTION_POINTERS *aEx)
     DWORD exAddr = (DWORD)aEx->ExceptionRecord->ExceptionAddress;
     CONTEXT *ctx = aEx->ContextRecord;
 
+#define RZ_CRASH_STR_H(x) #x
+#define RZ_CRASH_STR(x)   RZ_CRASH_STR_H(x)
+
     if (RZ_ResolveModuleOffset(exAddr, modName, sizeof(modName), &modOff)) {
       pos += _snprintf(report + pos, sizeof(report) - pos - 1,
                        "AppName: retrozilla.exe\r\n"
+#ifdef MOZ_APP_VERSION
+                       "AppVersion: %s\r\n"
+#endif
                        "ExceptionCode: 0x%08lX\r\n"
                        "FaultAddress: 0x%08lX\r\n"
                        "FaultModule: %s+0x%08lX\r\n",
+#ifdef MOZ_APP_VERSION
+                       RZ_CRASH_STR(MOZ_APP_VERSION),
+#endif
                        exCode, exAddr, modName, modOff);
     } else {
       pos += _snprintf(report + pos, sizeof(report) - pos - 1,
                        "AppName: retrozilla.exe\r\n"
+#ifdef MOZ_APP_VERSION
+                       "AppVersion: %s\r\n"
+#endif
                        "ExceptionCode: 0x%08lX\r\n"
                        "FaultAddress: 0x%08lX\r\n"
                        "FaultModule: unknown\r\n",
+#ifdef MOZ_APP_VERSION
+                       RZ_CRASH_STR(MOZ_APP_VERSION),
+#endif
                        exCode, exAddr);
+    }
+
+    if (exCode == EXCEPTION_ACCESS_VIOLATION &&
+        aEx->ExceptionRecord->NumberParameters >= 2) {
+      DWORD avType = (DWORD)aEx->ExceptionRecord->ExceptionInformation[0];
+      DWORD avAddr = (DWORD)aEx->ExceptionRecord->ExceptionInformation[1];
+      pos += _snprintf(report + pos, sizeof(report) - pos - 1,
+                       "AVType: %s (%lu)\r\n"
+                       "AVAddress: 0x%08lX\r\n",
+                       avType == 0 ? "read" : (avType == 1 ? "write" : "exec"),
+                       (unsigned long)avType, avAddr);
     }
 
     pos += _snprintf(report + pos, sizeof(report) - pos - 1,
@@ -239,6 +318,10 @@ RZ_UnhandledExceptionFilter(EXCEPTION_POINTERS *aEx)
                      (unsigned long)(ms.dwAvailPhys / (1024u * 1024u)),
                      (unsigned long)(ms.dwTotalPhys / (1024u * 1024u)),
                      ::GetSystemMetrics(0x1000) ? 1 : 0);
+    if (gRZAutoSend && gRZStartUrl[0]) {
+      pos += _snprintf(report + pos, sizeof(report) - pos - 1,
+                       "URL: %s\r\n", gRZStartUrl);
+    }
 
 #ifdef _M_IX86
     pos += _snprintf(report + pos, sizeof(report) - pos - 1,
@@ -293,7 +376,35 @@ RZ_UnhandledExceptionFilter(EXCEPTION_POINTERS *aEx)
     }
   }
 
-  RZ_PostCrashReport(report, pos);
+  if (gRZCrashHost[0] && gRZCrashPort) {
+    RZ_PostCrashReport(report, pos);
+  } else if (gRZExeDir[0]) {
+    /* Launch out-of-process crash reporter (opt-in dialog by default;
+       --auto-send only when test fleet drops crash-autosend.txt). */
+    char cmdLine[MAX_PATH * 2 + 320];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (gRZAutoSend && gRZAutoSendEndpoint[0]) {
+      _snprintf(cmdLine, sizeof(cmdLine) - 1,
+                "\"%s\\relict-crash.exe\" \"%s\" --endpoint \"%s\" --auto-send",
+                gRZExeDir, logPath, gRZAutoSendEndpoint);
+    } else if (gRZAutoSend) {
+      _snprintf(cmdLine, sizeof(cmdLine) - 1,
+                "\"%s\\relict-crash.exe\" \"%s\" --auto-send",
+                gRZExeDir, logPath);
+    } else {
+      _snprintf(cmdLine, sizeof(cmdLine) - 1,
+                "\"%s\\relict-crash.exe\" \"%s\"", gRZExeDir, logPath);
+    }
+    cmdLine[sizeof(cmdLine) - 1] = '\0';
+    if (::CreateProcessA(NULL, cmdLine, NULL, NULL, FALSE, 0, NULL, gRZExeDir, &si, &pi)) {
+      ::CloseHandle(pi.hThread);
+      ::CloseHandle(pi.hProcess);
+    }
+  }
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -333,8 +444,55 @@ RZ_InstallCrashReporter(void)
     }
   }
 
-  if (gRZCrashHost[0] && gRZCrashPort) {
-    ::SetUnhandledExceptionFilter(RZ_UnhandledExceptionFilter);
+  if (gRZExeDir[0]) {
+    char autoPath[MAX_PATH];
+    FILE *afp;
+    _snprintf(autoPath, sizeof(autoPath) - 1, "%s\\crash-autosend.txt", gRZExeDir);
+    autoPath[sizeof(autoPath) - 1] = '\0';
+    afp = fopen(autoPath, "rb");
+    if (afp) {
+      char line[256];
+      gRZAutoSend = 1;
+      if (fgets(line, sizeof(line), afp)) {
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n' ||
+                           line[len - 1] == ' '  || line[len - 1] == '\t')) {
+          line[--len] = '\0';
+        }
+        if (strncmp(line, "http://", 7) == 0 || strncmp(line, "https://", 8) == 0) {
+          strncpy(gRZAutoSendEndpoint, line, sizeof(gRZAutoSendEndpoint) - 1);
+          gRZAutoSendEndpoint[sizeof(gRZAutoSendEndpoint) - 1] = '\0';
+        }
+      }
+      fclose(afp);
+    }
+  }
+
+  /* Capture startup http(s) URL (without query/fragment) only in automated QA
+     mode (crash-autosend.txt present), never in public user crash reports. */
+  if (gRZAutoSend) {
+    const char *cl = ::GetCommandLineA();
+    if (cl) {
+      const char *u = strstr(cl, "https://");
+      if (!u) u = strstr(cl, "http://");
+      if (u) {
+        int j = 0;
+        while (u[j] && u[j] != ' ' && u[j] != '"' && u[j] != '\t' &&
+               u[j] != '?' && u[j] != '#' &&
+               j < (int)sizeof(gRZStartUrl) - 1) {
+          gRZStartUrl[j] = u[j];
+          ++j;
+        }
+        gRZStartUrl[j] = '\0';
+      }
+    }
+  }
+
+  {
+    const char *disableEnv = getenv("RELICT_DISABLE_CRASH_REPORTER");
+    if (!disableEnv || strcmp(disableEnv, "1") != 0) {
+      ::SetUnhandledExceptionFilter(RZ_UnhandledExceptionFilter);
+    }
   }
 }
 

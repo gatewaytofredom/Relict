@@ -42,6 +42,9 @@
 #include "nsCSSStruct.h"
 #include "nsRuleNode.h"
 
+class nsCSSDeclaration;
+struct nsRuleDataTempDeclNode;
+
 struct nsRuleData
 {
   nsStyleStructID mSID;
@@ -66,12 +69,13 @@ struct nsRuleData
 #endif
 
   nsRuleDataColumn* mColumnData;
+  nsRuleDataTempDeclNode* mTempDecls;
 
   nsRuleData(const nsStyleStructID& aSID, nsPresContext* aContext, nsStyleContext* aStyleContext) 
     :mSID(aSID), mPresContext(aContext), mStyleContext(aStyleContext), mPostResolveCallback(nsnull),
      mFontData(nsnull), mDisplayData(nsnull), mMarginData(nsnull), mListData(nsnull), 
      mPositionData(nsnull), mTableData(nsnull), mColorData(nsnull), mContentData(nsnull), mTextData(nsnull),
-     mUserInterfaceData(nsnull), mColumnData(nsnull)
+     mUserInterfaceData(nsnull), mColumnData(nsnull), mTempDecls(nsnull)
   {
     mCanStoreInRuleTree = PR_TRUE;
     mXULData = nsnull;
@@ -79,7 +83,14 @@ struct nsRuleData
     mSVGData = nsnull;
 #endif
   };
-  ~nsRuleData() {};
+  ~nsRuleData() {
+    if (mTempDecls) {
+      ClearTempDecls();
+    }
+  };
+
+  void AdoptTempDecl(nsCSSDeclaration* aDecl);
+  void ClearTempDecls();
 };
 
 #endif

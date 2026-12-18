@@ -2451,6 +2451,15 @@ nsHTMLDocument::WriteCommon(const nsAString& aText,
   nsresult rv = NS_OK;
 
   if (!mParser) {
+    // A defer script runs after parsing: its writes are ignored, because
+    // opening the document again would discard the page.
+    if (mScriptLoader &&
+        NS_STATIC_CAST(nsScriptLoader*,
+                       NS_STATIC_CAST(nsIScriptLoader*, mScriptLoader))
+          ->IsRunningDeferredScript()) {
+      return NS_OK;
+    }
+
     rv = Open();
 
     // If Open() fails, or if it didn't create a parser (as it won't
@@ -4163,9 +4172,11 @@ nsHTMLDocument::ExecCommand(const nsAString & commandID,
 
   *_retval = PR_FALSE;
 
-  // if editing is not on, bail
+  // Outside designMode there is nothing to edit. Answer false, as other
+  // browsers do, so that page scripts fall back to editing the field directly
+  // instead of dying on an exception.
   if (!mEditingIsOn)
-    return NS_ERROR_FAILURE;
+    return NS_OK;
 
   // if they are requesting UI from us, let's fail since we have no UI
   if (doShowUI)

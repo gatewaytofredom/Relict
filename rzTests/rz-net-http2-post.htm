@@ -59,6 +59,38 @@
     });
   }
 
+  // A real <form> submit, unlike XHR, carries Content-Type and Content-Length
+  // inside the upload stream; both must survive the HTTP/2 header encoding.
+  function submitForm(kind, enctype, action) {
+    return new Promise(function(resolve) {
+      var frame = document.createElement("iframe");
+      frame.name = "f-" + kind;
+      document.body.appendChild(frame);
+      var form = document.createElement("form");
+      form.method = "post";
+      form.enctype = enctype;
+      form.target = frame.name;
+      form.action = (action || "/__rz_form_target") + "?kind=" + kind;
+      var input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "username";
+      input.value = "a b&c";
+      form.appendChild(input);
+      document.body.appendChild(form);
+      var done = false;
+      function finish() {
+        if (done) return;
+        done = true;
+        resolve();
+      }
+      setTimeout(function() {
+        frame.onload = finish;
+        form.submit();
+      }, 0);
+      setTimeout(finish, 3000);
+    });
+  }
+
   var EXPECTED_100K_SHA1 = "686ce8c914cdc22a23a50439eca2fa322027be1f";
   var body100k = make100K();
 
@@ -67,7 +99,13 @@
     return xhrAsync("POST", "/__rz/echo?kind=post100k", { "Content-Type": "text/plain" }, body100k).then(function(rPost) {
       return xhrAsync("GET", "/__rz/echo?kind=te-gzip", { "TE": "gzip" }, null).then(function(rTeGzip) {
         return xhrAsync("GET", "/__rz/echo?kind=te-trailers", { "TE": "trailers" }, null).then(function(rTeTrailers) {
-          return xhrAsync("GET", "/__rz/log", null, null).then(function(rLog) {
+          return submitForm("urlform", "application/x-www-form-urlencoded").then(function() {
+          return submitForm("multiform", "multipart/form-data");
+          }).then(function() {
+          return submitForm("login", "application/x-www-form-urlencoded", "/__rz/h2/login");
+          }).then(function() {
+          return xhrAsync("GET", "/__rz/log", null, null);
+          }).then(function(rLog) {
             var data = null;
             try { data = JSON.parse(rLog.text); } catch (e) {}
             var conns = (data && data.connections) ? data.connections : [];
@@ -79,9 +117,13 @@
             }
 
             var getReq = null, postReq = null, teGzipReq = null, teTrailersReq = null;
+            var urlFormReq = null, multiFormReq = null, afterLoginReq = null;
             for (i = 0; i < reqs.length; i++) {
               r = reqs[i];
               if (!r || !r.path) continue;
+              if (r.path.indexOf("kind=after-login") !== -1) afterLoginReq = r;
+              if (r.path.indexOf("kind=urlform") !== -1) urlFormReq = r;
+              if (r.path.indexOf("kind=multiform") !== -1) multiFormReq = r;
               if (r.path.indexOf("kind=get") !== -1) getReq = r;
               if (r.path.indexOf("kind=post100k") !== -1) postReq = r;
               if (r.path.indexOf("kind=te-gzip") !== -1) teGzipReq = r;
@@ -120,6 +162,35 @@
               }
               return null;
             }
+            function checkForm(req, id, typePrefix) {
+              var type = findHeader(req, "content-type");
+              var len = findHeader(req, "content-length");
+              check(
+                Boolean(h2Ok && req && type !== null && type.indexOf(typePrefix) === 0 &&
+                        req.body_length > 0 && len === String(req.body_length)),
+                id,
+                "content-type=" + type + " content-length=" + len +
+                " body_len=" + (req ? req.body_length : "none")
+              );
+            }
+            checkForm(urlFormReq, "h2-form-urlencoded-headers",
+                      "application/x-www-form-urlencoded");
+            checkForm(multiFormReq, "h2-form-multipart-headers",
+                      "multipart/form-data; boundary=");
+
+            // Redirect after a form POST: cookies come back, body headers do not.
+            var cookie = findHeader(afterLoginReq, "cookie") || "";
+            check(
+              Boolean(h2Ok && afterLoginReq &&
+                      cookie.indexOf("rz_u=1") !== -1 &&
+                      cookie.indexOf("rz_k=1") !== -1 &&
+                      cookie.indexOf("rz_sid=1") !== -1 &&
+                      afterLoginReq.body_length === 0 &&
+                      findHeader(afterLoginReq, "content-type") === null),
+              "h2-form-login-redirect-cookies",
+              "cookie=" + cookie + " body_len=" + (afterLoginReq ? afterLoginReq.body_length : "none")
+            );
+
             var teGzipVal = findHeader(teGzipReq, "te");
             var teTrailersVal = findHeader(teTrailersReq, "te");
             check(

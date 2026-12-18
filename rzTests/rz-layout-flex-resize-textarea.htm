@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla textarea in nested flex columns follows resizes</title>
+</head>
+<body>
+<iframe id="f" src="modules/rz-flex-resize-child.htm" style="width:400px;height:100px;border:0"></iframe>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  function check(id) {
+    var d = document.getElementById("f").contentDocument;
+    var t = Math.round(d.getElementById("t").getBoundingClientRect().width);
+    var o = Math.round(d.getElementById("outer").getBoundingClientRect().width);
+    emit(t === o, id, "textarea " + t + " container " + o);
+  }
+  window.onload = function() {
+    var f = document.getElementById("f");
+    check("flex-textarea-initial");
+    f.style.width = "700px";
+    setTimeout(function() {
+      check("flex-textarea-grow");
+      f.style.width = "300px";
+      setTimeout(function() {
+        check("flex-textarea-shrink");
+      }, 100);
+    }, 100);
+  };
+})();
+</script>
+</body>
+</html>

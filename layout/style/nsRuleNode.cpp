@@ -3009,16 +3009,13 @@ nsRuleNode::ComputeDisplayData(nsStyleStruct* aStartStruct,
   }
 
   // CSS2 specified fixups:
-  if (generatedContent) {
-    // According to CSS2 section 12.1, :before and :after
-    // pseudo-elements must not be positioned or floated (CSS2 12.1) and
-    // must be limited to certain display types (depending on the
-    // display type of the element to which they are attached).
-
-    if (display->mPosition != NS_STYLE_POSITION_STATIC)
-      display->mPosition = NS_STYLE_POSITION_STATIC;
-    if (display->mFloats != NS_STYLE_FLOAT_NONE)
-      display->mFloats = NS_STYLE_FLOAT_NONE;
+  if (generatedContent &&
+      !display->IsAbsolutelyPositioned() &&
+      display->mFloats == NS_STYLE_FLOAT_NONE) {
+    // In-flow :before and :after pseudo-elements are limited to certain
+    // display types, depending on the display type of the element to which
+    // they are attached.  Positioned and floated ones are allowed (CSS 2.1)
+    // and were already made block-level by the fixups above.
 
     PRUint8 displayValue = display->mDisplay;
     if (displayValue != NS_STYLE_DISPLAY_NONE &&

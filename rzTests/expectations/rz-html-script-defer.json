@@ -1,0 +1,11 @@
+{
+  "file": "rz-html-script-defer.htm",
+  "scheme": "http",
+  "min_pass": 5,
+  "proof": {
+    "prefs": {
+      "content.script.defer_enabled": false
+    },
+    "expect_fail": ["defer-nonblocking", "defer-order", "defer-after-parse"]
+  }
+}

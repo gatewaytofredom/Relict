@@ -411,6 +411,7 @@ FindStaticNameIndex(const char *name)
 nsresult
 nsHttp2Hpack::EncodeRequest(nsHttpRequestHead *reqHead,
                             nsHttpConnectionInfo *connInfo,
+                            const nsCString &http1Head,
                             nsCString &outBlock)
 {
   if (!reqHead || !connInfo) {
@@ -459,31 +460,46 @@ nsHttp2Hpack::EncodeRequest(nsHttpRequestHead *reqHead,
   }
   EncodeLiteralHeader(outBlock, 1, nsnull, authority);
 
-  // Regular request headers
-  nsHttpHeaderArray &headers = reqHead->Headers();
-  PRUint32 count = headers.Count();
-  PRUint32 i;
-  for (i = 0; i < count; ++i) {
-    nsHttpAtom atom;
-    atom._val = nsnull;
-    const char *val = headers.PeekHeaderAt(i, atom);
-    if (!atom.get() || !val) {
-      continue;
+  // Regular request headers, taken from the serialized HTTP/1.1 head and not
+  // from reqHead: form submissions carry Content-Type and Content-Length at the
+  // front of the upload stream, so reqHead never sees them.
+  const char *line = PL_strstr(http1Head.get(), "\r\n"); // skip request line
+  while (line) {
+    line += 2;
+    const char *end = PL_strstr(line, "\r\n");
+    if (!end || end == line) {
+      break;
     }
-    if (atom == nsHttp::Host ||
-        atom == nsHttp::Connection ||
-        atom == nsHttp::Proxy_Connection ||
-        atom == nsHttp::Proxy_Authorization ||
-        atom == nsHttp::Keep_Alive ||
-        atom == nsHttp::Transfer_Encoding ||
-        atom == nsHttp::Upgrade) {
-      continue;
+
+    const char *colon = line;
+    while (colon < end && *colon != ':') {
+      ++colon;
     }
-    if (atom == nsHttp::TE && PL_strcasecmp(val, "trailers") != 0) {
-      continue;
+    if (colon > line && colon < end) {
+      nsCAutoString name, val;
+      name.Assign(line, PRUint32(colon - line));
+      const char *v = colon + 1;
+      while (v < end && (*v == ' ' || *v == '\t')) {
+        ++v;
+      }
+      val.Assign(v, PRUint32(end - v));
+
+      PRBool skip =
+          !PL_strcasecmp(name.get(), nsHttp::Host) ||
+          !PL_strcasecmp(name.get(), nsHttp::Connection) ||
+          !PL_strcasecmp(name.get(), nsHttp::Proxy_Connection) ||
+          !PL_strcasecmp(name.get(), nsHttp::Proxy_Authorization) ||
+          !PL_strcasecmp(name.get(), nsHttp::Keep_Alive) ||
+          !PL_strcasecmp(name.get(), nsHttp::Transfer_Encoding) ||
+          !PL_strcasecmp(name.get(), nsHttp::Upgrade) ||
+          (!PL_strcasecmp(name.get(), nsHttp::TE) &&
+           PL_strcasecmp(val.get(), "trailers") != 0);
+      if (!skip) {
+        PRUint32 idx = FindStaticNameIndex(name.get());
+        EncodeLiteralHeader(outBlock, idx, name.get(), val);
+      }
     }
-    PRUint32 idx = FindStaticNameIndex(atom);
-    EncodeLiteralHeader(outBlock, idx, atom, nsDependentCString(val));
+    line = end;
   }
 
   return NS_OK;

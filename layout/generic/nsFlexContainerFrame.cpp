@@ -76,6 +76,55 @@ NS_NewFlexContainerFrame(nsIPresShell* aPresShell, nsIFrame** aNewFrame)
   return NS_OK;
 }
 
+NS_IMETHODIMP
+nsFlexContainerFrame::Destroy(nsPresContext* aPresContext)
+{
+  mAbsoluteContainer.DestroyFrames(this, aPresContext);
+  return nsHTMLContainerFrame::Destroy(aPresContext);
+}
+
+NS_IMETHODIMP
+nsFlexContainerFrame::SetInitialChildList(nsPresContext* aPresContext,
+                                          nsIAtom*       aListName,
+                                          nsIFrame*      aChildList)
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.SetInitialChildList(this, aPresContext,
+                                                  aListName, aChildList);
+  }
+  return nsHTMLContainerFrame::SetInitialChildList(aPresContext, aListName,
+                                                   aChildList);
+}
+
+NS_IMETHODIMP
+nsFlexContainerFrame::ReplaceFrame(nsIAtom*  aListName,
+                                   nsIFrame* aOldFrame,
+                                   nsIFrame* aNewFrame)
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.ReplaceFrame(this, aListName, aOldFrame,
+                                           aNewFrame);
+  }
+  return nsHTMLContainerFrame::ReplaceFrame(aListName, aOldFrame, aNewFrame);
+}
+
+nsIAtom*
+nsFlexContainerFrame::GetAdditionalChildListName(PRInt32 aIndex) const
+{
+  return (0 == aIndex) ? mAbsoluteContainer.GetChildListName() : nsnull;
+}
+
+nsIFrame*
+nsFlexContainerFrame::GetFirstChild(nsIAtom* aListName) const
+{
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    nsIFrame* result = nsnull;
+    mAbsoluteContainer.FirstChild(this, aListName, &result);
+    return result;
+  }
+  return nsHTMLContainerFrame::GetFirstChild(aListName);
+}
+
 nsIAtom*
 nsFlexContainerFrame::GetType() const
 {
@@ -294,6 +343,21 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
       if (child->GetStateBits() & NS_FRAME_FIRST_REFLOW) {
         childRS->reason = eReflowReason_Initial;
       }
+      /* A flex or grid child reports the width it was offered as its maximum,
+         so ask for its content widths or it never shrink-wraps.  Do this
+         before the reflow below: measuring leaves the child's contents at
+         their intrinsic sizes. */
+      RZIntrinsicSizes nestedSizes;
+      nestedSizes.minISize = 0;
+      nestedSizes.prefISize = 0;
+      PRUint8 childDisp = child->GetStyleDisplay()->mDisplay;
+      if (colFitMeasure &&
+          (childDisp == NS_STYLE_DISPLAY_FLEX ||
+           childDisp == NS_STYLE_DISPLAY_INLINE_FLEX ||
+           childDisp == NS_STYLE_DISPLAY_GRID ||
+           childDisp == NS_STYLE_DISPLAY_INLINE_GRID)) {
+        nestedSizes = RZ_GetIntrinsicISizes(aPresContext, child, aReflowState);
+      }
       child->AddStateBits(NS_FRAME_IS_DIRTY);
       {
         nsAutoSpaceManager itemSM(*childRS);
@@ -306,6 +370,10 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
            !child->GetFirstChild(nsnull))) {
         nscoord minC = childMetrics->mMaxElementWidth;
         nscoord maxC = childMetrics->mMaximumWidth;
+        if (nestedSizes.prefISize > 0) {
+          minC = nestedSizes.minISize;
+          maxC = nestedSizes.prefISize;
+        }
         if (maxC < minC) maxC = minC;
         it->minCrossContent = minC;
         it->maxCrossContent = maxC;
@@ -573,7 +641,28 @@ nsFlexContainerFrame::Reflow(nsPresContext*          aPresContext,
   for (i = 0; i < nLines; ++i) {
     delete NS_STATIC_CAST(RZFlexLine*, lines.ElementAt(i));
   }
-  return NS_OK;
+
+  nsresult rv = NS_OK;
+  if (mAbsoluteContainer.HasAbsoluteFrames()) {
+    // The containing block for absolute children is the padding box.
+    nsMargin border =
+      aReflowState.mComputedBorderPadding - aReflowState.mComputedPadding;
+    nscoord cbWidth = aDesiredSize.width - border.LeftRight();
+    nscoord cbHeight = aDesiredSize.height - border.TopBottom();
+    if (eReflowReason_Incremental == aReflowState.reason) {
+      mAbsoluteContainer.IncrementalReflow(this, aPresContext, aReflowState,
+                                           cbWidth, cbHeight);
+    }
+    // Reflow() replaces the rect it is given, so keep the in-flow overflow.
+    nsRect absBounds;
+    rv = mAbsoluteContainer.Reflow(this, aPresContext, aReflowState,
+                                   cbWidth, cbHeight, &absBounds);
+    aDesiredSize.mOverflowArea.UnionRect(aDesiredSize.mOverflowArea, absBounds);
+  }
+  // Without this, partial repaints and hit testing skip anything that
+  // sticks out of the container.
+  FinishAndStoreOverflow(&aDesiredSize);
+  return rv;
 }
 
 void
@@ -624,6 +713,9 @@ NS_IMETHODIMP
 nsFlexContainerFrame::AppendFrames(nsIAtom*  aListName,
                                    nsIFrame* aFrameList)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.AppendFrames(this, aListName, aFrameList);
+  }
   if (aListName) {
     return NS_ERROR_INVALID_ARG;
   }
@@ -643,6 +735,10 @@ nsFlexContainerFrame::InsertFrames(nsIAtom*  aListName,
                                    nsIFrame* aPrevFrame,
                                    nsIFrame* aFrameList)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.InsertFrames(this, aListName, aPrevFrame,
+                                           aFrameList);
+  }
   if (aListName) {
     return NS_ERROR_INVALID_ARG;
   }
@@ -661,6 +757,9 @@ NS_IMETHODIMP
 nsFlexContainerFrame::RemoveFrame(nsIAtom*  aListName,
                                   nsIFrame* aOldFrame)
 {
+  if (mAbsoluteContainer.GetChildListName() == aListName) {
+    return mAbsoluteContainer.RemoveFrame(this, aListName, aOldFrame);
+  }
   if (aListName) {
     return NS_ERROR_INVALID_ARG;
   }

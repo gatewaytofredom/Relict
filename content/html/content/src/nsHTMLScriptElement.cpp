@@ -338,6 +338,7 @@ public:
   virtual void SetScriptLineNumber(PRUint32 aLineNumber);
   virtual PRUint32 GetScriptLineNumber();
   virtual PRBool GetScriptAsync();
+  virtual PRBool GetScriptDeferred();
   virtual void SetIsParserInserted(PRBool aIsParserInserted);
   virtual PRBool GetIsParserInserted();
 
@@ -674,6 +675,14 @@ nsHTMLScriptElement::GetScriptAsync()
   PRBool async = PR_FALSE;
   GetAsync(&async);
   return async;
+}
+
+PRBool
+nsHTMLScriptElement::GetScriptDeferred()
+{
+  return mParserInserted &&
+         HasAttr(kNameSpaceID_None, nsHTMLAtoms::src) &&
+         HasAttr(kNameSpaceID_None, nsHTMLAtoms::defer);
 }
 
 void

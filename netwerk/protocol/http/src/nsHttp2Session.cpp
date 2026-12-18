@@ -241,7 +241,8 @@ nsHttp2Session::EncodeAndQueueStreamHeaders(nsHttp2Stream *stream)
   GetConnectionInfo(&ci);
 
   nsCString hpackBlock;
-  nsresult rv = nsHttp2Hpack::EncodeRequest(httpTrans->RequestHead(), ci, hpackBlock);
+  nsresult rv = nsHttp2Hpack::EncodeRequest(httpTrans->RequestHead(), ci,
+                                            stream->ReqHeaderBuf(), hpackBlock);
   NS_IF_RELEASE(ci);
   if (NS_FAILED(rv)) {
     return rv;

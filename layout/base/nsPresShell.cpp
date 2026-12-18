@@ -133,6 +133,7 @@
 #include "nsLayoutErrors.h"
 #include "nsLayoutUtils.h"
 #include "nsCSSRendering.h"
+#include "nsRZQuarterTurn.h"
 #ifdef NS_DEBUG
 #include "nsIFrameDebug.h"
 #endif
@@ -6119,25 +6120,21 @@ PresShell::Paint(nsIView              *aView,
       rzAnc = rzAnc->GetParent();
     }
     nsRect paintDirty = aDirtyRect;
+    PRInt32 rzTurns = 0;
     if (rzCount > 0) {
       aRenderingContext.PushState();
       PRInt32 rzi;
       for (rzi = rzCount - 1; rzi >= 0; rzi--) {
         nsIFrame* anc = rzFrames[rzi];
         if (anc == frame) {
-          aRenderingContext.Translate(NSToCoordRound(rzMats[rzi][4]),
-                                      NSToCoordRound(rzMats[rzi][5]));
-          if (0.0f == rzMats[rzi][1] && 0.0f == rzMats[rzi][2]) {
-            aRenderingContext.Scale(rzMats[rzi][0], rzMats[rzi][3]);
-          }
+          nsRZQuarterTurn::Transform(aRenderingContext, rzMats[rzi],
+                                     anc->GetSize());
+          rzTurns = nsRZQuarterTurn::FromMatrix(rzMats[rzi]);
         } else {
           nsPoint delta = frame->GetOffsetTo(anc);
           aRenderingContext.Translate(-delta.x, -delta.y);
-          aRenderingContext.Translate(NSToCoordRound(rzMats[rzi][4]),
-                                      NSToCoordRound(rzMats[rzi][5]));
-          if (0.0f == rzMats[rzi][1] && 0.0f == rzMats[rzi][2]) {
-            aRenderingContext.Scale(rzMats[rzi][0], rzMats[rzi][3]);
-          }
+          nsRZQuarterTurn::Transform(aRenderingContext, rzMats[rzi],
+                                     anc->GetSize());
           aRenderingContext.Translate(delta.x, delta.y);
         }
       }
@@ -6146,12 +6143,20 @@ PresShell::Paint(nsIView              *aView,
       paintDirty.UnionRect(paintDirty, nsRect(0, 0, sz.width, sz.height));
     }
 
+    nsRZQuarterTurn quarterTurn;
+    PRBool turned = rzTurns &&
+      quarterTurn.Begin(aRenderingContext,
+                        nsRect(nsPoint(0, 0), frame->GetSize()), rzTurns);
+
     rv = frame->Paint(mPresContext, aRenderingContext, paintDirty,
                       NS_FRAME_PAINT_LAYER_BACKGROUND);
     rv = frame->Paint(mPresContext, aRenderingContext, paintDirty,
                       NS_FRAME_PAINT_LAYER_FLOATS);
     rv = frame->Paint(mPresContext, aRenderingContext, paintDirty,
                       NS_FRAME_PAINT_LAYER_FOREGROUND);
+
+    if (turned)
+      quarterTurn.End(aRenderingContext);
 
     if (rzCount > 0)
       aRenderingContext.PopState();

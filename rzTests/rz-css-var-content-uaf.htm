@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>CSS var() content/quotes/counter lifetime test</title>
+<style>
+  :root {
+    --icon-label: "hello-from-var";
+    --quote-pair: "[" "]";
+  }
+  .item {
+    display: inline-block;
+  }
+  .item::before {
+    content: var(--icon-label);
+  }
+  .item-fb {
+    display: inline-block;
+  }
+  .item-fb::after {
+    content: var(--missing-var, "fallback-ok");
+  }
+  .quoted {
+    quotes: var(--quote-pair);
+  }
+</style>
+</head>
+<body>
+<div id="host"></div>
+<pre id="out"></pre>
+<script>
+(function () {
+  var out = [];
+  function log(s) { out.push(s); }
+  function assert(id, cond, msg) {
+    log((cond ? "PASS" : "FAIL") + " [" + id + "]: " + msg);
+  }
+
+  var host = document.getElementById("host");
+  var i;
+  for (i = 0; i < 40; i++) {
+    var el = document.createElement("span");
+    el.className = "item quoted";
+    host.appendChild(el);
+    var fb = document.createElement("span");
+    fb.className = "item-fb";
+    host.appendChild(fb);
+  }
+  var h = host.offsetHeight;
+  assert("var-content-layout", h > 0, "layout with content: var(...) succeeded (height=" + h + ")");
+
+  var first = host.firstChild;
+  var w1 = first.offsetWidth;
+  assert("var-content-width", w1 > 20, "generated ::before content: var(--icon-label) has width " + w1);
+
+  var second = first.nextSibling;
+  var w2 = second.offsetWidth;
+  assert("var-content-fallback-width", w2 > 20, "generated ::after fallback content has width " + w2);
+
+  document.getElementById("out").textContent = out.join("\n");
+})();
+</script>
+</body>
+</html>

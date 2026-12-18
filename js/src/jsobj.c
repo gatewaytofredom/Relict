@@ -3418,17 +3418,78 @@ obj_getOwnPropertyDescriptors(JSContext *cx, JSObject *obj, uintN argc,
     return JS_TRUE;
 }
 
+JSBool
+js_LockOwnProperties(JSContext *cx, JSObject *target, uintN addAttrs)
+{
+    JSScope *scope, *newscope;
+    JSScopeProperty *sprop;
+    uintN count, i;
+    jsid stackIds[32];
+    jsid *ids;
+    JSBool ok;
+
+    if (!OBJ_IS_NATIVE(target))
+        return JS_TRUE;
+
+    count = 0;
+    ids = stackIds;
+    ok = JS_TRUE;
+
+    JS_LOCK_OBJ(cx, target);
+    scope = OBJ_SCOPE(target);
+    for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+        if ((sprop->attrs & addAttrs) != addAttrs)
+            count++;
+    }
+    if (count == 0) {
+        JS_UNLOCK_SCOPE(cx, scope);
+        return JS_TRUE;
+    }
+    if (count > 32) {
+        ids = (jsid *) JS_malloc(cx, count * sizeof(jsid));
+        if (!ids) {
+            JS_UNLOCK_SCOPE(cx, scope);
+            return JS_FALSE;
+        }
+    }
+    i = 0;
+    for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
+        if ((sprop->attrs & addAttrs) != addAttrs)
+            ids[i++] = sprop->id;
+    }
+    newscope = js_GetMutableScope(cx, target);
+    if (!newscope) {
+        JS_UNLOCK_SCOPE(cx, scope);
+        ok = JS_FALSE;
+    } else {
+        for (i = 0; i < count; i++) {
+            sprop = SCOPE_GET_PROPERTY(newscope, ids[i]);
+            if (sprop) {
+                uintN effAdd = addAttrs;
+                if (sprop->attrs & (JSPROP_GETTER | JSPROP_SETTER))
+                    effAdd &= ~JSPROP_READONLY;
+                if ((sprop->attrs & effAdd) != effAdd) {
+                    if (!js_ChangeScopePropertyAttrs(cx, newscope, sprop,
+                                                     sprop->attrs | effAdd, 0,
+                                                     sprop->getter,
+                                                     sprop->setter)) {
+                        ok = JS_FALSE;
+                        break;
+                    }
+                }
+            }
+        }
+        JS_UNLOCK_SCOPE(cx, newscope);
+    }
+    if (ids != stackIds)
+        JS_free(cx, ids);
+    return ok;
+}
+
 static JSBool
 rz_LockProperties(JSContext *cx, JSObject *target, uintN addAttrs)
 {
-    if (OBJ_IS_NATIVE(target)) {
-        JSScope *scope = OBJ_SCOPE(target);
-        JSScopeProperty *sprop;
-        for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent) {
-            sprop->attrs |= addAttrs;
-        }
-    }
-    return JS_TRUE;
+    return js_LockOwnProperties(cx, target, addAttrs);
 }
 
 static JSBool

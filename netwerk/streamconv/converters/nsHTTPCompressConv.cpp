@@ -57,8 +57,8 @@
 
 typedef void* (*RZBrCreateFn)(void);
 typedef void (*RZBrDestroyFn)(void*);
-typedef int (*RZBrPushFn)(void*, const unsigned char*, PRUint32,
-                          PRUint32*, unsigned char*, PRUint32, PRUint32*);
+typedef int (*RZBrPushFn)(void*, const unsigned char*, size_t,
+                          size_t*, unsigned char*, size_t, size_t*);
 
 static PRLibrary* gRzBrLib = nsnull;
 static PRBool gRzBrTried = PR_FALSE;
@@ -470,10 +470,10 @@ nsHTTPCompressConv::decompress_brotli(nsIRequest *request, nsISupports *aContext
     remaining = aLen;
     for (;;)
     {
-        PRUint32 consumed = 0;
-        PRUint32 produced = 0;
-        int r = gRZBrPush(mBrotliDec, p, remaining, &consumed,
-                          mOutBuffer, mOutBufferLen, &produced);
+        size_t consumed = 0;
+        size_t produced = 0;
+        int r = gRZBrPush(mBrotliDec, p, (size_t)remaining, &consumed,
+                          mOutBuffer, (size_t)mOutBufferLen, &produced);
 
         if (r == -1)
             return NS_ERROR_FAILURE; /* corrupt brotli stream */
@@ -481,13 +481,13 @@ nsHTTPCompressConv::decompress_brotli(nsIRequest *request, nsISupports *aContext
         if (produced)
         {
             rv = do_OnDataAvailable(request, aContext, aSourceOffset,
-                                    (char *)mOutBuffer, produced);
+                                    (char *)mOutBuffer, (PRUint32)produced);
             if (NS_FAILED(rv))
                 return rv;
         }
 
         p += consumed;
-        remaining -= consumed;
+        remaining -= (PRUint32)consumed;
 
         if (r == 2)
         {

@@ -582,6 +582,8 @@ public:
   virtual void BeginUpdate(nsUpdateType aUpdateType);
   virtual void EndUpdate(nsUpdateType aUpdateType);
   virtual void BeginLoad();
+  // Called by the script loader after the last defer script has run.
+  void FinishDeferredScripts() { DispatchContentLoadedEvents(); }
   virtual void EndLoad();
   virtual void CharacterDataChanged(nsIContent* aContent,
                                     PRBool aAppend);

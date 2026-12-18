@@ -41,6 +41,7 @@
 #define nsFlexContainerFrame_h___
 
 #include "nsHTMLContainerFrame.h"
+#include "nsAbsoluteContainingBlock.h"
 
 class nsFlexContainerFrame : public nsHTMLContainerFrame
 {
@@ -49,6 +50,15 @@ public:
                                            nsIFrame** aNewFrame);
 
   // nsIFrame
+  NS_IMETHOD Destroy(nsPresContext* aPresContext);
+  NS_IMETHOD SetInitialChildList(nsPresContext* aPresContext,
+                                 nsIAtom*       aListName,
+                                 nsIFrame*      aChildList);
+  NS_IMETHOD ReplaceFrame(nsIAtom*  aListName,
+                          nsIFrame* aOldFrame,
+                          nsIFrame* aNewFrame);
+  virtual nsIAtom* GetAdditionalChildListName(PRInt32 aIndex) const;
+  virtual nsIFrame* GetFirstChild(nsIAtom* aListName) const;
   NS_IMETHOD Reflow(nsPresContext*          aPresContext,
                     nsHTMLReflowMetrics&     aDesiredSize,
                     const nsHTMLReflowState& aReflowState,
@@ -79,6 +89,10 @@ public:
 protected:
   nsFlexContainerFrame();
   virtual ~nsFlexContainerFrame();
+
+  // Absolutely positioned children of a positioned flex container. They are
+  // not flex items and live outside mFrames.
+  nsAbsoluteContainingBlock mAbsoluteContainer;
 };
 
 nsresult NS_NewFlexContainerFrame(nsIPresShell* aPresShell,

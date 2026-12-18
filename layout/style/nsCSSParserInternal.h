@@ -95,6 +95,9 @@ nsresult NS_NewCSSFontFaceRule(nsICSSRule** aInstancePtrResult,
                                const nsAString& aStyle);
 
 // Your basic top-down recursive descent style parser
+/* nsCSSParserValues.cpp */
+PRBool RZCalcToEdgeOffset(nsCSSValue& aValue);
+
 class CSSParserImpl : public nsICSSParser,
                       public nsICSSParser_MOZILLA_1_8_BRANCH {
 public:

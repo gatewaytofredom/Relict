@@ -3701,14 +3701,9 @@ IsTaggedTemplateSiteIIFE(JSParseNode *pn, JSParseNode **cookedOut,
 }
 
 static void
-FreezeTemplateArray(JSObject *obj)
+FreezeTemplateArray(JSContext *cx, JSObject *obj)
 {
-    if (OBJ_IS_NATIVE(obj)) {
-        JSScope *scope = OBJ_SCOPE(obj);
-        JSScopeProperty *sprop;
-        for (sprop = SCOPE_LAST_PROP(scope); sprop; sprop = sprop->parent)
-            sprop->attrs |= (JSPROP_READONLY | JSPROP_PERMANENT);
-    }
+    js_LockOwnProperties(cx, obj, JSPROP_READONLY | JSPROP_PERMANENT);
 }
 
 static JSBool
@@ -3762,8 +3757,8 @@ EmitTaggedTemplateSite(JSContext *cx, JSCodeGenerator *cg,
         JS_POP_TEMP_ROOT(cx, &tvr);
         return JS_FALSE;
     }
-    FreezeTemplateArray(rawObj);
-    FreezeTemplateArray(cookedObj);
+    FreezeTemplateArray(cx, rawObj);
+    FreezeTemplateArray(cx, cookedObj);
 
     objAtom = js_AtomizeObject(cx, cookedObj, 0);
     JS_POP_TEMP_ROOT(cx, &tvr);

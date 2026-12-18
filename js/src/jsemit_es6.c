@@ -236,11 +236,19 @@ MaybeEmitVarDecl(JSContext *cx, JSCodeGenerator *cg, JSOp prologOp,
     if ((js_CodeSpec[pn->pn_op].format & JOF_TYPEMASK) == JOF_CONST &&
         (!(cg->treeContext.flags & TCF_IN_FUNCTION) ||
          (cg->treeContext.flags & TCF_FUN_HEAVYWEIGHT))) {
-        /* Emit a prolog bytecode to predefine the variable. */
+        /*
+         * Emit a prolog bytecode to predefine the variable.  For lexical 'let'
+         * declarations, prologOp is the sentinel JSOP_NOP (1-byte op); never
+         * pass JSOP_NOP to EMIT_ATOM_INDEX_OP or the 2-byte atom index will be
+         * executed as arbitrary bytecode in the prolog.
+         */
+        JSOp emitOp = (prologOp == JSOP_DEFVAR || prologOp == JSOP_DEFCONST)
+                      ? prologOp
+                      : JSOP_DEFVAR;
         CG_SWITCH_TO_PROLOG(cg);
         if (!UpdateLineNumberNotes(cx, cg, pn))
             return JS_FALSE;
-        EMIT_ATOM_INDEX_OP(prologOp, atomIndex);
+        EMIT_ATOM_INDEX_OP(emitOp, atomIndex);
         CG_SWITCH_TO_MAIN(cg);
     }
 
@@ -438,7 +446,12 @@ EmitObjectRestDestructuring(JSContext *cx, JSCodeGenerator *cg,
         keyNode = pnProp->pn_left;
         if (js_Emit1(cx, cg, JSOP_DUP) < 0)
             return JS_FALSE;
-        if (keyNode->pn_type == TOK_NUMBER) {
+        if (keyNode->pn_type == TOK_LB) {
+            if (!js_EmitTree(cx, cg, keyNode->pn_kid))
+                return JS_FALSE;
+            if (js_Emit1(cx, cg, JSOP_DELELEM) < 0)
+                return JS_FALSE;
+        } else if (keyNode->pn_type == TOK_NUMBER) {
             if (!EmitNumberOp(cx, keyNode->pn_dval, cg))
                 return JS_FALSE;
             if (js_Emit1(cx, cg, JSOP_DELELEM) < 0)
@@ -574,7 +587,11 @@ EmitDestructuringOpsHelper(JSContext *cx, JSCodeGenerator *cg, JSParseNode *pn)
             JS_ASSERT(pn->pn_type == TOK_RC);
             JS_ASSERT(pn2->pn_type == TOK_COLON);
             pn3 = pn2->pn_left;
-            if (pn3->pn_type == TOK_NUMBER) {
+            if (pn3->pn_type == TOK_LB) {
+                /* ES6 computed property key in object destructuring: {[expr]: x} */
+                if (!js_EmitTree(cx, cg, pn3->pn_kid))
+                    return JS_FALSE;
+            } else if (pn3->pn_type == TOK_NUMBER) {
                 /*
                  * If we are emitting an object destructuring initialiser,
                  * annotate the index op with SRC_INITPROP so we know we are

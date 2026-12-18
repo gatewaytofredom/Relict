@@ -1,7 +1,7 @@
 {
   "file": "rz-net-http2-post.htm",
   "scheme": "h2",
-  "min_pass": 5,
+  "min_pass": 8,
   "proof": {
     "prefs": {
       "network.http.spdy.enabled.http2": false

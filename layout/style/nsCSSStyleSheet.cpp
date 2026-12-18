@@ -4326,7 +4326,11 @@ static PRBool SelectorMatches(RuleProcessorData &data,
     result = SelectorMatches(data, aSelector->mNegations, aStateMask,
                              aAttribute, aNegationIndex+1);
   }
-  if (result && (nsnull != aSelector->mNotList)) {
+  // A nonzero aAttribute or aStateMask asks whether a change could affect this
+  // selector, and the changing part is then assumed to match. Inside :not()
+  // that assumption would rule the selector out and suppress the restyle, so
+  // :not() is only evaluated for real matching.
+  if (result && (nsnull != aSelector->mNotList) && !aAttribute && !aStateMask) {
     for (nsCSSSelectorList* notItem = aSelector->mNotList; notItem;
          notItem = notItem->mNext) {
       if (RZSelectorMatchesChain(data, notItem->mSelectors, aStateMask, aAttribute)) {

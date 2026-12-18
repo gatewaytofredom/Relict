@@ -191,7 +191,7 @@ jobs:
           sys.path.insert(0, "scripts")
           import release
           ver = sys.argv[1]
-          notes = release.extract_changelog_section(ver) or ("RetroZilla " + ver)
+          notes = release.extract_changelog_section(ver) or ("Relict " + ver)
           print(notes)
           PY
 
@@ -210,5 +210,5 @@ jobs:
             dist/final/SHA256SUMS.txt \
             --draft \
             $EXTRA \
-            --title "RetroZilla ${{ needs.verify-tag.outputs.version }}" \
+            --title "Relict ${{ needs.verify-tag.outputs.version }}" \
             --notes-file dist/release-notes.md

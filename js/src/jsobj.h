@@ -611,6 +611,9 @@ js_IsExtensibleObject(JSContext *cx, JSObject *obj);
 extern JSBool
 js_PreventExtensionsObject(JSContext *cx, JSObject *obj);
 
+extern JSBool
+js_LockOwnProperties(JSContext *cx, JSObject *target, uintN addAttrs);
+
 JS_END_EXTERN_C
 
 #endif /* jsobj_h___ */

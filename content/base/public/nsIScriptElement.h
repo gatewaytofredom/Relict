@@ -78,6 +78,8 @@ public:
   virtual PRUint32 GetScriptLineNumber() = 0;
 
   virtual PRBool GetScriptAsync() { return PR_FALSE; }
+  /* Parser-inserted external script with a defer attribute. */
+  virtual PRBool GetScriptDeferred() { return PR_FALSE; }
   virtual void SetIsParserInserted(PRBool aIsParserInserted) {}
   virtual PRBool GetIsParserInserted() { return PR_FALSE; }
 };

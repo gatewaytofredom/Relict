@@ -1205,60 +1205,73 @@ AsyncThrowWrapper(JSContext *cx, JSObject *obj, uintN argc,
 static JSBool
 AsyncStep(JSContext *cx, JSObject *box, JSBool isThrow, jsval arg)
 {
-    jsval genVal, outPromVal, stepRes, doneVal, val, valProm, exn, thenArgs[2], dummy;
+    jsval genVal, outPromVal, doneVal, exn, thenArgs[2], dummy;
+    jsval roots[4]; /* 0: box, 1: stepRes, 2: val, 3: valProm */
     JSObject *genObj, *outProm, *stepObj;
     JSFunction *fNext, *fThrow;
+    JSTempValueRooter tvr;
+    JSBool ok = JS_FALSE;
+
+    roots[0] = OBJECT_TO_JSVAL(box);
+    roots[1] = JSVAL_VOID;
+    roots[2] = JSVAL_VOID;
+    roots[3] = JSVAL_VOID;
+    JS_PUSH_TEMP_ROOT(cx, 4, roots, &tvr);
 
     JS_GetReservedSlot(cx, box, 0, &genVal);
     JS_GetReservedSlot(cx, box, 1, &outPromVal);
     genObj = JSVAL_TO_OBJECT(genVal);
     outProm = JSVAL_TO_OBJECT(outPromVal);
 
-    stepRes = JSVAL_VOID;
     if (!JS_CallFunctionName(cx, genObj, isThrow ? "throw" : "next",
-                             1, &arg, &stepRes)) {
+                             1, &arg, &roots[1])) {
         if (JS_IsExceptionPending(cx) && JS_GetPendingException(cx, &exn)) {
             JS_ClearPendingException(cx);
-            return PromiseReject(cx, outProm, exn);
+            ok = PromiseReject(cx, outProm, exn);
+            goto out;
         }
-        return PromiseReject(cx, outProm, JSVAL_VOID);
+        ok = PromiseReject(cx, outProm, JSVAL_VOID);
+        goto out;
     }
 
-    if (JSVAL_IS_PRIMITIVE(stepRes))
-        return PromiseResolve(cx, outProm, stepRes);
+    if (JSVAL_IS_PRIMITIVE(roots[1])) {
+        ok = PromiseResolve(cx, outProm, roots[1]);
+        goto out;
+    }
 
-    stepObj = JSVAL_TO_OBJECT(stepRes);
+    stepObj = JSVAL_TO_OBJECT(roots[1]);
     doneVal = JSVAL_FALSE;
-    val = JSVAL_VOID;
     JS_GetProperty(cx, stepObj, "done", &doneVal);
-    JS_GetProperty(cx, stepObj, "value", &val);
+    JS_GetProperty(cx, stepObj, "value", &roots[2]);
 
     if (doneVal == JSVAL_TRUE) {
-        return PromiseResolve(cx, outProm, val);
+        ok = PromiseResolve(cx, outProm, roots[2]);
+        goto out;
     }
 
     if (!JS_EnterLocalRootScope(cx))
-        return JS_FALSE;
-    if (!promise_resolve_static(cx, NULL, 1, &val, &valProm)) {
+        goto out;
+    if (!promise_resolve_static(cx, NULL, 1, &roots[2], &roots[3])) {
         JS_LeaveLocalRootScope(cx);
-        return JS_FALSE;
+        goto out;
     }
 
     fNext = JS_NewFunction(cx, AsyncNextWrapper, 1, JSFUN_BOUND_METHOD, box, NULL);
     fThrow = JS_NewFunction(cx, AsyncThrowWrapper, 1, JSFUN_BOUND_METHOD, box, NULL);
     if (!fNext || !fThrow) {
         JS_LeaveLocalRootScope(cx);
-        return JS_FALSE;
+        goto out;
     }
 
     thenArgs[0] = OBJECT_TO_JSVAL(JS_GetFunctionObject(fNext));
     thenArgs[1] = OBJECT_TO_JSVAL(JS_GetFunctionObject(fThrow));
-    {
-        JSBool callOk = JS_CallFunctionName(cx, JSVAL_TO_OBJECT(valProm), "then",
-                                            2, thenArgs, &dummy);
-        JS_LeaveLocalRootScope(cx);
-        return callOk;
-    }
+    ok = JS_CallFunctionName(cx, JSVAL_TO_OBJECT(roots[3]), "then",
+                             2, thenArgs, &dummy);
+    JS_LeaveLocalRootScope(cx);
+
+out:
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 static JSBool
@@ -1266,6 +1279,9 @@ rz_AsyncRunner(JSContext *cx, JSObject *obj, uintN argc,
                jsval *argv, jsval *rval)
 {
     JSObject *outProm, *box;
+    jsval boxVal;
+    JSTempValueRooter tvr;
+    JSBool ok;
 
     if (argc < 1 || JSVAL_IS_PRIMITIVE(argv[0])) {
         JS_ReportError(cx, "__rzAsync requires a generator");
@@ -1279,10 +1295,14 @@ rz_AsyncRunner(JSContext *cx, JSObject *obj, uintN argc,
     box = JS_NewObject(cx, &promise_helper_class, NULL, NULL);
     if (!box)
         return JS_FALSE;
+    boxVal = OBJECT_TO_JSVAL(box);
+    JS_PUSH_SINGLE_TEMP_ROOT(cx, boxVal, &tvr);
     JS_SetReservedSlot(cx, box, 0, argv[0]);
     JS_SetReservedSlot(cx, box, 1, OBJECT_TO_JSVAL(outProm));
 
-    return AsyncStep(cx, box, JS_FALSE, JSVAL_VOID);
+    ok = AsyncStep(cx, box, JS_FALSE, JSVAL_VOID);
+    JS_POP_TEMP_ROOT(cx, &tvr);
+    return ok;
 }
 
 JSObject *

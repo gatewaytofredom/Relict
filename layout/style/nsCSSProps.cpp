@@ -166,7 +166,9 @@ static const CSSPropertyAlias gAliases[] = {
   { "column-width", eCSSProperty__moz_column_width },
   { "-webkit-column-width", eCSSProperty__moz_column_width },
   { "-webkit-columns", eCSSProperty_columns },
-  { "-webkit-text-decoration-color", eCSSProperty_text_decoration_color }
+  { "-webkit-text-decoration-color", eCSSProperty_text_decoration_color },
+  { "background-position-x", eCSSProperty_background_x_position },
+  { "background-position-y", eCSSProperty_background_y_position }
   // Don't forget to update the sizeof in CSSPropertyAlias above with the
   // longest string when you add stuff here.
 };

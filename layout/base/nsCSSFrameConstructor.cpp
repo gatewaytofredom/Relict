@@ -2366,16 +2366,31 @@ nsCSSFrameConstructor::CreateGeneratedContentFrame(nsFrameConstructorState& aSta
     nsIFrame*     containerFrame;
     nsFrameItems  childFrames;
 
-    if (NS_STYLE_DISPLAY_BLOCK ==
-        pseudoStyleContext->GetStyleDisplay()->mDisplay) {
+    const nsStyleDisplay* disp = pseudoStyleContext->GetStyleDisplay();
+    // The out-of-flow list this pseudo-element belongs in, if any.
+    PRBool isOutOfFlow =
+      (disp->IsFloating() && aState.mFloatedItems.containingBlock) ||
+      (NS_STYLE_POSITION_ABSOLUTE == disp->mPosition &&
+       aState.mAbsoluteItems.containingBlock) ||
+      (NS_STYLE_POSITION_FIXED == disp->mPosition &&
+       aState.mFixedItems.containingBlock);
+    nsIFrame* geometricParent =
+      isOutOfFlow ? aState.GetGeometricParent(disp, aFrame) : aFrame;
+
+    if (isOutOfFlow && disp->IsFloating()) {
+      NS_NewFloatingItemWrapperFrame(mPresShell, &containerFrame);
+    } else if (isOutOfFlow) {
+      NS_NewAbsoluteItemWrapperFrame(mPresShell, &containerFrame);
+    } else if (NS_STYLE_DISPLAY_BLOCK == disp->mDisplay) {
       NS_NewBlockFrame(mPresShell, &containerFrame);
     } else {
       NS_NewInlineFrame(mPresShell, &containerFrame);
     }        
-    InitAndRestoreFrame(aState, aContent, aFrame, pseudoStyleContext, nsnull,
-                        containerFrame);
-    // XXXbz should we be passing in a non-null aContentParentFrame?
-    nsHTMLContainerFrame::CreateViewForFrame(containerFrame, nsnull, PR_FALSE);
+    InitAndRestoreFrame(aState, aContent, geometricParent, pseudoStyleContext,
+                        nsnull, containerFrame);
+    nsHTMLContainerFrame::CreateViewForFrame(containerFrame,
+                                             isOutOfFlow ? aFrame : nsnull,
+                                             PR_FALSE);
 
     // Mark the frame as being associated with generated content
     containerFrame->AddStateBits(NS_FRAME_GENERATED_CONTENT);
@@ -2409,6 +2424,31 @@ nsCSSFrameConstructor::CreateGeneratedContentFrame(nsFrameConstructorState& aSta
       containerFrame->SetInitialChildList(aState.mPresContext, nsnull, childFrames.childList);
     }
     *aResult = containerFrame;
+
+    if (isOutOfFlow) {
+      // Callers put *aResult in the flow, so hand them a placeholder.
+      nsIFrame* placeholderFrame;
+      if (NS_FAILED(CreatePlaceholderFrameFor(mPresShell, aState.mPresContext,
+                                              aState.mFrameManager, aContent,
+                                              containerFrame,
+                                              pseudoStyleContext, aFrame,
+                                              &placeholderFrame))) {
+        CleanupFrameReferences(aState.mPresContext, aState.mFrameManager,
+                               containerFrame);
+        containerFrame->Destroy(aState.mPresContext);
+        *aResult = nsnull;
+        return PR_FALSE;
+      }
+      placeholderFrame->AddStateBits(NS_FRAME_GENERATED_CONTENT);
+      if (disp->IsFloating()) {
+        aState.mFloatedItems.AddChild(containerFrame);
+      } else if (NS_STYLE_POSITION_FIXED == disp->mPosition) {
+        aState.mFixedItems.AddChild(containerFrame);
+      } else {
+        aState.mAbsoluteItems.AddChild(containerFrame);
+      }
+      *aResult = placeholderFrame;
+    }
     return PR_TRUE;
   }
 
