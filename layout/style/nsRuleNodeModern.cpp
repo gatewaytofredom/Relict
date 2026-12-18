@@ -71,6 +71,11 @@ nscoord CalcLength(const nsCSSValue& aValue,
   }
   // Common code for all units other than pixels:
   aInherited = PR_TRUE;
+  if (unit >= eCSSUnit_ViewportWidth && unit <= eCSSUnit_ViewportMax) {
+    // Computed values now depend on the viewport, so a resize has to
+    // recompute styles, exactly as for viewport media queries.
+    aPresContext->SetHasViewportMediaQueries(PR_TRUE);
+  }
   const nsFont* font;
   if (aStyleContext) {
     font = &aStyleContext->GetStyleFont()->mFont;
