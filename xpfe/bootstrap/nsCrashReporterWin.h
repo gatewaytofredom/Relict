@@ -318,7 +318,7 @@ RZ_UnhandledExceptionFilter(EXCEPTION_POINTERS *aEx)
                      (unsigned long)(ms.dwAvailPhys / (1024u * 1024u)),
                      (unsigned long)(ms.dwTotalPhys / (1024u * 1024u)),
                      ::GetSystemMetrics(0x1000) ? 1 : 0);
-    if (gRZStartUrl[0]) {
+    if (gRZAutoSend && gRZStartUrl[0]) {
       pos += _snprintf(report + pos, sizeof(report) - pos - 1,
                        "URL: %s\r\n", gRZStartUrl);
     }
@@ -468,8 +468,9 @@ RZ_InstallCrashReporter(void)
     }
   }
 
-  /* Capture any http(s) URL passed on the command line (no local file paths). */
-  {
+  /* Capture startup http(s) URL (without query/fragment) only in automated QA
+     mode (crash-autosend.txt present), never in public user crash reports. */
+  if (gRZAutoSend) {
     const char *cl = ::GetCommandLineA();
     if (cl) {
       const char *u = strstr(cl, "https://");
@@ -477,6 +478,7 @@ RZ_InstallCrashReporter(void)
       if (u) {
         int j = 0;
         while (u[j] && u[j] != ' ' && u[j] != '"' && u[j] != '\t' &&
+               u[j] != '?' && u[j] != '#' &&
                j < (int)sizeof(gRZStartUrl) - 1) {
           gRZStartUrl[j] = u[j];
           ++j;
