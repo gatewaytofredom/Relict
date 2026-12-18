@@ -42,6 +42,9 @@
 #include "nsMemory.h"
 #include <math.h>
 #include <string.h>
+#ifdef XP_WIN
+#include <windows.h>
+#endif
 
 /* Larger boxes are left unrotated: the pixel copies would be too slow. */
 static const nscoord kMaxSide = 256;
@@ -87,6 +90,86 @@ nsRZQuarterTurn::FromMatrix(const float aMatrix[6])
   return 0;
 }
 
+/* Rotate the n x n pixel block at data by aTurns quarter turns clockwise. */
+static PRBool
+RotateSquare(PRUint8* aData, PRInt32 aStride, PRInt32 n, PRInt32 bpp,
+             PRInt32 aTurns)
+{
+  PRUint8* copy = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(n * n * bpp));
+  if (!copy) {
+    return PR_FALSE;
+  }
+  PRInt32 x, y;
+  for (y = 0; y < n; ++y) {
+    memcpy(copy + y * n * bpp, aData + y * aStride, n * bpp);
+  }
+  for (y = 0; y < n; ++y) {
+    for (x = 0; x < n; ++x) {
+      PRInt32 sx, sy;
+      if (1 == aTurns) {
+        sx = y;
+        sy = n - 1 - x;
+      } else if (2 == aTurns) {
+        sx = n - 1 - x;
+        sy = n - 1 - y;
+      } else {
+        sx = n - 1 - y;
+        sy = x;
+      }
+      memcpy(aData + y * aStride + x * bpp, copy + (sy * n + sx) * bpp, bpp);
+    }
+  }
+  nsMemory::Free(copy);
+  return PR_TRUE;
+}
+
+#ifdef XP_WIN
+/* nsDrawingSurfaceWin::Lock returns the wrong rows of a partial region on
+   Windows 98, so copy just the square through a top-down DIB section. */
+PRBool
+nsRZQuarterTurn::Turn(nsIRenderingContext& aRC, PRInt32 aTurns)
+{
+  void* native = nsnull;
+  aRC.RetrieveCurrentNativeGraphicData(&native);
+  HDC dc = NS_STATIC_CAST(HDC, native);
+  if (!dc) {
+    return PR_FALSE;
+  }
+  PRInt32 n = mSquare.width;
+  BITMAPINFO info;
+  memset(&info, 0, sizeof(info));
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = n;
+  info.bmiHeader.biHeight = -n;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nsnull;
+  HDC memDC = ::CreateCompatibleDC(dc);
+  HBITMAP bitmap = ::CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits,
+                                      NULL, 0);
+  PRBool turned = PR_FALSE;
+  if (memDC && bitmap && bits) {
+    HGDIOBJ old = ::SelectObject(memDC, bitmap);
+    if (::BitBlt(memDC, 0, 0, n, n, dc, mSquare.x, mSquare.y, SRCCOPY)) {
+      ::GdiFlush();
+      if (RotateSquare(NS_STATIC_CAST(PRUint8*, bits), n * 4, n, 4, aTurns)) {
+        turned = ::BitBlt(dc, mSquare.x, mSquare.y, n, n, memDC, 0, 0,
+                          SRCCOPY) ? PR_TRUE : PR_FALSE;
+      }
+    }
+    ::SelectObject(memDC, old);
+  }
+  if (bitmap) {
+    ::DeleteObject(bitmap);
+  }
+  if (memDC) {
+    ::DeleteDC(memDC);
+  }
+  return turned;
+}
+#else
 PRBool
 nsRZQuarterTurn::Turn(nsIRenderingContext& aRC, PRInt32 aTurns)
 {
@@ -104,38 +187,14 @@ nsRZQuarterTurn::Turn(nsIRenderingContext& aRC, PRInt32 aTurns)
   }
   PRBool turned = PR_FALSE;
   PRInt32 bpp = widthBytes / n;
-  PRUint8* copy = nsnull;
   if (bits && bpp > 0) {
-    copy = NS_STATIC_CAST(PRUint8*, nsMemory::Alloc(n * n * bpp));
-  }
-  if (copy) {
-    PRUint8* data = NS_STATIC_CAST(PRUint8*, bits);
-    PRInt32 x, y;
-    for (y = 0; y < n; ++y) {
-      memcpy(copy + y * n * bpp, data + y * stride, n * bpp);
-    }
-    for (y = 0; y < n; ++y) {
-      for (x = 0; x < n; ++x) {
-        PRInt32 sx, sy;
-        if (1 == aTurns) {
-          sx = y;
-          sy = n - 1 - x;
-        } else if (2 == aTurns) {
-          sx = n - 1 - x;
-          sy = n - 1 - y;
-        } else {
-          sx = n - 1 - y;
-          sy = x;
-        }
-        memcpy(data + y * stride + x * bpp, copy + (sy * n + sx) * bpp, bpp);
-      }
-    }
-    nsMemory::Free(copy);
-    turned = PR_TRUE;
+    turned = RotateSquare(NS_STATIC_CAST(PRUint8*, bits), stride, n, bpp,
+                          aTurns);
   }
   surface->Unlock();
   return turned;
 }
+#endif
 
 PRBool
 nsRZQuarterTurn::Begin(nsIRenderingContext& aRC, const nsRect& aBox,
@@ -170,32 +229,34 @@ nsRZQuarterTurn::Begin(nsIRenderingContext& aRC, const nsRect& aBox,
     return PR_FALSE;
   }
 
-  /* Turn backwards now so that End() restores the background.  The clip has
-     to cover the whole square, because painting lands in its mirror image. */
-  if (!Turn(aRC, 4 - aTurns)) {
-    return PR_FALSE;
-  }
-  mTurns = aTurns;
   /* the square in the context's coordinates */
   float tx = 0.0f, ty = 0.0f, sx = 1.0f, sy = 1.0f;
   transform->GetTranslation(&tx, &ty);
   transform->TransformNoXLate(&sx, &sy);
   if (sx <= 0.0f || sy <= 0.0f) {
-    Turn(aRC, mTurns);
     return PR_FALSE;
   }
   nsRect clip(nscoord(floor((mSquare.x - tx) / sx)),
               nscoord(floor((mSquare.y - ty) / sy)),
               nscoord(ceil(mSquare.width / sx)),
               nscoord(ceil(mSquare.height / sy)));
+  /* The clip has to cover the whole square, because painting lands in its
+     mirror image. */
   aRC.PushState();
   aRC.SetClipRect(clip, nsClipCombine_kReplace);
+
+  /* Turn backwards now so that End() restores the background. */
+  if (!Turn(aRC, 4 - aTurns)) {
+    aRC.PopState();
+    return PR_FALSE;
+  }
+  mTurns = aTurns;
   return PR_TRUE;
 }
 
 void
 nsRZQuarterTurn::End(nsIRenderingContext& aRC)
 {
-  aRC.PopState();
   Turn(aRC, mTurns);
+  aRC.PopState();
 }
