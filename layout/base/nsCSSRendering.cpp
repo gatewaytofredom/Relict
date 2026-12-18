@@ -3939,7 +3939,20 @@ RZPaintBoxShadows(nsPresContext* aPresContext,
         }
       }
 
-      if (item->mBlurRadius <= 0) {
+      PRBool hardEdge = (item->mBlurRadius <= 0);
+#ifndef MOZ_CAIRO_GFX
+      /* The GTK and GDI backends draw translucent colors opaque, which turns
+         a soft blur into a solid slab.  Keep just the half-intensity outline
+         (the unblurred rect), and drop shadows that are mostly transparent. */
+      if (!hardEdge) {
+        if (baseAlpha < 128) {
+          continue;
+        }
+        hardEdge = PR_TRUE;
+      }
+#endif
+
+      if (hardEdge) {
         aRenderingContext.SetColor(shadowColor);
         RZFillRectExcluding(aPresContext, aRenderingContext,
                             shadowRect, aBorderArea, shadowRadii);
@@ -3984,6 +3997,16 @@ RZPaintBoxShadows(nsPresContext* aPresContext,
       aRenderingContext.SetClipRect(paddingBox, nsClipCombine_kIntersect);
 
       PRInt32 steps = (item->mBlurRadius > 0) ? kBlurSteps : 1;
+#ifndef MOZ_CAIRO_GFX
+      /* Same opaque-blending limit as for outer shadows above. */
+      if (steps > 1) {
+        if (baseAlpha < 128) {
+          aRenderingContext.PopState();
+          continue;
+        }
+        steps = 1;
+      }
+#endif
       PRUint8 stepAlpha = (steps > 1) ? (PRUint8)(baseAlpha / steps) : baseAlpha;
       if (steps > 1 && 0 == stepAlpha) {
         stepAlpha = 1;
