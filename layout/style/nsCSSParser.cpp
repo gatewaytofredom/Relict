@@ -4306,8 +4306,7 @@ PRBool CSSParserImpl::ParseProperty(nsresult& aErrorCode,
 
   // Strip out properties we use internally. These properties are used
   // by compound property parsing routines (e.g. "background-position").
-  case eCSSProperty_background_x_position:
-  case eCSSProperty_background_y_position:
+  // background-position-x/-y are not among them: pages may set them.
   case eCSSProperty_margin_end_value:
   case eCSSProperty_margin_left_value:
   case eCSSProperty_margin_right_value:
@@ -4548,7 +4547,8 @@ PRBool CSSParserImpl::ParseSingleValueProperty(nsresult& aErrorCode,
   case eCSSProperty_background_x_position: // for internal use
   case eCSSProperty_background_y_position: // for internal use
     return ParseVariant(aErrorCode, aValue, VARIANT_HKLP,
-                        kBackgroundXYPositionKTable);
+                        kBackgroundXYPositionKTable) &&
+           RZCalcToEdgeOffset(aValue);
   case eCSSProperty_binding:
     return ParseVariant(aErrorCode, aValue, VARIANT_HUO, nsnull);
   case eCSSProperty_border_collapse:

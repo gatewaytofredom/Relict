@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla restyled select boxes</title>
+<style>
+select { font: 16px sans-serif; border: 1px solid #000; padding: 7px 11px; display: inline-block; }
+.none { -webkit-appearance: none; appearance: none; }
+.minh { min-height: 24px; }
+.tall { min-height: 60px; }
+</style>
+</head>
+<body>
+<select id="native"><option>Option text</option></select>
+<select id="none" class="none"><option>Option text</option></select>
+<select id="minh" class="none minh"><option>Option text</option></select>
+<select id="tall" class="none tall"><option>Option text</option></select>
+<div id="probe"></div>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  function el(id) { return document.getElementById(id); }
+  window.onload = function() {
+    var nativeW = el("native").offsetWidth, noneW = el("none").offsetWidth;
+    emit(nativeW - noneW >= 8, "select-appearance-none-no-button",
+         "native " + nativeW + " restyled " + noneW);
+    var h = el("none").offsetHeight;
+    emit(el("minh").offsetHeight === h, "select-min-height-never-shrinks",
+         el("minh").offsetHeight + " want " + h);
+    emit(el("tall").offsetHeight === 60, "select-min-height-grows",
+         el("tall").offsetHeight + " want 60");
+
+    var s = el("probe").style;
+    function accepts(prop, value) {
+      s.cssText = "";
+      s.setProperty(prop, value, "");
+      return s.getPropertyValue(prop) !== "";
+    }
+    emit(accepts("background-position", "calc(100% - 4px) center"),
+         "bg-position-calc-edge", s.cssText);
+    emit(accepts("background-position-x", "calc(100% - 4px)"),
+         "bg-position-x-calc-edge", s.cssText);
+    emit(accepts("background-position-y", "3px"), "bg-position-y", s.cssText);
+    emit(!accepts("background-position", "calc(50% - 4px) center"),
+         "bg-position-unsupported-calc-rejected", s.cssText);
+  };
+})();
+</script>
+</body>
+</html>

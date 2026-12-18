@@ -76,6 +76,11 @@
 #include "nsVoidArray.h"
 #include "nsColor.h"
 
+/* nsRuleNode: resolves font and viewport relative lengths. */
+extern nscoord CalcLength(const nsCSSValue& aValue, const nsFont* aFont,
+                          nsStyleContext* aStyleContext,
+                          nsPresContext* aPresContext, PRBool& aInherited);
+
 #define BORDER_FULL    0        //entire side
 #define BORDER_INSIDE  1        //inside half
 #define BORDER_OUTSIDE 2        //outside half
@@ -2798,7 +2803,7 @@ static float RZGradientAngleToRadians(const nsCSSValue& aValue)
    units.  auto (Enumerated) returns the image's intrinsic size. */
 static nscoord
 RZResolveBgSize(const nsCSSValue& aValue, nscoord aArea, nscoord aImageSize,
-                float aP2T)
+                float aP2T, nsIFrame* aForFrame)
 {
   if (eCSSUnit_Percent == aValue.GetUnit()) {
     return (nscoord)((float)aArea * aValue.GetPercentValue());
@@ -2806,10 +2811,41 @@ RZResolveBgSize(const nsCSSValue& aValue, nscoord aArea, nscoord aImageSize,
   if (eCSSUnit_Pixel == aValue.GetUnit()) {
     return NSFloatPixelsToTwips(aValue.GetFloatValue(), aP2T);
   }
-  if (aValue.IsLengthUnit()) {
+  if (aValue.IsFixedLengthUnit()) {
     return aValue.GetLengthTwips();
   }
+  if (aValue.IsLengthUnit() && aForFrame) {
+    /* em, rem and friends */
+    PRBool inherited = PR_FALSE;
+    return CalcLength(aValue, nsnull, aForFrame->GetStyleContext(),
+                      aForFrame->GetPresContext(), inherited);
+  }
   return aImageSize; /* auto and anything else */
+}
+
+/* DrawTile only stamps an image at its own size on the native backends, so a
+   single (no-repeat) tile that background-size has resized is drawn with
+   DrawImage, which scales. */
+static void
+RZDrawBackgroundTile(nsIRenderingContext& aRC, imgIContainer* aImage,
+                     float aP2T, nscoord aX, nscoord aY,
+                     nscoord aTileWidth, nscoord aTileHeight, PRIntn aRepeat,
+                     const nsRect& aDrawRect)
+{
+  PRInt32 w = 0, h = 0;
+  aImage->GetWidth(&w);
+  aImage->GetHeight(&h);
+  nsRect src(0, 0, NSIntPixelsToTwips(w, aP2T), NSIntPixelsToTwips(h, aP2T));
+  if (NS_STYLE_BG_REPEAT_OFF != aRepeat ||
+      (src.width == aTileWidth && src.height == aTileHeight)) {
+    nsRect drawRect(aDrawRect);
+    aRC.DrawTile(aImage, aX, aY, &drawRect);
+    return;
+  }
+  aRC.PushState();
+  aRC.SetClipRect(aDrawRect, nsClipCombine_kIntersect);
+  aRC.DrawImage(aImage, src, nsRect(aX, aY, aTileWidth, aTileHeight));
+  aRC.PopState();
 }
 
 struct RZGradientSpec {
@@ -2929,9 +2965,9 @@ RZBuildGradientSpec(nsPresContext* aPresContext, const nsRect& aArea,
         atArr->Item(0).GetStringValue(tag);
         if (tag.EqualsLiteral("at")) {
           aOut.cx = (float)aArea.x +
-            (float)RZResolveBgSize(atArr->Item(1), aArea.width, aArea.width / 2, p2t);
+            (float)RZResolveBgSize(atArr->Item(1), aArea.width, aArea.width / 2, p2t, nsnull);
           aOut.cy = (float)aArea.y +
-            (float)RZResolveBgSize(atArr->Item(2), aArea.height, aArea.height / 2, p2t);
+            (float)RZResolveBgSize(atArr->Item(2), aArea.height, aArea.height / 2, p2t, nsnull);
           i++;
         }
       }
@@ -3568,9 +3604,9 @@ RZPaintMaskedBackground(nsPresContext* aPresContext,
     if (eCSSUnit_Array == ms.GetUnit()) {
       nsCSSValue::Array* msa = ms.GetArrayValue();
       if (msa && msa->Count() >= 1) {
-        wantW = RZResolveBgSize(msa->Item(0), aClipArea.width, imgW, p2t);
+        wantW = RZResolveBgSize(msa->Item(0), aClipArea.width, imgW, p2t, aForFrame);
         if (msa->Count() >= 2) {
-          wantH = RZResolveBgSize(msa->Item(1), aClipArea.height, imgH, p2t);
+          wantH = RZResolveBgSize(msa->Item(1), aClipArea.height, imgH, p2t, aForFrame);
         }
         else if (eCSSUnit_Enumerated != msa->Item(0).GetUnit()) {
           if (imgW > 0) {
@@ -4256,9 +4292,17 @@ RZPaintBackgroundLayer(nsPresContext* aPresContext,
     if (eCSSUnit_Array == bs.GetUnit()) {
       nsCSSValue::Array* bsa = bs.GetArrayValue();
       if (bsa && bsa->Count() >= 1) {
-        wantW = RZResolveBgSize(bsa->Item(0), areaW, imageSize.width, p2t);
+        wantW = RZResolveBgSize(bsa->Item(0), areaW, imageSize.width, p2t, aForFrame);
         if (bsa->Count() >= 2) {
-          wantH = RZResolveBgSize(bsa->Item(1), areaH, imageSize.height, p2t);
+          wantH = RZResolveBgSize(bsa->Item(1), areaH, imageSize.height, p2t, aForFrame);
+          if (eCSSUnit_Enumerated == bsa->Item(1).GetUnit() &&
+              eCSSUnit_Enumerated != bsa->Item(0).GetUnit() && imageSize.width > 0) {
+            wantH = (nscoord)((float)imageSize.height * wantW / imageSize.width); /* <w> auto */
+          }
+          else if (eCSSUnit_Enumerated == bsa->Item(0).GetUnit() &&
+                   eCSSUnit_Enumerated != bsa->Item(1).GetUnit() && imageSize.height > 0) {
+            wantW = (nscoord)((float)imageSize.width * wantH / imageSize.height); /* auto <h> */
+          }
         }
         else if (eCSSUnit_Enumerated != bsa->Item(0).GetUnit()) {
           if (imageSize.width > 0) {
@@ -4336,7 +4380,8 @@ RZPaintBackgroundLayer(nsPresContext* aPresContext,
   nsRect tileRect(x0, y0, (x1 - x0), (y1 - y0));
   nsRect drawRect;
   if (drawRect.IntersectRect(tileRect, layerDirty)) {
-    aRC.DrawTile(image, x0, y0, &drawRect);
+    RZDrawBackgroundTile(aRC, image, p2t, x0, y0, tileWidth, tileHeight,
+                         repeat, drawRect);
   }
 }
 
@@ -4580,9 +4625,17 @@ nsCSSRendering::PaintBackgroundWithSC(nsPresContext* aPresContext,
     if (eCSSUnit_Array == bs.GetUnit()) {
       nsCSSValue::Array* bsa = bs.GetArrayValue();
       if (bsa && bsa->Count() >= 1) {
-        wantW = RZResolveBgSize(bsa->Item(0), areaW, imageSize.width, p2t);
+        wantW = RZResolveBgSize(bsa->Item(0), areaW, imageSize.width, p2t, aForFrame);
         if (bsa->Count() >= 2) {
-          wantH = RZResolveBgSize(bsa->Item(1), areaH, imageSize.height, p2t);
+          wantH = RZResolveBgSize(bsa->Item(1), areaH, imageSize.height, p2t, aForFrame);
+          if (eCSSUnit_Enumerated == bsa->Item(1).GetUnit() &&
+              eCSSUnit_Enumerated != bsa->Item(0).GetUnit() && imageSize.width > 0) {
+            wantH = (nscoord)((float)imageSize.height * wantW / imageSize.width); /* <w> auto */
+          }
+          else if (eCSSUnit_Enumerated == bsa->Item(0).GetUnit() &&
+                   eCSSUnit_Enumerated != bsa->Item(1).GetUnit() && imageSize.height > 0) {
+            wantW = (nscoord)((float)imageSize.width * wantH / imageSize.height); /* auto <h> */
+          }
         }
         else if (eCSSUnit_Enumerated != bsa->Item(0).GetUnit()) {
           /* one non-auto value: preserve the image aspect ratio */
@@ -4916,7 +4969,9 @@ nsCSSRendering::PaintBackgroundWithSC(nsPresContext* aPresContext,
   nsRect drawRect;
 
   if (drawRect.IntersectRect(tileRect, dirtyRect))
-    aRenderingContext.DrawTile(image, x0, y0, &drawRect);
+    RZDrawBackgroundTile(aRenderingContext, image,
+                         aPresContext->ScaledPixelsToTwips(), x0, y0,
+                         tileWidth, tileHeight, repeat, drawRect);
 
 #if (!defined(XP_UNIX) && !defined(XP_BEOS)) || defined(XP_MACOSX)
   // Restore clipping

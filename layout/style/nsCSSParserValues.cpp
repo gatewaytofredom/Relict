@@ -79,6 +79,42 @@ PRBool CSSParserImpl::ParseAzimuth(nsresult& aErrorCode, nsCSSValue& aValue)
   return PR_FALSE;
 }
 
+/* calc(100% - L) is the same position as "right L" or "bottom L", which
+   painting already understands, so store it that way.  Returns PR_FALSE for
+   the other calc() forms, which positions do not support.  Plain values are
+   left alone. */
+PRBool
+RZCalcToEdgeOffset(nsCSSValue& aValue)
+{
+  if (eCSSUnit_Array != aValue.GetUnit()) {
+    return PR_TRUE;
+  }
+  nsCSSValue::Array* calc = aValue.GetArrayValue();
+  if (!calc || 2 != calc->Count() ||
+      eCSSUnit_Enumerated != calc->Item(0).GetUnit() ||
+      NS_CSS_MATH_CALC != calc->Item(0).GetIntValue() ||
+      eCSSUnit_Array != calc->Item(1).GetUnit()) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* sub = calc->Item(1).GetArrayValue();
+  if (!sub || 3 != sub->Count() ||
+      eCSSUnit_Enumerated != sub->Item(0).GetUnit() ||
+      NS_CSS_MATH_SUB != sub->Item(0).GetIntValue() ||
+      eCSSUnit_Percent != sub->Item(1).GetUnit() ||
+      1.0f != sub->Item(1).GetPercentValue() ||
+      !sub->Item(2).IsLengthUnit()) {
+    return PR_FALSE;
+  }
+  nsCSSValue::Array* edge = nsCSSValue::Array::Create(2);
+  if (!edge) {
+    return PR_FALSE;
+  }
+  edge->Item(0).SetIntValue(100, eCSSUnit_Enumerated);
+  edge->Item(1) = sub->Item(2);
+  aValue.SetArrayValue(edge, eCSSUnit_Array);
+  return PR_TRUE;
+}
+
 static nsCSSValue
 BackgroundPositionMaskToCSSValue(PRInt32 aMask, PRBool isX)
 {
@@ -253,9 +289,12 @@ CSSParserImpl::ParseBackgroundLayerPosition(nsresult& aErrorCode,
     }
     else if (eCSSToken_Number == mToken.mType ||
              eCSSToken_Percentage == mToken.mType ||
-             eCSSToken_Dimension == mToken.mType) {
+             eCSSToken_Dimension == mToken.mType ||
+             (eCSSToken_Function == mToken.mType &&
+              mToken.mIdent.LowerCaseEqualsLiteral("calc"))) {
       UngetToken();
-      if (! ParseVariant(aErrorCode, comps[count], VARIANT_LP, nsnull)) {
+      if (! ParseVariant(aErrorCode, comps[count], VARIANT_LP, nsnull) ||
+          ! RZCalcToEdgeOffset(comps[count])) {
         return PR_FALSE;
       }
       isKw[count] = PR_FALSE;

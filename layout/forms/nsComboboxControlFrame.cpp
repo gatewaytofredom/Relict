@@ -938,19 +938,31 @@ nsComboboxControlFrame::ReflowCombobox(nsPresContext *         aPresContext,
   SetChildFrameSize(aDropDownBtn, aBtnWidth, dispHeight);
 
 #ifdef FIX_FOR_BUG_53259
-  // Make sure we obey min/max-width and min/max-height
-  if (dispWidth > aReflowState.mComputedMaxWidth) {
-    dispWidth = aReflowState.mComputedMaxWidth - aBorderPadding.left - aBorderPadding.right;
+  // Make sure we obey min/max-width and min/max-height.  The limits are in
+  // the box-sizing box, dispWidth and dispHeight in the content box.
+  nsMargin boxExtra(0, 0, 0, 0);
+  PRUint8 boxSizing = GetStylePosition()->mBoxSizing;
+  if (boxSizing == NS_STYLE_BOX_SIZING_BORDER) {
+    boxExtra = aBorderPadding;
+  } else if (boxSizing == NS_STYLE_BOX_SIZING_PADDING) {
+    boxExtra = aReflowState.mComputedPadding;
   }
-  if (dispWidth < aReflowState.mComputedMinWidth) {
-    dispWidth = aReflowState.mComputedMinWidth - aBorderPadding.left - aBorderPadding.right;
+  nscoord extraW = boxExtra.left + boxExtra.right;
+  nscoord extraH = boxExtra.top + boxExtra.bottom;
+  if (aReflowState.mComputedMaxWidth != NS_UNCONSTRAINEDSIZE &&
+      dispWidth > aReflowState.mComputedMaxWidth - extraW) {
+    dispWidth = PR_MAX(aReflowState.mComputedMaxWidth - extraW, 0);
+  }
+  if (dispWidth < aReflowState.mComputedMinWidth - extraW) {
+    dispWidth = aReflowState.mComputedMinWidth - extraW;
   }
 
-  if (dispHeight > aReflowState.mComputedMaxHeight) {
-    dispHeight = aReflowState.mComputedMaxHeight - aBorderPadding.top - aBorderPadding.bottom;
+  if (aReflowState.mComputedMaxHeight != NS_UNCONSTRAINEDSIZE &&
+      dispHeight > aReflowState.mComputedMaxHeight - extraH) {
+    dispHeight = PR_MAX(aReflowState.mComputedMaxHeight - extraH, 0);
   }
-  if (dispHeight < aReflowState.mComputedMinHeight) {
-    dispHeight = aReflowState.mComputedMinHeight - aBorderPadding.top - aBorderPadding.bottom;
+  if (dispHeight < aReflowState.mComputedMinHeight - extraH) {
+    dispHeight = aReflowState.mComputedMinHeight - extraH;
   }
 #endif
 
@@ -1038,6 +1050,12 @@ nsComboboxControlFrame::ReflowCombobox(nsPresContext *         aPresContext,
   // fills the entire area except the button
   nscoord x = aBorderPadding.left;
   nsRect displayRect(x, aBorderPadding.top, PR_MAX(dispWidth - aBtnWidth, 0), insideHeight);
+  if (!GetStyleDisplay()->mAppearance && txtKidSize.height > 0 &&
+      txtKidSize.height < insideHeight) {
+    // A restyled select is often taller than its text: center the text.
+    displayRect.y += (insideHeight - txtKidSize.height) / 2;
+    displayRect.height = txtKidSize.height;
+  }
   aDisplayFrame->SetRect(displayRect);
   x += displayRect.width;
 
@@ -1257,6 +1275,10 @@ nsComboboxControlFrame::Reflow(nsPresContext*          aPresContext,
   // Get the width in Device pixels times p2t
   aPresContext->DeviceContext()->GetScrollBarDimensions(w, h);
   nscoord scrollbarWidth = NSToCoordRound(w);
+  if (!GetStyleDisplay()->mAppearance) {
+    // appearance: none, the page draws its own arrow.
+    scrollbarWidth = 0;
+  }
   
   // set up a new reflow state for use throughout
   nsHTMLReflowState firstPassState(aReflowState);
@@ -2408,8 +2430,14 @@ nsComboboxControlFrame::Paint(nsPresContext*     aPresContext,
       // draw focus
       // XXX This is only temporary
       // Only paint the focus if we're visible
-      if (GetStyleVisibility()->IsVisible()) {
-        if (!nsFormControlHelper::GetDisabled(mContent) && mFocused == this) {
+      PRBool focused = !nsFormControlHelper::GetDisabled(mContent) &&
+                       mFocused == this;
+      /* Without focus the ring is painted in the background color, to erase
+         it, so there is nothing to draw on a transparent background. */
+      if (GetStyleVisibility()->IsVisible() &&
+          (focused || !(GetStyleBackground()->mBackgroundFlags &
+                        NS_STYLE_BG_COLOR_TRANSPARENT))) {
+        if (focused) {
           aRenderingContext.SetLineStyle(nsLineStyle_kDotted);
           aRenderingContext.SetColor(0);
         } else {
