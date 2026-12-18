@@ -532,3 +532,17 @@ endif
 endif
 	$(INSTALL) $(topsrcdir)/LICENSE $(DIST)/bin
 
+ifeq ($(OS_ARCH),WINNT)
+relict-crash.exe: $(srcdir)/relict_crash_win.c
+ifdef GNU_CC
+	$(CC) $(CFLAGS) -mwindows $(srcdir)/relict_crash_win.c -o $@ -luser32 -lgdi32 -lkernel32
+else
+	$(CC) $(CFLAGS) $(srcdir)/relict_crash_win.c /Fe$@ user32.lib gdi32.lib kernel32.lib /link /SUBSYSTEM:WINDOWS
+endif
+
+libs:: relict-crash.exe
+	$(INSTALL) relict-crash.exe $(DIST)/bin
+
+GARBAGE += relict-crash.exe
+endif
+
