@@ -91,7 +91,8 @@
   var s1 = document.getElementById("sib1").getBoundingClientRect();
   var s2 = document.getElementById("sib2").getBoundingClientRect();
   assert(Math.abs(s1.width - 300) <= 1, "sibling frow max-width == 300 (" + s1.width + ")");
-  assert(Math.abs(s2.width - 300) <= 1 && s2.height >= 12, "sibling fcol max-width+auto == 300 (" + s2.width + "x" + s2.height + ")");
+  /* body is a flex column, so auto side margins shrink-wrap this item instead of stretching it. */
+  assert(s2.width > 0 && s2.width < 100 && s2.height >= 12, "sibling fcol max-width+auto margins shrink-wraps (" + s2.width + "x" + s2.height + ")");
 
   document.getElementById("out").textContent = out.join("\n");
 })();

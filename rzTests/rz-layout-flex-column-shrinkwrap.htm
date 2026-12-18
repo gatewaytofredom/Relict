@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla nested flex containers shrink-wrap inside a column flex container</title>
+<style>
+  .col { display: flex; flex-direction: column; width: 600px; margin-bottom: 4px; }
+  .inner { display: flex; }
+  .item { width: 100px; height: 10px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div class="col"><div class="inner" id="center" style="align-self:center;margin:0 auto"><div class="item"></div><div class="item"></div></div></div>
+<div class="col"><div class="inner" id="end" style="align-self:flex-end"><div class="item"></div></div></div>
+<div class="col"><div class="inner" id="auto" style="margin-left:auto;margin-right:auto"><div class="item"></div></div></div>
+<div class="col"><div class="inner" id="stretch"><div class="item"></div></div></div>
+<div class="col" id="host"><span id="child">x</span></div>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  function check(id, name, x, w) {
+    var el = document.getElementById(id);
+    var r = el.getBoundingClientRect();
+    var p = el.parentNode.getBoundingClientRect();
+    var gotX = Math.round(r.left - p.left);
+    var gotW = Math.round(r.width);
+    emit(gotX === x && gotW === w, name, "x=" + gotX + " w=" + gotW);
+  }
+  window.onload = function() {
+    check("center", "flex-col-nested-center", 200, 200);
+    check("end", "flex-col-nested-end", 500, 100);
+    check("auto", "flex-col-nested-auto-margin", 250, 100);
+    check("stretch", "flex-col-nested-stretch", 0, 600);
+    emit(document.getElementById("child").parentElement ===
+         document.getElementById("host") &&
+         document.documentElement.parentElement === null,
+         "dom-parent-element",
+         "type=" + typeof document.getElementById("child").parentElement);
+  };
+})();
+</script>
+</body>
+</html>

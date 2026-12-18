@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>RetroZilla absolutely positioned children of flex containers</title>
+<style>
+  .box { position: relative; width: 40px; height: 20px; }
+  .flex { display: flex; }
+  .iflex { display: inline-flex; }
+  .kid { position: absolute; top: 30px; left: 0; width: 100px; height: 15px; background: #fc9; }
+  .row { height: 70px; margin-left: 300px; }
+  summary { list-style: none; width: 40px; height: 20px; }
+</style>
+</head>
+<body>
+<div class="row"><div class="box flex" id="c-flex"><div class="kid"></div></div></div>
+<div class="row"><div class="box iflex" id="c-iflex"><div class="kid"></div></div></div>
+<div class="row"><div class="box flex" id="c-scroll" style="overflow:auto;height:60px"><div class="kid"></div></div></div>
+<div class="row"><div class="box flex" id="c-insets" style="width:80px;padding:5px;border:2px solid"><div class="kid" style="top:0;left:auto;right:0;width:50%;height:100%"></div></div></div>
+<div class="row"><details class="box iflex" id="c-details"><summary>b</summary>
+  <div class="kid" style="left:auto;right:0;width:auto;height:auto;margin-left:-100vw"><input size="10"></div></details></div>
+<div class="row"><div class="box flex" id="c-insert"></div></div>
+<pre id="out"></pre>
+<script type="text/javascript">
+(function() {
+  function emit(ok, id, msg) {
+    document.getElementById("out").appendChild(document.createTextNode(
+      (ok ? "PASS" : "FAIL") + " [" + id + "]: " + msg + "\n"));
+  }
+  function box(id) {
+    var host = document.getElementById(id);
+    var h = host.getBoundingClientRect();
+    var k = host.querySelector(".kid").getBoundingClientRect();
+    return { w: Math.round(k.width), h: Math.round(k.height),
+             x: Math.round(k.left - h.left), y: Math.round(k.top - h.top),
+             right: Math.round(h.right - k.right) };
+  }
+  function check(id, name, ok) {
+    var b = box(id);
+    emit(ok(b), name, "w=" + b.w + " h=" + b.h + " x=" + b.x + " y=" + b.y);
+  }
+  function at100x15(b) { return b.w === 100 && b.h === 15 && b.x === 0 && b.y === 30; }
+
+  window.onload = function() {
+    check("c-flex", "flex-abspos-flex", at100x15);
+    check("c-iflex", "flex-abspos-inline-flex", at100x15);
+    check("c-scroll", "flex-abspos-scroll", at100x15);
+    /* Padding box is 90x30: right:0 and percentages resolve against it. */
+    check("c-insets", "flex-abspos-padding-box", function(b) {
+      return b.w === 45 && b.h === 30 && b.right === 2 && b.y === 2;
+    });
+
+    document.getElementById("c-details").setAttribute("open", "");
+    check("c-details", "flex-abspos-details-open", function(b) {
+      return b.w > 50 && b.h > 10 && b.right === 0 && b.y === 30;
+    });
+
+    var host = document.getElementById("c-insert");
+    var kid = document.createElement("div");
+    kid.className = "kid";
+    host.appendChild(kid);
+    check("c-insert", "flex-abspos-insert", at100x15);
+    host.removeChild(kid);
+    host.appendChild(kid);
+    check("c-insert", "flex-abspos-reinsert", at100x15);
+    kid.style.width = "60px";
+    emit(box("c-insert").w === 60, "flex-abspos-restyle", "w=" + box("c-insert").w);
+  };
+})();
+</script>
+</body>
+</html>
