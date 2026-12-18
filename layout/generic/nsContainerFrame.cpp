@@ -60,6 +60,7 @@
 #include "nsIServiceManager.h"
 #include "nsCSSRendering.h"
 #include "nsTransform2D.h"
+#include "nsRZQuarterTurn.h"
 #include "nsRegion.h"
 #include "nsLayoutErrors.h"
 #include "nsLayoutUtils.h"
@@ -285,20 +286,27 @@ nsContainerFrame::PaintChild(nsPresContext*      aPresContext,
 
         float rzM[6];
         PRBool rzTransformed = aFrame->RZGetTransformMatrix(rzM);
+        nsRZQuarterTurn quarterTurn;
+        PRBool turned = PR_FALSE;
         if (rzTransformed) {
           aRenderingContext.PushState();
-          aRenderingContext.Translate(NSToCoordRound(rzM[4]),
-                                      NSToCoordRound(rzM[5]));
-          if (0.0f == rzM[1] && 0.0f == rzM[2]) {
-            aRenderingContext.Scale(rzM[0], rzM[3]);
-          }
+          PRInt32 turns = nsRZQuarterTurn::FromMatrix(rzM);
+          nsRZQuarterTurn::Transform(aRenderingContext, rzM, aFrame->GetSize());
           damageArea = aFrame->GetOverflowRect();
           damageArea.UnionRect(damageArea, nsRect(0, 0, kidRect.width, kidRect.height));
+          if (turns) {
+            turned = quarterTurn.Begin(aRenderingContext,
+                                       nsRect(0, 0, kidRect.width,
+                                              kidRect.height), turns);
+          }
         }
 
         // Paint the kid
         aFrame->Paint(aPresContext, aRenderingContext, damageArea, aWhichLayer, aFlags);
 
+        if (turned) {
+          quarterTurn.End(aRenderingContext);
+        }
         if (rzTransformed) {
           aRenderingContext.PopState();
         }
