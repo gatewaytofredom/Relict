@@ -50,9 +50,12 @@ class nsHttp2Hpack
 {
 public:
   // Encode an HTTP/1.1 request head into an HPACK header block using
-  // literal-without-indexing and static table indices.
+  // literal-without-indexing and static table indices. reqHead supplies the
+  // pseudo-headers; regular headers come from http1Head, the serialized
+  // request head including any headers prefixed to the upload stream.
   static nsresult EncodeRequest(nsHttpRequestHead *reqHead,
                                 nsHttpConnectionInfo *connInfo,
+                                const nsCString &http1Head,
                                 nsCString &outBlock);
 
   // Decode an HPACK response header block into an HTTP/1.1 response header

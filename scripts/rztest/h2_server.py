@@ -565,6 +565,15 @@ class H2ConnectionHandler:
             self._send_goaway(last_sid, ERROR_CODES["NO_ERROR"])
             return
 
+        if sname == "login":
+            # Form login shape: POST answers 302 with session cookies.
+            headers = [(":status", "302"), ("location", OBS_ECHO_PATH + "?kind=after-login")]
+            for name in ("rz_u", "rz_k", "rz_sid"):
+                headers.append(("set-cookie", name + "=1; path=/; secure; SameSite=Lax; HttpOnly"))
+            headers.append(("content-length", "0"))
+            self._send_response_headers(sid, headers, end_stream=True)
+            return
+
         if sname == "drop-socket-mid-response":
             self._send_response_headers(
                 sid,
